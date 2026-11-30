@@ -4,7 +4,7 @@
 
 ## Now
 
-- **Version 1.0.0**, the first public Windows release, published on GitHub (alistotleLB/LifeLine). The number lives in `package.json` only; ⋯ → About LifeLine and the bottom of Settings show it. `CHANGELOG.md` lists what each version changed.
+- **Version 1.2.0 RELEASED 30 Nov 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.2.0). It brings the guided first memory, visible updates, What's new before and after updating, and the branded installer. 1.0.0 was the first public release; 1.1.0 was never published. The number lives in `package.json` only; ⋯ → About LifeLine and the bottom of Settings show it. `CHANGELOG.md` lists what each version changed.
 - **Desktop app:** an Electron shell (`electron/`) runs the same server inside the app on port 4767. Memories are saved in `%APPDATA%\LifeLine\data`. The installer (NSIS, per-user) updates itself from GitHub Releases; the portable .exe doesn't. See `docs/ARCHITECTURE.md`.
 - The browser version still works (`Start LifeLine.cmd`, port 4747, `./data`).
 - **Tests:** `npm test` runs the syntax, server, tour (headless Edge, `tests/browser.cjs`) and quiet desktop checks; `--only <name>` runs one, and `--built` runs on the built app. Release with the `desktop-release` skill (`npm run publish`).
@@ -23,6 +23,7 @@
 
 ## Log
 
+- 30 Nov 2026, 1.2.0 published: built from the clean worktree ../LifeLine-release (commit 6fe3304). Installer 122 MB, portable 111 MB. Tests 4/4 passed on the source and the desktop check on the built app. The first upload only sent the blockmap (GitHub returned 422 on creating the release), and a second `--prepackaged` publish uploaded everything. Checked: latest.yml says 1.2.0 and its sha512 matches the uploaded installer, and the release notes from the GitHub feed give exactly the 5 What's new items. Not checked: an installed 1.0.0 actually updating to 1.2.0.
 - 30 Nov 2026, What's new: shown before updating ("See what's new", from the GitHub release notes) and once after updating (from CHANGELOG.md via /api/whats-new; settings.seenVersion), and About has a What's new link. 1.1.0 was never published, so its items moved into 1.2.0. The tests check both dialogs.
 - 30 Nov 2026, 1.1.0: updates are now visible. About and Settings show the status (checking, latest, downloading %, ready, couldn't check, portable) with Check for updates / Restart to update, and the self-test feeds every state through IPC into About. The installer is now a branded assisted one (navy, timeline artwork, its own words, per-user, "Open LifeLine now"), checked with tools/installer-check.ps1 on a hidden desktop. It was built from a clean worktree (../LifeLine-release) because the onboarding-tour session had uncommitted work in this folder.
 - 30 Nov 2026, repo front page: the README now follows ShotRef's layout (icon, tagline, badges, screenshots, download table, quick start, privacy, FAQ). The detail moved to `docs/GUIDE.md` and `docs/DEVELOPING.md`. Screenshots come from the made-up life in `demo/demo-timeline.json` (Maya Okafor); `node tools/screenshots.cjs` retakes them with headless Edge. Repo topics and description are set. Copy was drafted by Codex and edited here.
