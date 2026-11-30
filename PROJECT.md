@@ -14,6 +14,7 @@
 
 ## Log
 
+- 30 Nov 2026, repo front page: the README now follows ShotRef's layout (icon, tagline, badges, screenshots, download table, quick start, privacy, FAQ). The detail moved to `docs/GUIDE.md` and `docs/DEVELOPING.md`. Screenshots come from the made-up life in `demo/demo-timeline.json` (Maya Okafor); `node tools/screenshots.cjs` retakes them with headless Edge. Repo topics and description are set. Copy was drafted by Codex and edited here.
 - 30 Nov 2026, 1.0.0: Electron 45.5, electron-builder 26.18, electron-updater 6.8. Installer 122 MB, portable 111 MB. Tests: 3/3 passed on the source and on the built app.asar, and the window never came to the front. Codex reviewed the shell; its fixes were applied (save before close, one shutdown path, 127.0.0.1 only, redirect guard, no framing, portable skips updates). Not checked: an older installed copy offering an update (1.0.0 is the first), and Windows logoff with a change not yet saved.
 
 ## Version 0.11.0 (30 Nov 2026): no sidebar, layer icons, color codes as dots
