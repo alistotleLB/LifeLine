@@ -1,0 +1,6839 @@
+/* LifeLine — a layered timeline of your life. */
+'use strict';
+(() => {
+  // ═══════════════════════════════════════════════════════════ constants
+  const DAY = 864e5;
+  const YEAR = 365.2425 * DAY;
+  const MONTH = YEAR / 12;
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const LS_DATA = 'lifeline.data.v1';
+  const LS_VIEW = 'lifeline.view.v1';
+  const FONT = '"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif';
+  const F = { lane: `600 13px ${FONT}`, small: `600 11px ${FONT}` };
+  const LANE_PAD = 8;
+  const AXIS_H = 50;
+  const OV_H = 58;
+  const LABEL_MAX = 230;
+  const MIN_SPAN = 20 * DAY;
+  const MAX_SPAN = 160 * YEAR;
+  const T_MIN = Date.UTC(1800, 0, 1);
+  const T_MAX = Date.UTC(2200, 0, 1);
+  const SIZE_DEFAULT = 32;
+  const SIZE_MIN = 22;
+  const SIZE_MAX = 110;
+  const SIZE_PRESETS = [['Small', 24], ['Medium', 32], ['Large', 48], ['Huge', 76]];
+  const PHOTO_NAME = /^[a-z0-9]{6,40}(?:\.thumb)?\.(?:jpe?g|png|webp|gif|avif|bmp)$/;
+  const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/bmp': 'bmp' };
+  const MAX_PHOTO = 40 * 1024 * 1024;
+
+  const SWATCHES = [
+    '#4f86e8', '#2aa9c4', '#2fae84', '#43a85a', '#8fb53a', '#e2a614', '#e8892d', '#e0663a',
+    '#d9534f', '#e05577', '#d65aa6', '#a35fd0', '#7b62e0', '#5468c4', '#7d8796', '#a07855', '#3d4451',
+  ];
+  const DEFAULT_LAYERS = [
+    { name: 'Country', icon: '🌍', glyph: 'globe', color: '#4f86e8', kind: 'period', places: 'country' },
+    { name: 'Home', icon: '🏠', glyph: 'home', color: '#e8892d', kind: 'period' },
+    { name: 'Relationships', icon: '❤️', glyph: 'heart', color: '#e05577', kind: 'period' },
+    { name: 'Education', icon: '🎓', glyph: 'school', color: '#7b62e0', kind: 'period' },
+    { name: 'Health', icon: '🩺', glyph: 'health', color: '#2fae84', kind: 'moment' },
+    { name: 'Events', icon: '⭐', glyph: 'star', color: '#e2a614', kind: 'moment' },
+  ];
+  const DEFAULT_COLORS = [
+    { name: 'Happy', hex: '#43a85a' },
+    { name: 'Milestone', hex: '#e2a614' },
+    { name: 'Difficult', hex: '#d9534f' },
+    { name: 'Love', hex: '#d65aa6' },
+    { name: 'Calm', hex: '#2aa9c4' },
+    { name: 'Turning point', hex: '#7b62e0' },
+  ];
+
+  // Built-in line icons for layers (24×24, drawn with a stroke in the layer's color).
+  // A layer stores the icon's id in `glyph` and a matching emoji in `icon`, so older builds still show something.
+  const cir = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
+  const GLYPHS = {
+    globe: { label: 'Globe', emoji: '🌍', d: `${cir(12, 12, 9)}M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9M12 3c-2.5 2.5-3.8 5.5-3.8 9s1.3 6.5 3.8 9` },
+    plane: { label: 'Plane', emoji: '✈️', d: 'M16 10h4a2 2 0 0 1 0 4h-4l-4 7H9l2-7H7l-2 2H2l2-4-2-4h3l2 2h4L9 3h3z' },
+    home: { label: 'Home', emoji: '🏠', d: 'M3.5 11.5 12 4l8.5 7.5M6 9.5V20h12V9.5M10 20v-5.5h4V20' },
+    heart: { label: 'Heart', emoji: '❤️', d: 'M12 20s-8-4.8-8-10.4A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.6C20 15.2 12 20 12 20z' },
+    school: { label: 'Education', emoji: '🎓', d: 'M2.5 9.5 12 5l9.5 4.5L12 14zM6.5 11.6v4.2c0 1.3 2.5 2.7 5.5 2.7s5.5-1.4 5.5-2.7v-4.2M21.5 9.5v5' },
+    health: { label: 'Health', emoji: '🩺', d: `M6.5 3.5H5a1 1 0 0 0-1 1V9a4.5 4.5 0 0 0 9 0V4.5a1 1 0 0 0-1-1h-1.5M8.5 13.5v1a5 5 0 0 0 10 0V13${cir(18.5, 11, 2)}` },
+    star: { label: 'Star', emoji: '⭐', d: 'M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z' },
+    work: { label: 'Work', emoji: '💼', d: 'M4 7.5h16a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1zM9 7.5v-2a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18' },
+    family: { label: 'Family', emoji: '👶', d: `${cir(9, 8, 3)}M3.5 19.5c0-3 2.5-5 5.5-5s5.5 2 5.5 5${cir(17, 9, 2.3)}M16.5 14.6c2.4 0 4 1.8 4 4.4` },
+    paw: { label: 'Pets', emoji: '🐾', d: `${cir(6.5, 10, 1.7)}${cir(10, 6.2, 1.7)}${cir(14, 6.2, 1.7)}${cir(17.5, 10, 1.7)}M12 11.5c-3 0-5.5 4-5.5 6 0 1.6 1.4 2.2 2.8 2.2 1.1 0 1.8-.6 2.7-.6s1.6.6 2.7.6c1.4 0 2.8-.6 2.8-2.2 0-2-2.5-6-5.5-6z` },
+    music: { label: 'Music', emoji: '🎵', d: `M9 18V5.5l11-2V16${cir(6.5, 18, 2.5)}${cir(17.5, 16, 2.5)}` },
+    sport: { label: 'Sport', emoji: '⚽', d: `${cir(12, 12, 9)}M12 7.5l4.3 3.1-1.6 5H9.3l-1.6-5zM12 3v4.5M3.6 9.6l4.1 1M20.4 9.6l-4.1 1M6.6 19.3l2.7-3.7M17.4 19.3l-2.7-3.7` },
+    fitness: { label: 'Fitness', emoji: '🏋️', d: 'M6.5 6.5v11M17.5 6.5v11M3.5 9.5v5M20.5 9.5v5M6.5 12h11' },
+    money: { label: 'Money', emoji: '💰', d: `M3 6.5h18v11H3z${cir(12, 12, 2.6)}M6.5 10v4M17.5 10v4` },
+    car: { label: 'Car', emoji: '🚗', d: `M5 16.5H3.5v-4l2-5h13l2 5v4H19M4 12.5h16M9 16.5h6${cir(7, 16.5, 2)}${cir(17, 16.5, 2)}` },
+    book: { label: 'Books', emoji: '📚', d: 'M3 5.5c3-1.3 6-1.3 9 .5 3-1.8 6-1.8 9-.5v13c-3-1.3-6-1.3-9 .5-3-1.8-6-1.8-9-.5zM12 6v13' },
+    art: { label: 'Art', emoji: '🎨', d: `M12 3a9 9 0 0 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-1.3-1-1.6-1-2.8 0-1 .8-1.6 1.8-1.6H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z${cir(7.5, 11, 1)}${cir(10, 7, 1)}${cir(15, 7.5, 1)}` },
+    camera: { label: 'Photos', emoji: '📷', d: `M4 7.5h3L8.5 5h7L17 7.5h3a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1z${cir(12, 13.5, 3.5)}` },
+    trophy: { label: 'Achievements', emoji: '🏆', d: 'M8 4h8v5a4 4 0 0 1-8 0zM8 6H5v1.5A2.5 2.5 0 0 0 7.5 10H8M16 6h3v1.5a2.5 2.5 0 0 1-2.5 2.5H16M12 13v4M8.5 20.5h7M9.5 17h5l.5 3.5H9z' },
+    food: { label: 'Food', emoji: '🍳', d: 'M7 3v18M4.5 3v5a2.5 2.5 0 0 0 5 0V3M17.5 21V3c-2.3 1.2-3.5 3.6-3.5 7v3.5h3.5' },
+    idea: { label: 'Ideas', emoji: '💡', d: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z' },
+    sparkle: { label: 'Faith', emoji: '🙏', d: 'M12 3.5c.7 4.8 2.7 6.8 7.5 7.5-4.8.7-6.8 2.7-7.5 7.5-.7-4.8-2.7-6.8-7.5-7.5 4.8-.7 6.8-2.7 7.5-7.5zM19 17.5v4M17 19.5h4' },
+    pin: { label: 'Place', emoji: '📍', d: `M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z${cir(12, 10, 2.3)}` },
+    building: { label: 'Building', emoji: '🏢', d: 'M5 21V4h9v17M14 9h5v12M3 21h18M8 8h3M8 12h3M8 16h3M16.5 13h.01M16.5 17h.01' },
+    mountain: { label: 'Outdoors', emoji: '⛰️', d: 'M2.5 19.5 9 8.5l4 6.5 2-3 6.5 7.5z' },
+    leaf: { label: 'Nature', emoji: '🌿', d: 'M5 19c0-8 5-14 15-14 0 10-6 15-14 15M5 19c3-4 6-7 10-9' },
+    gift: { label: 'Gifts', emoji: '🎁', d: 'M4 9h16v3H4zM5 12v8.5h14V12M12 9v11.5M12 9C10.5 5 7 4.5 7 6.8 7 8.5 9.5 9 12 9zm0 0c1.5-4 5-4.5 5-2.2C17 8.5 14.5 9 12 9z' },
+    flag: { label: 'Goals', emoji: '🚩', d: 'M5 21V4M5 4.5c4-2 7 2 14 0v9c-7 2-10-2-14 0' },
+    laptop: { label: 'Tech', emoji: '💻', d: 'M5 6h14v9H5zM3 18.5h18' },
+    game: { label: 'Games', emoji: '🎮', d: 'M7 8h10a4 4 0 0 1 4 4v1.5a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.3A3 3 0 0 1 3 13.5V12a4 4 0 0 1 4-4zM8 10.5v3M6.5 12h3M15.5 11.5h.01M17.5 13h.01' },
+    sun: { label: 'Sun', emoji: '☀️', d: `${cir(12, 12, 4)}M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4` },
+  };
+  // Older files have only an emoji (or nothing): pick the matching line icon from the emoji, then the name.
+  const GLYPH_BY_EMOJI = { '🌎': 'globe', '🌏': 'globe', '🏡': 'home', '❤': 'heart', '🌟': 'star', '🎶': 'music', '🧠': 'idea', '📖': 'book' };
+  for (const [id, g] of Object.entries(GLYPHS)) GLYPH_BY_EMOJI[g.emoji.replace(/️/g, '')] = id;
+  const GLYPH_BY_NAME = [
+    [/^countr(y|ies)$/, 'globe'], [/^travels?|trips?$/, 'plane'], [/^homes?|houses?$/, 'home'], [/^relationships?|love$/, 'heart'],
+    [/^education|school|studies$/, 'school'], [/^health$/, 'health'], [/^events?$/, 'star'], [/^work|career|jobs?$/, 'work'],
+    [/^family|kids|children$/, 'family'], [/^pets?$/, 'paw'], [/^music$/, 'music'], [/^sports?$/, 'sport'], [/^money|finances?$/, 'money'],
+  ];
+  function guessGlyph(icon, name) {
+    const e = String(icon || '').replace(/️/g, '').trim();
+    if (e && GLYPH_BY_EMOJI[e]) return GLYPH_BY_EMOJI[e];
+    if (e) return ''; // an emoji we have no icon for stays an emoji
+    const n = String(name || '').trim().toLowerCase();
+    const hit = GLYPH_BY_NAME.find(([re]) => re.test(n));
+    return hit ? hit[1] : '';
+  }
+  // The layer's mark as HTML: its line icon in its color, else its emoji, else a color dot.
+  function layerMark(l, cls = 'lmark') {
+    if (l.glyph && GLYPHS[l.glyph]) return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" style="color:${l.color}"><path d="${GLYPHS[l.glyph].d}"/></svg>`;
+    if (l.icon) return `<span class="${cls} emo" aria-hidden="true">${esc(l.icon)}</span>`;
+    return `<span class="${cls} ldot" aria-hidden="true" style="background:${l.color}"></span>`;
+  }
+  // A layer of countries (the Country layer): its memories are countries, added by clicking the layer.
+  function isCountryLayer(l) {
+    return !!l && l.places === 'country';
+  }
+  const LANE_HINTS = {
+    country: 'Which countries have you lived in? Click where each one starts.',
+    home: 'Every home you have lived in — click where it starts.',
+    relationships: 'Family, friends, partners — click to add someone.',
+    education: 'Schools, courses, degrees — click to add one.',
+    health: 'Illnesses, injuries, recoveries — click to add.',
+    events: 'Trips, big days, achievements — click to add.',
+  };
+  const ICON = {
+    eye: '<svg viewBox="0 0 20 20"><path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.4"/></svg>',
+    eyeOff: '<svg viewBox="0 0 20 20"><path d="M3 3l14 14M8.3 5.7A7.6 7.6 0 0 1 10 4.5c5 0 8 5.5 8 5.5a13 13 0 0 1-2.4 3M12.2 14.9a7 7 0 0 1-2.2.6c-5 0-8-5.5-8-5.5a13.4 13.4 0 0 1 3.1-3.7"/></svg>',
+    pencil: '<svg viewBox="0 0 20 20"><path d="M13.6 3.6a1.8 1.8 0 0 1 2.6 2.6L7 15.4l-3.5 1 1-3.5z"/></svg>',
+    link: '<svg viewBox="0 0 20 20"><path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1"/></svg>',
+  };
+
+  // ═══════════════════════════════════════════════════════════ helpers
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const nowIso = () => new Date().toISOString();
+  const isHex = (s) => typeof s === 'string' && /^#[0-9a-f]{6}$/i.test(s);
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => Array.from(w)[0].toUpperCase()).join('');
+  // Each person gets a steady color from their name.
+  function personColor(p) {
+    let h = 0;
+    for (const ch of p.name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return ['#4f86e8', '#2aa9c4', '#2fae84', '#8fb53a', '#e2a614', '#e8892d', '#e0663a', '#e05577', '#d65aa6', '#a35fd0', '#7b62e0', '#5468c4'][h % 12];
+  }
+  const esc = (s) =>
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const lsGet = (k) => {
+    try { return localStorage.getItem(k); } catch { return null; }
+  };
+  const lsSet = (k, v) => {
+    try { localStorage.setItem(k, v); return true; } catch { return false; }
+  };
+  const photoUrl = (name) => `photos/${name}`;
+  const blobToDataUrl = (b) =>
+    new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(b);
+    });
+
+  // Only real web links (http/https). "example.com" becomes "https://example.com".
+  function cleanUrl(s) {
+    let v = String(s || '').trim();
+    if (!v) return null;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) v = `https://${v}`;
+    try {
+      const u = new URL(v);
+      return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+    } catch {
+      return null;
+    }
+  }
+  function linkLabel(url) {
+    try {
+      const u = new URL(url);
+      return u.hostname.replace(/^www\./, '') + (u.pathname.length > 1 ? u.pathname.replace(/\/$/, '') : '');
+    } catch {
+      return url;
+    }
+  }
+  const coverOf = (ev) => (ev.photos && ev.photos.length ? ev.photos.find((p) => p.id === ev.cover) || ev.photos[0] : null);
+  const cleanTag = (s) => String(s || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40);
+  const cleanTags = (a) => [...new Set((Array.isArray(a) ? a : []).map(cleanTag).filter(Boolean))];
+  // A place: a name, and where it is on the map if known.
+  function cleanPlace(p) {
+    if (!p || typeof p !== 'object') return null;
+    const name = String(p.name || '').trim().slice(0, 120);
+    if (!name) return null;
+    const lat = Number(p.lat);
+    const lon = Number(p.lon);
+    const ok = p.lat != null && p.lon != null && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+    return { name, lat: ok ? Math.round(lat * 1e5) / 1e5 : null, lon: ok ? Math.round(lon * 1e5) / 1e5 : null, cc: /^[A-Z]{2}$/.test(p.cc) ? p.cc : '' };
+  }
+
+  // ═══════════════════════════════════════════════════════════ dates
+  // Dates are stored as "YYYY", "YYYY-MM" or "YYYY-MM-DD" so fuzzy memories stay fuzzy.
+  function parseD(s) {
+    const m = /^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/.exec(String(s || ''));
+    if (!m) return null;
+    return { y: +m[1], m: m[2] ? +m[2] : 0, d: m[3] ? +m[3] : 0 };
+  }
+  function dStart(s) {
+    const p = parseD(s);
+    return Date.UTC(p.y, (p.m || 1) - 1, p.d || 1);
+  }
+  function dEnd(s) {
+    const p = parseD(s);
+    if (p.d) return Date.UTC(p.y, p.m - 1, p.d + 1);
+    if (p.m) return Date.UTC(p.y, p.m, 1);
+    return Date.UTC(p.y + 1, 0, 1);
+  }
+  function fmtD(s) {
+    const p = parseD(s);
+    if (!p) return '';
+    if (p.d) return `${p.d} ${MONTHS[p.m - 1]} ${p.y}`;
+    if (p.m) return `${MONTHS[p.m - 1]} ${p.y}`;
+    return String(p.y);
+  }
+  function buildD(y, m, d) {
+    if (!y) return '';
+    let s = String(y);
+    if (m) {
+      s += `-${pad2(m)}`;
+      if (d) s += `-${pad2(d)}`;
+    }
+    return s;
+  }
+  function msToD(t, prec) {
+    const dt = new Date(t);
+    const y = dt.getUTCFullYear();
+    if (prec === 'y') return String(y);
+    if (prec === 'm') return `${y}-${pad2(dt.getUTCMonth() + 1)}`;
+    return `${y}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+  }
+  // How precise a date is: a year ('y'), a month ('m') or a day ('d').
+  const PREC_RANK = { y: 0, m: 1, d: 2 };
+  const UNIT_MS = { y: YEAR, m: MONTH, d: DAY };
+  const precOf = (s) => {
+    const p = parseD(s);
+    return p.d ? 'd' : p.m ? 'm' : 'y';
+  };
+  // Makes a date at least as precise as unit u without moving it: a start keeps its first day
+  // ("2003" → "2003-01"), an end its last ("2008" → "2008-12"), a moment its middle ("2003" → "2003-07").
+  function refineD(s, u, side) {
+    if (PREC_RANK[precOf(s)] >= PREC_RANK[u]) return s;
+    const t = side === 'end' ? dEnd(s) - 1 : side === 'mid' ? (dStart(s) + dEnd(s)) / 2 : dStart(s);
+    return msToD(t, u);
+  }
+  // Moves a date n steps of unit u. Zero steps leaves it exactly as it was.
+  const stepD = (s, n, u, side) => (n ? shiftD(refineD(s, u, side), n, u) : s);
+  // Moves a date by k whole years, months or days. The date must be at least as precise as the unit.
+  function shiftD(s, k, u) {
+    if (!k) return s;
+    const p = parseD(s);
+    if (u === 'd') return msToD(Date.UTC(p.y, p.m - 1, p.d + k), 'd');
+    let y = p.y + (u === 'y' ? k : 0);
+    let m = p.m;
+    if (u === 'm') {
+      const n = p.y * 12 + p.m - 1 + k;
+      y = Math.floor(n / 12);
+      m = n - y * 12 + 1;
+    }
+    const d = p.d ? Math.min(p.d, new Date(Date.UTC(y, m, 0)).getUTCDate()) : 0; // 31 Mar − 1 month = 28/29 Feb
+    return buildD(y, m, d);
+  }
+  // The year, month or day boundary nearest to t.
+  function nearestBoundary(t, u) {
+    if (u === 'd') return Math.round(t / DAY) * DAY;
+    const dt = new Date(t);
+    const y = dt.getUTCFullYear();
+    const mo = dt.getUTCMonth();
+    const a = u === 'y' ? Date.UTC(y, 0, 1) : Date.UTC(y, mo, 1);
+    const b = u === 'y' ? Date.UTC(y + 1, 0, 1) : Date.UTC(y, mo + 1, 1);
+    return t - a < b - t ? a : b;
+  }
+  function todayLabel() {
+    const d = new Date();
+    return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  }
+  function todayFileStamp() {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+  const yearOrNull = (v) => {
+    const n = parseInt(v, 10);
+    return n >= 1800 && n <= 2200 ? n : null;
+  };
+
+  // ═══════════════════════════════════════════════════════════ state
+  const S = {
+    data: null,
+    view: null,
+    layout: null,
+    sel: null,
+    search: '',
+    lastLayerId: null,
+    cursorX: null,
+    popAnchor: null,
+    popOpenedAt: 0,
+    popJustClosed: false,
+    popOnClose: null,
+    ovRange: null,
+    evDrag: null, // { id, orig, row } while a memory is being dragged
+    multi: new Set(), // memories picked with Shift + click (or a Shift + drag box)
+    tq: null, // the time you searched for ("2011", "age 15"), as { a, b, label }
+    filter: null, // { type: 'person' | 'tag', id } — highlights only those memories
+  };
+
+  const chapterById = (id) => S.data.chapters.find((c) => c.id === id);
+  const personById = (id) => S.data.people.find((p) => p.id === id);
+  const personByName = (name) => S.data.people.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+  const peopleOf = (ev) => (ev.people || []).map(personById).filter(Boolean);
+  // Links between memories go both ways: if A points to B, B shows A too.
+  const relatedOf = (ev) =>
+    [...new Set([...(ev.related || []), ...S.data.events.filter((x) => x !== ev && (x.related || []).includes(ev.id)).map((x) => x.id)])]
+      .map(eventById)
+      .filter(Boolean);
+  function allTags() {
+    const n = new Map();
+    for (const ev of S.data.events) for (const t of ev.tags || []) n.set(t, (n.get(t) || 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }
+  function personCounts() {
+    const n = new Map();
+    for (const ev of S.data.events) for (const id of ev.people || []) n.set(id, (n.get(id) || 0) + 1);
+    return n;
+  }
+  // "Known since 2009 · 17 years" — from the first and last memories with someone.
+  function personSpan(id) {
+    const evs = S.data.events.filter((e) => e.start && (e.people || []).includes(id));
+    if (!evs.length) return null;
+    const a = Math.min(...evs.map((e) => extent(e).a));
+    const b = Math.max(...evs.map((e) => extent(e).b));
+    const years = Math.max(0, Math.round((Math.min(b, Date.now()) - a) / YEAR));
+    return { a, b, years, text: `since ${new Date(a).getUTCFullYear()}${years >= 1 ? ` · ${plural(years, 'year', 'years')}` : ''}` };
+  }
+  const layerById = (id) => S.data.layers.find((l) => l.id === id);
+  const colorById = (id) => S.data.colors.find((c) => c.id === id);
+  const eventById = (id) => S.data.events.find((e) => e.id === id);
+  const visibleLayers = () => S.data.layers.filter((l) => !l.hidden);
+
+  function freshData(keepSettings) {
+    return {
+      app: 'LifeLine',
+      version: 2,
+      settings: keepSettings ? { ...keepSettings } : { name: '', birth: '', theme: 'auto', startYear: null, endYear: null },
+      layers: DEFAULT_LAYERS.map((l) => ({ id: uid(), hidden: false, size: SIZE_DEFAULT, ...l })),
+      colors: DEFAULT_COLORS.map((c) => ({ id: uid(), ...c })),
+      chapters: [],
+      people: [],
+      events: [],
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+  }
+
+  function normalize(d) {
+    if (!d || typeof d !== 'object' || !Array.isArray(d.events)) throw new Error('this is not a LifeLine file');
+    const out = freshData();
+    const st = d.settings && typeof d.settings === 'object' ? d.settings : {};
+    out.settings = {
+      name: String(st.name || '').slice(0, 60),
+      birth: parseD(st.birth) ? String(st.birth) : '',
+      theme: ['auto', 'light', 'dark'].includes(st.theme) ? st.theme : 'auto',
+      startYear: yearOrNull(st.startYear),
+      endYear: yearOrNull(st.endYear),
+    };
+    if (out.settings.startYear && out.settings.endYear && out.settings.endYear < out.settings.startYear) out.settings.endYear = null;
+    if (Array.isArray(d.layers)) {
+      out.layers = d.layers
+        .filter((l) => l && typeof l === 'object')
+        .map((l) => ({
+          id: String(l.id || uid()),
+          name: String(l.name || 'Layer').slice(0, 60),
+          icon: String(l.icon || '').slice(0, 8),
+          // The built-in line icon. Files made before this field existed get one matched from their emoji or name.
+          glyph: GLYPHS[l.glyph] ? l.glyph : l.glyph === undefined ? guessGlyph(l.icon, l.name) : '',
+          color: isHex(l.color) ? l.color : '#7d8796',
+          kind: l.kind === 'period' ? 'period' : 'moment',
+          // A layer of countries: each memory on it is a country, picked from the map's list.
+          // Files made before this field existed get it for a layer named Country or Countries.
+          places: l.places === 'country' || (l.places === undefined && /^\s*countr(y|ies)\s*$/i.test(String(l.name || ''))) ? 'country' : '',
+          size: clamp(Math.round(Number(l.size) || SIZE_DEFAULT), SIZE_MIN, SIZE_MAX),
+          hidden: !!l.hidden,
+          folded: !!l.folded,
+        }));
+    }
+    if (!out.layers.length) out.layers = freshData().layers;
+    if (Array.isArray(d.colors)) {
+      out.colors = d.colors
+        .filter((c) => c && typeof c === 'object')
+        .map((c) => ({ id: String(c.id || uid()), name: String(c.name || 'Color').slice(0, 40), hex: isHex(c.hex) ? c.hex : '#7d8796' }));
+    }
+    out.chapters = (Array.isArray(d.chapters) ? d.chapters : [])
+      .filter((c) => c && typeof c === 'object' && parseD(c.start))
+      .map((c) => {
+        const end = parseD(c.end) && dEnd(String(c.end)) > dStart(String(c.start)) ? String(c.end) : '';
+        return {
+          id: String(c.id || uid()),
+          name: String(c.name || 'Chapter').slice(0, 80),
+          start: String(c.start),
+          end,
+          ongoing: !end && !!c.ongoing,
+          color: isHex(c.color) ? c.color : '#7b62e0',
+          notes: String(c.notes || '').slice(0, 4000),
+        };
+      });
+    out.people = (Array.isArray(d.people) ? d.people : [])
+      .filter((p) => p && typeof p === 'object' && String(p.name || '').trim())
+      .map((p) => ({ id: String(p.id || uid()), name: String(p.name).trim().slice(0, 60) }));
+    const personIds = new Set(out.people.map((p) => p.id));
+    const layerIds = new Set(out.layers.map((l) => l.id));
+    out.events = d.events
+      .filter((e) => e && typeof e === 'object')
+      .map((e) => {
+        const start = parseD(e.start) ? String(e.start) : '';
+        const end = start && parseD(e.end) ? String(e.end) : '';
+        const photos = (Array.isArray(e.photos) ? e.photos : [])
+          .filter((p) => p && PHOTO_NAME.test(p.file) && PHOTO_NAME.test(p.thumb))
+          .map((p) => ({ id: String(p.id || uid()), file: p.file, thumb: p.thumb, w: Number(p.w) || 0, h: Number(p.h) || 0 }));
+        const links = (Array.isArray(e.links) ? e.links : [])
+          .map((l) => ({ url: cleanUrl(l && l.url), label: String((l && l.label) || '').slice(0, 120) }))
+          .filter((l) => l.url);
+        return {
+          id: String(e.id || uid()),
+          layerId: layerIds.has(String(e.layerId)) ? String(e.layerId) : out.layers[0].id,
+          title: String(e.title || 'Untitled').slice(0, 200),
+          start,
+          end,
+          ongoing: !!start && !!e.ongoing && !end,
+          approx: !!start && !!e.approx,
+          colorId: e.colorId ? String(e.colorId) : null,
+          hex: isHex(e.hex) ? e.hex : null,
+          notes: String(e.notes || ''),
+          photos,
+          cover: photos.some((p) => p.id === e.cover) ? String(e.cover) : null,
+          links,
+          people: [...new Set((Array.isArray(e.people) ? e.people : []).map(String))].filter((id) => personIds.has(id)),
+          tags: cleanTags(e.tags),
+          related: [...new Set((Array.isArray(e.related) ? e.related : []).map(String))],
+          place: cleanPlace(e.place),
+          createdAt: e.createdAt || nowIso(),
+          updatedAt: e.updatedAt || nowIso(),
+        };
+      });
+    const eventIds = new Set(out.events.map((e) => e.id));
+    for (const e of out.events) e.related = e.related.filter((id) => id !== e.id && eventIds.has(id));
+    const usedPeople = new Set(out.events.flatMap((e) => e.people));
+    out.people = out.people.filter((p) => usedPeople.has(p.id)); // nobody left who isn't in a memory
+    out.createdAt = d.createdAt || out.createdAt;
+    out.updatedAt = d.updatedAt || out.updatedAt;
+    return out;
+  }
+
+  // ═══════════════════════════════════════════════════════════ events, ages, ranges
+  const isPeriod = (ev) => !!(ev.end || ev.ongoing);
+
+  function extent(ev) {
+    const a = dStart(ev.start);
+    if (isPeriod(ev)) {
+      const b = ev.ongoing ? Math.max(Date.now(), dEnd(ev.start)) : dEnd(ev.end);
+      return { a, b: Math.max(b, a + DAY), period: true };
+    }
+    const b = dEnd(ev.start);
+    return { a, b, mid: (a + b) / 2, period: false };
+  }
+
+  // Two color languages: a memory's fill is its layer's color (or its own custom color),
+  // and a color code is a small round badge on the memory, never its fill.
+  function evColor(ev) {
+    if (ev.hex) return ev.hex;
+    const l = layerById(ev.layerId);
+    return l ? l.color : '#7d8796';
+  }
+  function evCode(ev) {
+    return ev.colorId ? colorById(ev.colorId) || null : null;
+  }
+  // The color-code badge, centred on (x, y).
+  const badgeMarkup = (x, y, r, code, t) =>
+    `<circle class="code-badge" cx="${r1(x)}" cy="${r1(y)}" r="${r1(r)}" fill="${code.hex}" stroke="${t.panel}" stroke-width="1.6" pointer-events="none"><title>${esc(code.name)}</title></circle>`;
+
+  function whenText(ev) {
+    if (!ev.start) return 'Not placed in time yet';
+    const ap = ev.approx ? '~' : '';
+    if (!isPeriod(ev)) return ap + fmtD(ev.start);
+    return `${ap}${fmtD(ev.start)} – ${ev.ongoing ? 'now' : fmtD(ev.end)}`;
+  }
+
+  function durationText(ev) {
+    if (!ev.start || !isPeriod(ev)) return '';
+    const { a, b } = extent(ev);
+    const y = (b - a) / YEAR;
+    if (y >= 1.5) return `${Math.round(y)} years`;
+    if (y >= 0.95) return '1 year';
+    const mo = Math.round((b - a) / MONTH);
+    if (mo >= 2) return `${mo} months`;
+    if (mo === 1) return '1 month';
+    const d = Math.round((b - a) / DAY);
+    return plural(d, 'day', 'days');
+  }
+
+  // Chapters: the big stretches of a life, drawn as bands across every layer.
+  function chapterExtent(c) {
+    const a = dStart(c.start);
+    const b = c.ongoing ? Math.max(Date.now(), dEnd(c.start)) : c.end ? dEnd(c.end) : dEnd(c.start);
+    return { a, b: Math.max(b, a + DAY) };
+  }
+  const chapterWhen = (c) => `${fmtD(c.start)} – ${c.ongoing ? 'now' : fmtD(c.end || c.start)}`;
+  function chapterYears(c) {
+    const { a, b } = chapterExtent(c);
+    const y1 = new Date(a).getUTCFullYear();
+    const y2 = new Date(b - DAY).getUTCFullYear();
+    return c.ongoing ? `${y1}–now` : y1 === y2 ? String(y1) : `${y1}–${y2}`;
+  }
+  const sortedChapters = () => [...S.data.chapters].sort((p, q) => dStart(p.start) - dStart(q.start));
+  const eventsIn = (r) => S.data.events.filter((ev) => overlaps(ev, r));
+
+  function birthMs() {
+    return parseD(S.data.settings.birth) ? dStart(S.data.settings.birth) : null;
+  }
+
+  function ageAt(t) {
+    const p = parseD(S.data.settings.birth);
+    if (!p) return null;
+    const dt = new Date(t);
+    let age = dt.getUTCFullYear() - p.y;
+    const bm = (p.m || 1) - 1;
+    const bd = p.d || 1;
+    if (dt.getUTCMonth() < bm || (dt.getUTCMonth() === bm && dt.getUTCDate() < bd)) age--;
+    return age;
+  }
+
+  function ageText(ev) {
+    if (!ev.start || birthMs() == null) return '';
+    const ex = extent(ev);
+    const a1 = ageAt(ex.a);
+    const a2 = ageAt(ex.b - DAY);
+    if (a2 < 0) return '';
+    if (a1 === a2) return `age ${a1}`;
+    return `age ${Math.max(0, a1)}–${a2}`;
+  }
+
+  // The years you chose in Settings, as times (null = automatic).
+  function limits() {
+    const st = S.data.settings;
+    return {
+      lo: st.startYear ? Date.UTC(st.startYear, 0, 1) : null,
+      hi: st.endYear ? Date.UTC(st.endYear + 1, 0, 1) : null,
+    };
+  }
+
+  function lifeRange(ignoreLimits) {
+    const now = Date.now();
+    let a = birthMs();
+    let b = now;
+    for (const ev of S.data.events) {
+      if (!ev.start) continue;
+      const ex = extent(ev);
+      if (a == null || ex.a < a) a = ex.a;
+      if (ex.b > b) b = ex.b;
+    }
+    if (a == null) a = now - 25 * YEAR;
+    for (const c of S.data.chapters) {
+      const ex = chapterExtent(c);
+      if (ex.a < a) a = ex.a;
+      if (ex.b > b) b = ex.b;
+    }
+    if (b - a < 2 * YEAR) a = b - 2 * YEAR;
+    const pad = (b - a) * 0.035;
+    let start = a - pad;
+    let end = b + pad;
+    const { lo, hi } = ignoreLimits ? { lo: null, hi: null } : limits();
+    if (lo != null) start = lo;
+    if (hi != null) end = hi;
+    if (end - start < YEAR) {
+      if (hi != null && lo == null) start = end - 2 * YEAR;
+      else end = start + 2 * YEAR;
+    }
+    return { start, end, first: lo != null ? lo : a, limitedEnd: hi != null };
+  }
+
+  function viewBounds() {
+    const { lo, hi } = limits();
+    return { lo: lo != null ? lo : T_MIN, hi: hi != null ? hi : T_MAX };
+  }
+
+  function matches(ev, q) {
+    if (!q) return true;
+    const layer = layerById(ev.layerId);
+    const code = ev.colorId ? colorById(ev.colorId) : null;
+    const links = (ev.links || []).map((l) => `${l.label} ${l.url}`).join(' ');
+    const who = peopleOf(ev).map((p) => p.name).join(' ');
+    const tags = (ev.tags || []).map((t) => `#${t}`).join(' ');
+    const place = ev.place ? ev.place.name : '';
+    return `${ev.title}\n${ev.notes}\n${layer ? layer.name : ''}\n${code ? code.name : ''}\n${links}\n${who}\n${tags}\n${place}`.toLowerCase().includes(q);
+  }
+
+  // Searching for a time: "2011", "1990s", "2009-2013", "june 2011", "age 15" (needs your birthday).
+  const monthIndex = (s) => (s.length >= 3 ? MONTHS.findIndex((m) => s.startsWith(m.toLowerCase())) : -1);
+  function timeQuery(q) {
+    let m;
+    const Y = (y) => +y >= 1800 && +y < 2200;
+    if ((m = /^(\d{3})0s$/.exec(q)) && Y(`${m[1]}0`)) {
+      const y = +`${m[1]}0`;
+      return { a: Date.UTC(y, 0, 1), b: Date.UTC(y + 10, 0, 1), label: `the ${y}s` };
+    }
+    if ((m = /^(\d{4})\s*(?:-|–|—|to)\s*(\d{4})$/.exec(q)) && Y(m[1]) && Y(m[2]) && +m[2] >= +m[1]) {
+      return { a: Date.UTC(+m[1], 0, 1), b: Date.UTC(+m[2] + 1, 0, 1), label: `${m[1]}–${m[2]}` };
+    }
+    if ((m = /^(\d{4})$/.exec(q)) && Y(m[1])) return { a: Date.UTC(+m[1], 0, 1), b: Date.UTC(+m[1] + 1, 0, 1), label: m[1] };
+    if ((m = /^([a-z]{3,9})\.?,?\s+(\d{4})$/.exec(q)) && Y(m[2])) {
+      const mi = monthIndex(m[1]);
+      if (mi >= 0) return { a: Date.UTC(+m[2], mi, 1), b: Date.UTC(+m[2], mi + 1, 1), label: `${MONTHS[mi]} ${m[2]}` };
+    }
+    if ((m = /^(?:age|aged|at)\s*(\d{1,3})$/.exec(q) || /^(\d{1,3})\s*(?:years? old|yrs? old|yo)$/.exec(q))) {
+      const k = +m[1];
+      const p = parseD(S.data.settings.birth);
+      if (!p) return { needBirth: true, label: `age ${k}` };
+      const a = Date.UTC(p.y + k, (p.m || 1) - 1, p.d || 1);
+      return { a, b: Date.UTC(p.y + k + 1, (p.m || 1) - 1, p.d || 1), label: `age ${k}` };
+    }
+    return null;
+  }
+  const overlaps = (ev, r) => {
+    if (!ev.start || !r || r.a == null) return false;
+    const ex = extent(ev);
+    return ex.a < r.b && ex.b > r.a;
+  };
+  // Does this memory match what you searched for (its words, or the time you typed)?
+  function searchHit(ev, q) {
+    return matches(ev, q) || overlaps(ev, S.tq);
+  }
+
+  function isDimmed(ev) {
+    const q = S.search.trim().toLowerCase();
+    if (q && !searchHit(ev, q)) return true;
+    if (S.filter && !filterHit(ev)) return true;
+    return false;
+  }
+  // Highlight everything with one person or one tag.
+  function filterHit(ev) {
+    const f = S.filter;
+    if (!f) return true;
+    if (f.type === 'person') return (ev.people || []).includes(f.id);
+    if (f.type === 'tag') return (ev.tags || []).includes(f.id);
+    if (f.type === 'color') return ev.colorId === f.id;
+    return true;
+  }
+
+  // ═══════════════════════════════════════════════════════════ text & color measuring
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  const widthCache = new Map();
+  function textW(s, font) {
+    const key = `${font}|${s}`;
+    let w = widthCache.get(key);
+    if (w === undefined) {
+      measureCtx.font = font;
+      w = measureCtx.measureText(s).width;
+      if (widthCache.size > 6000) widthCache.clear();
+      widthCache.set(key, w);
+    }
+    return w;
+  }
+  function fit(s, max, font) {
+    if (max < 10) return '';
+    if (textW(s, font) <= max) return s;
+    const ch = Array.from(s);
+    let lo = 0;
+    let hi = ch.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (textW(`${ch.slice(0, mid).join('')}…`, font) <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo ? `${ch.slice(0, lo).join('').trimEnd()}…` : '';
+  }
+  function inkFor(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    const lin = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+    return L > 0.3 ? '#1b1d21' : '#ffffff';
+  }
+
+  let themeCache = null;
+  function themeColors() {
+    if (themeCache) return themeCache;
+    const cs = getComputedStyle(document.documentElement);
+    const v = (n) => cs.getPropertyValue(n).trim();
+    themeCache = {
+      bg: v('--bg'), panel: v('--panel'), lane: v('--lane'), laneAlt: v('--lane-alt'), text: v('--text'),
+      muted: v('--muted'), faint: v('--faint'), border: v('--border'), grid: v('--grid'),
+      gridMajor: v('--grid-major'), accent: v('--accent'), today: v('--today'), shade: v('--shade'),
+    };
+    return themeCache;
+  }
+  function applyTheme() {
+    const th = (S.data && S.data.settings.theme) || 'auto';
+    if (th === 'auto') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = th;
+    themeCache = null;
+    requestRender();
+  }
+
+  // ═══════════════════════════════════════════════════════════ saving
+  // Every change is written to disk right away (a burst of keystrokes becomes one save).
+  const Store = {
+    mode: 'local', // 'server' = data/lifeline.json via server.js, 'local' = this browser only
+    base: '', // updatedAt of the version this window last loaded or saved
+    timer: 0,
+    dirty: false,
+    saving: false,
+    again: false,
+    failed: false,
+    blocked: false,
+    force: false,
+
+    async load() {
+      if (/^https?:$/.test(location.protocol)) {
+        let r = null;
+        try {
+          r = await fetch('api/data', { cache: 'no-store' });
+        } catch {
+          r = null;
+        }
+        if (r && r.status === 204) {
+          this.mode = 'server';
+          return null;
+        }
+        if (r && r.ok) {
+          this.mode = 'server';
+          const txt = await r.text();
+          try {
+            return JSON.parse(txt);
+          } catch {
+            throw new Error('Your saved timeline file (data/lifeline.json) could not be read.');
+          }
+        }
+      }
+      this.mode = 'local';
+      const raw = lsGet(LS_DATA);
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        throw new Error('The timeline saved in this browser could not be read.');
+      }
+    },
+
+    schedule() {
+      if (this.blocked) return;
+      this.dirty = true;
+      setSaveStatus('saving');
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.flush(), 120);
+    },
+
+    async flush() {
+      clearTimeout(this.timer);
+      if (!this.dirty || this.blocked) return;
+      if (this.saving) {
+        this.again = true;
+        return;
+      }
+      this.saving = true;
+      this.dirty = false;
+      const stamp = S.data.updatedAt;
+      const json = JSON.stringify(S.data);
+      let conflict = false;
+      try {
+        if (this.mode === 'server') {
+          const headers = { 'Content-Type': 'application/json', 'X-LifeLine-Base': this.base || '' };
+          if (this.force) headers['X-LifeLine-Force'] = '1';
+          const r = await fetch('api/data', { method: 'PUT', headers, body: json });
+          if (r.status === 409) conflict = true;
+          else if (!r.ok) throw new Error(`the server answered ${r.status}`);
+        } else if (!lsSet(LS_DATA, json)) {
+          throw new Error('browser storage is full or blocked');
+        }
+        if (!conflict) {
+          this.base = stamp;
+          this.force = false;
+          this.failed = false;
+        }
+      } catch (err) {
+        this.dirty = true;
+        this.failed = true;
+        setSaveStatus('error', err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message);
+        this.timer = setTimeout(() => this.flush(), 4000);
+      } finally {
+        this.saving = false;
+      }
+      if (conflict) {
+        this.dirty = true;
+        this.onConflict();
+        return;
+      }
+      if (this.again) {
+        this.again = false;
+        this.flush();
+      } else if (!this.failed) setSaveStatus(this.dirty ? 'saving' : 'saved');
+    },
+
+    onConflict() {
+      this.blocked = true;
+      setSaveStatus('error', 'saving is paused — another window changed your timeline');
+      openModal(
+        `<h2>Changed in another window</h2>
+        <p>Your LifeLine was updated from another tab or window after this one was opened. To avoid overwriting those memories, saving is paused here.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-keep>Keep this window’s version</button>
+          <span class="sp"></span>
+          <button type="button" class="btn primary" data-reload>Load the latest</button>
+        </div>`,
+        { locked: true }
+      );
+      $('[data-reload]', modalCard).addEventListener('click', () => location.reload());
+      $('[data-keep]', modalCard).addEventListener('click', () => {
+        closeModal(true);
+        this.blocked = false;
+        this.force = true;
+        this.dirty = true;
+        this.flush();
+      });
+    },
+
+    // The page is closing: hand the latest version to the browser to deliver even after the tab is gone.
+    flushOnExit() {
+      if (this.blocked || !(this.dirty || this.saving)) return;
+      clearTimeout(this.timer);
+      const json = JSON.stringify(S.data);
+      if (this.mode !== 'server') {
+        if (lsSet(LS_DATA, json)) this.dirty = false;
+        return;
+      }
+      const url = `api/data?base=${encodeURIComponent(this.base || '')}`;
+      if (navigator.sendBeacon && navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }))) {
+        this.base = S.data.updatedAt;
+        this.dirty = false;
+      }
+    },
+
+    // When you come back to this window, pick up changes made in another one.
+    async refresh() {
+      if (this.mode !== 'server' || this.dirty || this.saving || this.blocked) return;
+      if (!pop.hidden || !modal.hidden || S.evDrag) return; // you're in the middle of something
+      try {
+        const r = await fetch('api/data', { cache: 'no-store' });
+        if (!r.ok || r.status === 204) return;
+        const raw = await r.json();
+        if ((raw.updatedAt || '') === this.base || this.dirty || !pop.hidden || S.evDrag) return;
+        S.data = normalize(raw);
+        this.base = raw.updatedAt || '';
+        histReset(); // another window changed it: older steps no longer apply
+        applyTheme();
+        renderAll();
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+
+  // A failed save shows a bar across the window after 5 seconds, so nobody keeps typing into a void.
+  let saveBannerTimer = 0;
+  function saveBannerText(detail) {
+    if (detail === 'LifeLine’s black window seems to be closed') {
+      return 'Your latest changes aren’t saved yet. LifeLine’s black window seems to be closed — double-click Start LifeLine.cmd to reopen it. LifeLine keeps trying in the meantime.';
+    }
+    if (Store.blocked) return `Your latest changes aren’t saved: ${detail || 'something went wrong'}.`;
+    return `Your latest changes aren’t saved yet (${detail || 'unknown problem'}). LifeLine keeps trying.`;
+  }
+  function updateSaveBanner(state, detail) {
+    const bar = $('#saveBanner');
+    if (!bar) return;
+    if (state === 'error') {
+      const show = () => {
+        bar.textContent = saveBannerText(detail);
+        bar.hidden = false;
+      };
+      if (!bar.hidden) show();
+      else if (!saveBannerTimer) saveBannerTimer = setTimeout(() => { saveBannerTimer = 0; if ($('#savePill').classList.contains('error')) show(); }, 5000);
+    } else if (state === 'saved') {
+      clearTimeout(saveBannerTimer);
+      saveBannerTimer = 0;
+      if (!bar.hidden) {
+        bar.hidden = true;
+        toast('All changes saved');
+      }
+    }
+  }
+  function setSaveStatus(state, detail) {
+    const el = $('#savePill');
+    el.className = `save-pill ${state}`;
+    updateSaveBanner(state, detail);
+    if (state === 'saving') {
+      el.innerHTML = '<span class="spin"></span><span class="lbl">Saving…</span>';
+      el.title = 'Saving your changes…';
+    } else if (state === 'saved') {
+      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      el.innerHTML = `<span class="ok">✓</span><span class="lbl">${Store.mode === 'server' ? 'Saved' : 'Saved in browser'}</span>`;
+      el.title =
+        Store.mode === 'server'
+          ? `All changes saved (last save ${time})`
+          : 'Saved in this browser only. Start LifeLine with “Start LifeLine.cmd” to save to a file.';
+    } else {
+      el.innerHTML = '<span class="bad">!</span><span class="lbl">Not saved</span>';
+      el.title = `Not saved: ${detail || 'unknown problem'}.${Store.blocked ? '' : ' Retrying…'}`;
+    }
+  }
+
+  // Saves a change. `label` names it for Undo ("Edit “Paris trip”"); changes that share a `group`
+  // (everything typed into one open form, say) are undone together as one step.
+  function commit(label = 'Change', group = null) {
+    S.data.updatedAt = nowIso();
+    histRecord(label, group);
+    Store.schedule();
+    renderAll();
+  }
+
+  // ═══════════════════════════════════════════════════════════ undo & redo
+  // Every change can be undone (Ctrl+Z) and redone (Ctrl+Y), many steps back.
+  const HIST_MAX = 100;
+  const Hist = { past: [], future: [], cur: null, group: null };
+  const stateOf = () => JSON.stringify({ ...S.data, updatedAt: '' });
+  function histReset() {
+    Hist.past = [];
+    Hist.future = [];
+    Hist.cur = S.data ? stateOf() : null;
+    Hist.group = null;
+  }
+  function histRecord(label, group) {
+    if (Hist.cur == null) return histReset();
+    const now = stateOf();
+    if (now === Hist.cur) return;
+    const last = Hist.past[Hist.past.length - 1];
+    if (group && Hist.group === group && last) {
+      if (last.state === now) Hist.past.pop(); // the step undid itself (a new memory discarded, say)
+      else last.label = label;
+    } else {
+      Hist.past.push({ state: Hist.cur, label });
+      if (Hist.past.length > HIST_MAX) Hist.past.shift();
+    }
+    Hist.cur = now;
+    Hist.future = [];
+    Hist.group = group;
+  }
+  const histBreak = () => (Hist.group = null); // the next change starts a new step
+  const canUndo = () => Hist.past.length > 0;
+  const canRedo = () => Hist.future.length > 0;
+  function restoreState(json) {
+    S.data = JSON.parse(json);
+    if (S.filter && S.filter.type === 'color' && !colorById(S.filter.id)) S.filter = null;
+    S.multi = new Set([...S.multi].filter((id) => eventById(id)));
+    S.data.updatedAt = nowIso();
+    Store.schedule();
+    applyTheme();
+    renderAll();
+  }
+  // Finish whatever is open first, so the step being undone is the one you just made.
+  function settleForHistory() {
+    if (!pop.hidden) closePopover();
+    if (!modal.hidden && !modal.dataset.locked) closeModal();
+    histBreak();
+  }
+  function undo() {
+    settleForHistory();
+    const e = Hist.past.pop();
+    if (!e) return toast('Nothing to undo');
+    Hist.future.push({ state: Hist.cur, label: e.label });
+    Hist.cur = e.state;
+    restoreState(e.state);
+    toast(`Undid: ${e.label}`, canRedo() ? { label: 'Redo', fn: redo } : null);
+  }
+  function redo() {
+    settleForHistory();
+    const e = Hist.future.pop();
+    if (!e) return toast('Nothing to redo');
+    Hist.past.push({ state: Hist.cur, label: e.label });
+    Hist.cur = e.state;
+    restoreState(e.state);
+    toast(`Redid: ${e.label}`, { label: 'Undo', fn: undo });
+  }
+  const shortName = (s) => (s.length > 40 ? `${s.slice(0, 39)}…` : s);
+
+  // ═══════════════════════════════════════════════════════════ layout & ticks
+  const STEPS = [['d', 1], ['d', 2], ['d', 7], ['m', 1], ['m', 3], ['m', 6], ['y', 1], ['y', 2], ['y', 5], ['y', 10], ['y', 20], ['y', 50]];
+  const stepMs = ([u, n]) => (u === 'd' ? n * DAY : u === 'm' ? n * MONTH : n * YEAR);
+  function pickStep(span, plotW, minPx = 62) {
+    return STEPS.find((s) => (stepMs(s) / span) * plotW >= minPx) || STEPS[STEPS.length - 1];
+  }
+
+  function genTicks(range, step) {
+    const [u, n] = step;
+    const out = [];
+    const s = new Date(range.start);
+    if (u === 'y') {
+      let y = Math.floor(s.getUTCFullYear() / n) * n;
+      for (let i = 0; i < 500; i++, y += n) {
+        const t = Date.UTC(y, 0, 1);
+        if (t > range.end) break;
+        if (t >= range.start) out.push({ t, u, y, m: 0, d: 1, major: n < 10 ? y % 10 === 0 : y % 50 === 0 });
+      }
+    } else if (u === 'm') {
+      let k = Math.floor((s.getUTCFullYear() * 12 + s.getUTCMonth()) / n) * n;
+      for (let i = 0; i < 1500; i++, k += n) {
+        const y = Math.floor(k / 12);
+        const m = k - y * 12;
+        const t = Date.UTC(y, m, 1);
+        if (t > range.end) break;
+        if (t >= range.start) out.push({ t, u, y, m, d: 1, major: m === 0 });
+      }
+    } else {
+      let t = Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate());
+      if (n === 7) t -= ((new Date(t).getUTCDay() + 6) % 7) * DAY;
+      else t = Math.floor(t / (n * DAY)) * n * DAY;
+      for (let i = 0; i < 1500; i++, t += n * DAY) {
+        if (t > range.end) break;
+        if (t >= range.start) {
+          const dt = new Date(t);
+          out.push({ t, u, y: dt.getUTCFullYear(), m: dt.getUTCMonth(), d: dt.getUTCDate(), major: dt.getUTCDate() === 1 });
+        }
+      }
+    }
+    return out;
+  }
+
+  function tickLabel(tk) {
+    if (tk.u === 'y') return String(tk.y);
+    if (tk.u === 'm') return tk.m === 0 ? String(tk.y) : MONTHS[tk.m];
+    return tk.m === 0 && tk.d === 1 ? `${tk.d} ${MONTHS[tk.m]} ${tk.y}` : `${tk.d} ${MONTHS[tk.m]}`;
+  }
+
+  function minorTicks(L) {
+    const [u, n] = L.step;
+    const out = [];
+    const { range } = L;
+    if (u === 'y' && n > 1 && (YEAR / L.span) * L.plotW >= 9) {
+      let y = new Date(range.start).getUTCFullYear();
+      for (let i = 0; i < 400; i++, y++) {
+        const t = Date.UTC(y, 0, 1);
+        if (t > range.end) break;
+        if (t >= range.start && y % n) out.push(Math.round(L.xOf(t)) + 0.5);
+      }
+    } else if (u === 'm' && n > 1 && (MONTH / L.span) * L.plotW >= 9) {
+      const s = new Date(range.start);
+      let k = s.getUTCFullYear() * 12 + s.getUTCMonth();
+      for (let i = 0; i < 1500; i++, k++) {
+        const t = Date.UTC(Math.floor(k / 12), k % 12, 1);
+        if (t > range.end) break;
+        if (t >= range.start && k % n) out.push(Math.round(L.xOf(t)) + 0.5);
+      }
+    }
+    return out;
+  }
+
+  const gutterFor = (width) => (width < 640 ? 112 : 176);
+  // A folded layer is a thin strip: colored marks only, no labels or photos.
+  const FOLD_H = 26;
+
+  // Everything that depends on a layer's size: bar height, thumbnails, fonts.
+  const metricsCache = new Map();
+  function metrics(size) {
+    let M = metricsCache.get(size);
+    if (M) return M;
+    const rowH = size;
+    const barH = Math.max(14, rowH - 8);
+    const fsT = rowH >= 64 ? 14 : rowH >= 42 ? 13 : 12;
+    M = {
+      rowH,
+      barH,
+      fsT,
+      two: barH >= 36, // room for a second line with the dates
+      fT: `600 ${fsT}px ${FONT}`,
+      fP: `500 ${fsT}px ${FONT}`,
+      fW: `500 11px ${FONT}`,
+      thumb: barH >= 18 ? barH - 4 : 0, // square thumbnail inside a bar
+      pThumb: rowH >= 26 ? rowH - 8 : 0, // square thumbnail for a moment
+      dotR: clamp(Math.round(rowH * 0.2), 5, 9),
+      rx: clamp(Math.round(barH / 3.4), 4, 10),
+    };
+    metricsCache.set(size, M);
+    return M;
+  }
+  const FOLD_M = { ...metrics(SIZE_MIN), rowH: FOLD_H - LANE_PAD * 2, barH: 6, two: false, thumb: 0, pThumb: 0, dotR: 3.5, rx: 3, folded: true };
+
+  // Where and how one memory is drawn on its layer.
+  function layoutItem(ev, M, xOf, dimOk) {
+    const ex = extent(ev);
+    const color = evColor(ev);
+    const code = evCode(ev);
+    const dim = dimOk && isDimmed(ev);
+    const cover = coverOf(ev);
+    const sub = M.two ? whenText(ev) : '';
+    if (ex.period) {
+      const x0 = xOf(ex.a);
+      const x1 = Math.max(xOf(ex.b), x0 + 4);
+      const w = x1 - x0;
+      const label = ev.title + (ev.ongoing ? '  →' : '');
+      const lw = Math.max(textW(label, M.fT), sub ? textW(sub, M.fW) : 0);
+      const th = cover ? M.thumb : 0;
+      const tIn = !!th && w >= th + 4;
+      // A bar too short for its photo (zoomed out) is drawn as wide as the photo, so the photo
+      // stays on its memory instead of floating next to it like a second one.
+      const x1v = th && !tIn ? x0 + th + 4 : x1;
+      const inside = x1v === x1 && w >= (tIn ? th + 9 : 0) + lw + 18;
+      return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label, th, tIn, inside, o0: x0, o1: inside ? x1 : x1v + 8 + Math.min(lw, LABEL_MAX) };
+    }
+    const x = xOf(ex.mid);
+    const lw = Math.max(textW(ev.title, M.fP), sub ? textW(sub, M.fW) : 0);
+    const s = cover ? M.pThumb : 0;
+    const half = s ? s / 2 + 2.5 : M.dotR;
+    return { ev, color, code, dim, cover, sub, period: false, x, label: ev.title, s, half, o0: x - half - 3, o1: x + half + 7 + Math.min(lw, LABEL_MAX) };
+  }
+
+  function computeLayout(range, width, opts = {}) {
+    const g = opts.g || gutterFor(width);
+    const plotW = Math.max(40, width - g);
+    const span = range.end - range.start;
+    const xOf = (t) => g + ((t - range.start) / span) * plotW;
+    const step = pickStep(span, plotW);
+    const ticks = genTicks(range, step);
+    // While a memory is being dragged it floats above the others, and a faint copy keeps
+    // its old place, so the layers don't change height under your mouse.
+    const D = opts.snapshot ? null : S.evDrag;
+    const lanes = [];
+    let y = 0;
+    const laneFor = (layer, idx, y, sizeOver) => {
+      const folded = !!layer.folded;
+      const M = folded ? FOLD_M : metrics(sizeOver || layer.size || SIZE_DEFAULT);
+      const evs = S.data.events.filter((e) => e.layerId === layer.id && e.start);
+      const items = (D ? evs.filter((e) => e.id !== D.id) : evs).map((ev) => layoutItem(ev, M, xOf, !opts.noDim));
+      let ghost = null;
+      if (D && D.orig.layerId === layer.id && D.orig.start) {
+        ghost = layoutItem(D.orig, M, xOf, false);
+        ghost.ghost = true;
+        items.push(ghost);
+      }
+      // Stack overlapping memories into rows so nothing hides another (a folded layer keeps one row).
+      items.sort((a, b) => a.o0 - b.o0 || b.o1 - a.o1);
+      const ends = [];
+      const lastIn = []; // the last memory placed on each row
+      for (const it of items) {
+        if (folded) {
+          it.row = 0;
+          continue;
+        }
+        let r = ends.findIndex((e) => e + 6 <= it.o0);
+        // Periods that follow one another share a row even when the earlier one's label is in the way:
+        // that label moves into a caption under its bar, so a run of moves reads as one line.
+        if (r < 0 && it.period && !it.ghost) {
+          r = lastIn.findIndex((p) => p && p.period && !p.ghost && p.x1v <= it.x0 + 1);
+          if (r >= 0 && !lastIn[r].inside) {
+            const p = lastIn[r];
+            p.cap = true;
+            p.o1 = p.x1v;
+          }
+        }
+        if (r < 0) {
+          r = ends.length;
+          ends.push(0);
+        }
+        ends[r] = it.o1;
+        lastIn[r] = it;
+        it.row = r;
+      }
+      const rows = Math.max(1, ends.length);
+      // Room under each row for captions, only when this layer has one.
+      const capped = folded ? [] : items.filter((i) => i.cap);
+      const capH = capped.length ? (M.two ? 30 : 17) : 0;
+      const stride = M.rowH + capH;
+      for (const c of capped) {
+        const next = capped.filter((o) => o.row === c.row && o.x0 > c.x0).sort((a, b) => a.x0 - b.x0)[0];
+        c.capMax = next ? next.x0 - c.x0 - 10 : LABEL_MAX;
+        c.capSub = M.two ? whenText(c.ev) : '';
+        c.capW = Math.min(c.capMax, Math.max(textW(c.label, M.fT), c.capSub ? textW(c.capSub, M.fW) : 0));
+      }
+      const h = folded ? FOLD_H : LANE_PAD * 2 + rows * stride;
+      if (ghost) ghost.label = ''; // the faint copy is just a shape, so its text doesn't clash
+      let float = null;
+      const fev = D && eventById(D.id);
+      if (fev && fev.start && fev.layerId === layer.id) {
+        float = layoutItem(fev, M, xOf, false);
+        float.row = ghost ? ghost.row : clamp(D.row || 0, 0, rows - 1);
+      }
+      return { layer, idx, y, h, rows, items, float, M, folded, count: evs.length, stride, capH };
+    };
+    visibleLayers().forEach((layer, idx) => {
+      const ln = laneFor(layer, idx, y);
+      lanes.push(ln);
+      y += ln.h;
+    });
+    // Spare height under the layers goes to the layers still on their default size (up to twice as tall).
+    if (opts.fillH && y < opts.fillH - 1) {
+      const onDefault = (ln) => !ln.folded && (!ln.layer.size || ln.layer.size === SIZE_DEFAULT);
+      const grow = lanes.filter((ln) => onDefault(ln) && ln.count); // empty layers stay compact
+      const rowsToGrow = grow.reduce((n, ln) => n + ln.rows, 0);
+      if (rowsToGrow) {
+        const eff = Math.floor(Math.min(SIZE_DEFAULT * 2, SIZE_DEFAULT + (opts.fillH - y) / rowsToGrow));
+        if (eff > SIZE_DEFAULT) {
+          y = 0;
+          for (let i = 0; i < lanes.length; i++) {
+            const ln = lanes[i];
+            if (onDefault(ln) && ln.count) lanes[i] = laneFor(ln.layer, ln.idx, y, eff);
+            else ln.y = y;
+            y += lanes[i].h;
+          }
+        }
+      }
+    }
+    return { range, width, g, plotW, span, xOf, step, ticks, lanes, height: y, ch: layoutChapters(xOf) };
+  }
+
+  // Chapters that overlap in time (a "University" inside "Canada") get their own rows in the strip.
+  const CH_ROW = 22;
+  function layoutChapters(xOf) {
+    const items = S.data.chapters
+      .map((c) => {
+        const { a, b } = chapterExtent(c);
+        return { c, a, b, x0: xOf(a), x1: Math.max(xOf(b), xOf(a) + 3) };
+      })
+      .sort((p, q) => p.a - q.a || q.b - p.b);
+    const ends = [];
+    for (const it of items) {
+      let r = ends.findIndex((e) => e <= it.a);
+      if (r < 0) {
+        r = ends.length;
+        ends.push(0);
+      }
+      ends[r] = it.b;
+      it.row = r;
+    }
+    return { items, rows: ends.length, h: ends.length ? 6 + ends.length * CH_ROW : 26 };
+  }
+
+  // ═══════════════════════════════════════════════════════════ SVG markup
+  function axisMarkup(L, t, snapshot) {
+    const { width: W, g, xOf } = L;
+    const cid = snapshot ? 'clipAS' : 'clipA';
+    const p = [`<rect x="0" y="0" width="${W}" height="${AXIS_H}" fill="${t.panel}"/>`];
+    const unitLabel = L.step[0] === 'y' ? 'YEAR' : String(new Date((L.range.start + L.range.end) / 2).getUTCFullYear());
+    // In a wide window the left column carries the "Layers +" heading, and YEAR / AGE sit at its right edge.
+    const head = !snapshot && g >= 150;
+    const lx = head ? g - 12 : 16;
+    const an = head ? ' text-anchor="end"' : '';
+    if (head) {
+      const hw = textW('Layers', `650 15px ${FONT}`);
+      p.push(`<text x="16" y="${AXIS_H / 2 + 5}" font-size="15" font-weight="650" fill="${t.text}">Layers</text>`);
+      const px = 16 + hw + 16;
+      const py = AXIS_H / 2;
+      p.push(`<g class="axis-add" data-layer-add><title>Add a layer</title><rect x="${r1(px - 12)}" y="${py - 12}" width="24" height="24" rx="7" fill="transparent"/><path d="M${r1(px)} ${py - 6}v12M${r1(px - 6)} ${py}h12" stroke="${t.muted}" stroke-width="1.8" stroke-linecap="round"/></g>`);
+    }
+    p.push(`<text x="${lx}" y="21" font-size="11" font-weight="700" letter-spacing="0.06em" fill="${t.faint}"${an}>${unitLabel}</text>`);
+    const b = parseD(S.data.settings.birth);
+    if (b) p.push(`<text x="${lx}" y="41" font-size="11" font-weight="700" letter-spacing="0.06em" fill="${t.faint}"${an}>AGE</text>`);
+    else if (!snapshot) p.push(`<text class="axis-link" data-act="settings" x="${lx}" y="41" font-size="11" font-weight="600" fill="${t.muted}"${an}>${head ? 'Birthday →' : 'Add birthday →'}</text>`);
+    p.push(`<defs><clipPath id="${cid}"><rect x="${g}" y="0" width="${L.plotW}" height="${AXIS_H}"/></clipPath></defs><g clip-path="url(#${cid})">`);
+    for (const tk of L.ticks) {
+      const x = Math.round(xOf(tk.t)) + 0.5;
+      p.push(`<line x1="${x}" x2="${x}" y1="7" y2="26" stroke="${tk.major ? t.gridMajor : t.grid}" stroke-width="1"/>`);
+      const tl = tickLabel(tk);
+      if (x + 5 + textW(String(tl), `${tk.major ? 700 : 500} 12px ${FONT}`) <= W - 2) p.push(`<text x="${x + 5}" y="21" font-size="12" font-weight="${tk.major ? 700 : 500}" fill="${tk.major ? t.text : t.muted}">${tl}</text>`);
+    }
+    const xt = xOf(Date.now());
+    const todayOn = xt >= g && xt <= W;
+    if (b && L.step[0] === 'y') {
+      // Zoomed out to years: each year label gets the age you turn that year right under it.
+      for (const tk of L.ticks) {
+        const k = new Date(tk.t).getUTCFullYear() - b.y;
+        if (k < 0) continue;
+        const x = Math.round(xOf(tk.t)) + 0.5;
+        const al = k === 0 ? 'born' : String(k);
+        const aw = textW(al, `500 11px ${FONT}`);
+        if (todayOn && x + 5 < xt + 24 && x + 5 + aw > xt - 24) continue; // the Today label sits here
+        if (x + 5 + aw > W - 2) continue;
+        p.push(`<text x="${x + 5}" y="41" font-size="11" font-weight="500" fill="${t.muted}">${al}</text>`);
+      }
+    } else if (b) {
+      const pxYear = (YEAR / L.span) * L.plotW;
+      const astep = [1, 2, 5, 10, 20].find((s) => s * pxYear >= 34) || 50;
+      const startAge = Math.max(0, Math.floor((ageAt(L.range.start) || 0) / astep) * astep);
+      for (let k = startAge, i = 0; i < 300; k += astep, i++) {
+        const tt = Date.UTC(b.y + k, (b.m || 1) - 1, b.d || 1);
+        if (tt > L.range.end) break;
+        if (tt < L.range.start) continue;
+        const x = Math.round(xOf(tt)) + 0.5;
+        p.push(`<line x1="${x}" x2="${x}" y1="30" y2="45" stroke="${t.grid}" stroke-width="1"/>`);
+        const al = k === 0 ? 'born' : String(k);
+        const aw = textW(al, `500 11px ${FONT}`);
+        if (todayOn && x + 5 < xt + 24 && x + 5 + aw > xt - 24) continue; // the Today label sits here
+        if (x + 5 + aw > W - 2) continue;
+        p.push(`<text x="${x + 5}" y="41" font-size="11" font-weight="500" fill="${t.muted}">${al}</text>`);
+      }
+    }
+    if (todayOn) {
+      const tx = clamp(xt, g + 22, W - 22);
+      p.push(`<g pointer-events="none"><rect x="${r1(tx - 21)}" y="${AXIS_H - 16}" width="42" height="15" rx="7.5" fill="${t.today}"/><text x="${r1(tx)}" y="${AXIS_H - 5}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">Today</text></g>`);
+    }
+    p.push('</g>');
+    p.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="0" y2="${AXIS_H}" stroke="${t.border}"/>`);
+    if (!snapshot) {
+      p.push(`<g id="cursorTag" visibility="hidden" pointer-events="none"><rect y="${AXIS_H - 23}" height="20" rx="6" fill="${t.text}"/><text y="${AXIS_H - 9}" font-size="11" font-weight="600" fill="${t.panel}"></text></g>`);
+    }
+    return p.join('');
+  }
+
+  function chaptersMarkup(L, t, snapshot) {
+    const { width: W, g } = L;
+    const C = L.ch;
+    const cid = snapshot ? 'clipCS' : 'clipC';
+    const p = [`<rect x="0" y="0" width="${W}" height="${C.h}" fill="${t.panel}"/>`];
+    p.push(`<text x="16" y="17" font-size="11" font-weight="700" letter-spacing="0.06em" fill="${t.faint}">CHAPTERS</text>`);
+    if (!C.rows && !snapshot) {
+      const hint = '+ Add a chapter — name a big stretch of your life';
+      p.push(`<text class="axis-link" data-ch-add x="${g + 12}" y="17" font-size="12" font-weight="600" fill="${t.muted}">${esc(fit(hint, L.plotW - 24, `600 12px ${FONT}`))}</text>`);
+    }
+    p.push(`<defs><clipPath id="${cid}"><rect x="${g}" y="0" width="${L.plotW}" height="${C.h}"/></clipPath></defs><g clip-path="url(#${cid})">`);
+    for (const it of C.items) {
+      if (it.x1 < g - 4 || it.x0 > W + 4) continue;
+      const y = 4 + it.row * CH_ROW;
+      const c = it.c;
+      p.push(`<g class="ch" data-ch="${c.id}">`);
+      p.push(`<rect class="ch-shape" x="${r1(it.x0)}" y="${y}" width="${r1(it.x1 - it.x0)}" height="${CH_ROW - 4}" rx="6" fill="${c.color}" fill-opacity="0.26" stroke="${c.color}" stroke-opacity="0.75"${c.ongoing ? ' stroke-dasharray="0"' : ''}/>`);
+      const lx = Math.max(it.x0, g) + 8;
+      const name = fit(c.name + (c.ongoing ? '  →' : ''), Math.min(it.x1, W) - lx - 6, `600 12px ${FONT}`);
+      if (name) p.push(`<text x="${r1(lx)}" y="${y + 13}" font-size="12" font-weight="600" fill="${t.text}" pointer-events="none">${esc(name)}</text>`);
+      p.push('</g>');
+    }
+    p.push('</g>');
+    p.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="0" y2="${C.h}" stroke="${t.border}"/>`);
+    return p.join('');
+  }
+
+  let clipSeq = 0;
+  function imageMarkup(src, x, y, s, rx, sfx) {
+    const id = `ci${sfx}${clipSeq++}`;
+    const box = `x="${r1(x)}" y="${r1(y)}" width="${r1(s)}" height="${r1(s)}"`;
+    if (!src) return `<rect ${box} rx="${rx}" fill="#8a8f98" opacity="0.35" pointer-events="none"/>`;
+    return `<clipPath id="${id}"><rect ${box} rx="${rx}"/></clipPath><image href="${esc(src)}" ${box} preserveAspectRatio="xMidYMid slice" clip-path="url(#${id})" pointer-events="none"/>`;
+  }
+
+  // end = true right-aligns the label at x (a label that flipped to the left of its memory).
+  function labelMarkup(it, x, cy, maxW, M, font, weight, ink, subInk, subOpacity, end = false) {
+    const title = fit(it.label, maxW, font);
+    if (!title) return '';
+    const an = end ? ' text-anchor="end"' : '';
+    if (M.two && it.sub) {
+      const sub = fit(it.sub, maxW, M.fW);
+      return (
+        `<text x="${r1(x)}" y="${r1(cy - 2)}" font-size="${M.fsT}" font-weight="${weight}" fill="${ink}"${an}>${esc(title)}</text>` +
+        (sub ? `<text x="${r1(x)}" y="${r1(cy + 12.5)}" font-size="11" font-weight="500" fill="${subInk}" opacity="${subOpacity}"${an}>${esc(sub)}</text>` : '')
+      );
+    }
+    return `<text x="${r1(x)}" y="${r1(cy + M.fsT * 0.36)}" font-size="${M.fsT}" font-weight="${weight}" fill="${ink}"${an}>${esc(title)}</text>`;
+  }
+
+  function periodMarkup(it, cy, M, t, g, sel, imgSrc, sfx) {
+    const ev = it.ev;
+    const q = [];
+    const x0 = it.x0;
+    const x1 = it.x1v;
+    const w = x1 - x0;
+    const top = cy - M.barH / 2;
+    const box = `x="${r1(x0)}" y="${r1(top)}" width="${r1(w)}" height="${M.barH}" rx="${M.rx}"`;
+    if (ev.approx) {
+      q.push(`<rect class="shape" ${box} fill="${it.color}" fill-opacity="0.38" stroke="${it.color}" stroke-width="1.5" stroke-dasharray="5 3"/>`);
+    } else {
+      q.push(`<rect class="shape" ${box} fill="${it.color}"/><rect ${box} fill="url(#gloss${sfx})" pointer-events="none"/>`);
+    }
+    if (sel) q.push(`<rect x="${r1(x0 - 3)}" y="${r1(top - 3)}" width="${r1(w + 6)}" height="${M.barH + 6}" rx="${M.rx + 3}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
+    const vis0 = Math.max(x0, g);
+    let cursor = vis0 + 9;
+    if (it.th) {
+      const tx = Math.min(vis0 + 2, x1 - it.th - 2);
+      q.push(imageMarkup(imgSrc(it.cover.thumb), tx, top + 2, it.th, Math.max(3, M.rx - 2), sfx));
+      cursor = tx + it.th + 8;
+    }
+    const ink = ev.approx ? t.text : inkFor(it.color);
+    if (it.cap) {
+      // A caption under the bar: there was no room beside it before the next memory.
+      const cx = Math.max(x0, g + 2);
+      const max = it.capMax - (cx - x0);
+      const title = fit(it.label, max, M.fT);
+      if (title) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 14)}" font-size="${M.fsT}" font-weight="600" fill="${t.text}">${esc(title)}</text>`);
+      const sub = it.capSub && fit(it.capSub, max, M.fW);
+      if (title && sub) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 27)}" font-size="11" font-weight="500" fill="${t.muted}">${esc(sub)}</text>`);
+    } else if (it.inside) {
+      q.push(labelMarkup(it, cursor, cy, x1 - cursor - 8, M, M.fT, 600, ink, ink, 0.82));
+    } else if (it.flip) {
+      // No room on the right before the edge of the screen: the label goes on the left.
+      q.push(labelMarkup(it, x0 - 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1, true));
+    } else {
+      q.push(labelMarkup(it, x1 + 8, cy, it.labelMax != null ? Math.min(LABEL_MAX, it.labelMax) : LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
+    }
+    // The color code sits on the bar's top-right corner.
+    if (it.code) q.push(badgeMarkup(Math.max(x1 - 3, x0 + 3), top + 1, clamp(M.barH * 0.2, 3.5, 5.5), it.code, t));
+    return q.join('');
+  }
+
+  // A memory on a folded layer: a thin bar or a small dot.
+  function foldedMarkup(it, cy, M, t, sel) {
+    const op = it.ev.approx ? ' fill-opacity="0.45"' : '';
+    if (it.period) {
+      const w = Math.max(3, it.x1 - it.x0);
+      return (
+        (sel ? `<rect x="${r1(it.x0 - 3)}" y="${r1(cy - 6)}" width="${r1(w + 6)}" height="12" rx="6" fill="none" stroke="${t.text}" stroke-width="2"/>` : '') +
+        `<rect class="shape" x="${r1(it.x0)}" y="${r1(cy - M.barH / 2)}" width="${r1(w)}" height="${M.barH}" rx="${M.rx}" fill="${it.color}"${op}/>`
+      );
+    }
+    return (
+      (sel ? `<circle cx="${r1(it.x)}" cy="${cy}" r="${M.dotR + 3.5}" fill="none" stroke="${t.text}" stroke-width="2"/>` : '') +
+      `<circle class="shape" cx="${r1(it.x)}" cy="${cy}" r="${M.dotR}" fill="${it.color}" stroke="${t.panel}" stroke-width="1.5"${op}/>`
+    );
+  }
+
+  // Labels that would run off the right edge of the screen flip to the left of their memory,
+  // when nothing else is in the way there. This doesn't change how memories are stacked, so
+  // layers keep their height while you scroll.
+  function markFlips(ln, g, W) {
+    for (const it of ln.items) it.flip = false;
+    if (ln.folded) return;
+    const rows = new Map();
+    for (const it of ln.items) {
+      if (!rows.has(it.row)) rows.set(it.row, []);
+      rows.get(it.row).push(it);
+    }
+    for (const row of rows.values()) {
+      row.sort((a, b) => a.o0 - b.o0);
+      row.forEach((it, i) => {
+        if (it.ghost || (it.period && (it.inside || it.cap)) || !it.label || it.o1 <= W - 2) return;
+        const start = it.period ? it.x0 : it.x - it.half;
+        if (start > W - 2) return; // the memory itself is off screen
+        const need = it.o1 - (it.period ? it.x1v : it.x + it.half);
+        const left = start - need;
+        const prevEnd = i ? row[i - 1].o1 : -Infinity;
+        if (left >= Math.max(g + 2, prevEnd + 6)) {
+          it.flip = true;
+          it.f0 = left;
+        }
+      });
+    }
+  }
+
+  // Invisible handles on both ends of a bar: drag them to change when it starts or ends.
+  function edgeMarkup(it, cy, M, ink) {
+    const x1 = it.x1v; // the visible end, also when the bar was widened to hold its photo
+    const w = x1 - it.x0;
+    const inner = w < 14 ? 0 : clamp(w / 4, 3, 8);
+    const top = r1(cy - M.barH / 2);
+    const q = [
+      `<rect class="edge" data-edge="start" x="${r1(it.x0 - 5)}" y="${top}" width="${r1(inner + 5)}" height="${M.barH}" fill="transparent"/>`,
+      `<rect class="edge" data-edge="end" x="${r1(x1 - inner)}" y="${top}" width="${r1(inner + 5)}" height="${M.barH}" fill="transparent"/>`,
+    ];
+    if (w >= 26 && x1 === it.x1) {
+      const gh = Math.max(6, Math.round(M.barH * 0.42));
+      const gy = r1(cy - gh / 2);
+      const d = `${it.th ? '' : `M${r1(it.x0 + 4)} ${gy}v${gh}`}M${r1(x1 - 4)} ${gy}v${gh}`; // no grip over a photo
+      q.push(`<path class="edge-grip" d="${d}" stroke="${ink}" stroke-width="2" stroke-linecap="round" pointer-events="none"/>`);
+    }
+    return q.join('');
+  }
+
+  function pointMarkup(it, cy, M, t, sel, imgSrc, sfx) {
+    const ev = it.ev;
+    const x = it.x;
+    const q = [];
+    if (it.s) {
+      const s = it.s;
+      const rx = Math.max(4, Math.round(s * 0.2));
+      const bx = x - s / 2 - 2.5;
+      const by = cy - s / 2 - 2.5;
+      if (sel) q.push(`<rect x="${r1(bx - 3)}" y="${r1(by - 3)}" width="${r1(s + 11)}" height="${r1(s + 11)}" rx="${rx + 4}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
+      if (ev.approx) {
+        q.push(`<rect class="shape" x="${r1(bx)}" y="${r1(by)}" width="${r1(s + 5)}" height="${r1(s + 5)}" rx="${rx + 2}" fill="${t.lane}" stroke="${it.color}" stroke-width="2" stroke-dasharray="4 2"/>`);
+      } else {
+        q.push(`<rect class="shape" x="${r1(bx)}" y="${r1(by)}" width="${r1(s + 5)}" height="${r1(s + 5)}" rx="${rx + 2}" fill="${it.color}"/>`);
+      }
+      q.push(imageMarkup(imgSrc(it.cover.thumb), x - s / 2, cy - s / 2, s, rx, sfx));
+      if (it.code) q.push(badgeMarkup(bx + s + 3, by + 2, clamp(s * 0.14, 3.5, 5.5), it.code, t));
+    } else {
+      const r = M.dotR;
+      if (sel) q.push(`<circle cx="${r1(x)}" cy="${cy}" r="${r + 4}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
+      if (ev.approx) {
+        q.push(`<circle class="shape" cx="${r1(x)}" cy="${cy}" r="${r - 1}" fill="${t.lane}" stroke="${it.color}" stroke-width="2.5" stroke-dasharray="3 2"/>`);
+      } else {
+        q.push(`<circle class="shape" cx="${r1(x)}" cy="${cy}" r="${r}" fill="${it.color}" stroke="${t.panel}" stroke-width="2"/>`);
+      }
+      if (it.code) q.push(badgeMarkup(x + r * 0.78, cy - r * 0.78, clamp(r * 0.55, 3, 4.5), it.code, t));
+    }
+    if (it.flip) q.push(labelMarkup(it, x - it.half - 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1, true));
+    else q.push(labelMarkup(it, x + it.half + 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1));
+    return q.join('');
+  }
+
+  function lanesMarkup(L, t, opts = {}) {
+    const snapshot = !!opts.snapshot;
+    const imgSrc = opts.img || ((name) => photoUrl(name));
+    const sfx = snapshot ? 'S' : '';
+    const { width: W, g, xOf } = L;
+    const H = Math.max(L.height, 1);
+    const cid = `clipL${sfx}`;
+    clipSeq = 0;
+    const p = [
+      `<defs><clipPath id="${cid}"><rect x="${g}" y="0" width="${L.plotW}" height="${H}"/></clipPath>` +
+        `<linearGradient id="gloss${sfx}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.26"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#000" stop-opacity="0.1"/></linearGradient></defs>`,
+    ];
+
+    for (const ln of L.lanes) {
+      p.push(`<rect data-lane="${ln.layer.id}" x="0" y="${ln.y}" width="${W}" height="${ln.h}" fill="${ln.idx % 2 ? t.laneAlt : t.lane}"/>`);
+    }
+
+    // Chapter bands, before-birth and future shading, grid lines.
+    p.push(`<g clip-path="url(#${cid})" pointer-events="none">`);
+    for (const it of L.ch.items) {
+      if (it.x1 < g || it.x0 > W) continue;
+      p.push(`<rect x="${r1(it.x0)}" y="0" width="${r1(it.x1 - it.x0)}" height="${H}" fill="${it.c.color}" opacity="0.075"/>`);
+      p.push(`<line x1="${r1(it.x0)}" x2="${r1(it.x0)}" y1="0" y2="${H}" stroke="${it.c.color}" stroke-opacity="0.45"/>`);
+    }
+    const bm = birthMs();
+    if (bm != null) {
+      const xb = xOf(bm);
+      if (xb > g) p.push(`<rect x="${g}" y="0" width="${r1(Math.min(xb, W) - g)}" height="${H}" fill="${t.shade}"/>`);
+    }
+    const xt = xOf(Date.now());
+    if (xt < W) p.push(`<rect x="${r1(Math.max(xt, g))}" y="0" width="${r1(W - Math.max(xt, g))}" height="${H}" fill="${t.shade}"/>`);
+    if (!snapshot && S.tq && S.tq.a != null && S.search.trim()) {
+      // The time you searched for.
+      const qa = clamp(xOf(S.tq.a), g, W);
+      const qb = clamp(xOf(S.tq.b), g, W);
+      if (qb > qa) {
+        p.push(`<rect x="${r1(qa)}" y="0" width="${r1(qb - qa)}" height="${H}" fill="${t.accent}" opacity="0.08"/>`);
+        p.push(`<path d="M${r1(qa)} 0V${H}M${r1(qb)} 0V${H}" stroke="${t.accent}" stroke-width="1.2" opacity="0.5" stroke-dasharray="3 3"/>`);
+      }
+    }
+    for (const x of minorTicks(L)) p.push(`<line x1="${x}" x2="${x}" y1="0" y2="${H}" stroke="${t.grid}" stroke-width="1" opacity="0.3"/>`);
+    for (const tk of L.ticks) {
+      const x = Math.round(xOf(tk.t)) + 0.5;
+      p.push(`<line x1="${x}" x2="${x}" y1="0" y2="${H}" stroke="${tk.major ? t.gridMajor : t.grid}" stroke-width="1"/>`);
+    }
+    p.push('</g>');
+
+    // Memories.
+    p.push(`<g clip-path="url(#${cid})">`);
+    const itemMarkup = (ln, it, sel, cls) => {
+      const M = ln.M;
+      const ev = it.ev;
+      const cy = ln.y + LANE_PAD + it.row * ln.stride + M.rowH / 2;
+      if (ln.folded) {
+        const shape = foldedMarkup(it, cy, M, t, sel);
+        if (it.ghost) return `<g opacity="0.3" pointer-events="none">${shape}</g>`;
+        const h0 = it.period ? it.x0 - 3 : it.x - 6;
+        const h1 = it.period ? Math.max(it.x1, it.x0 + 3) + 3 : it.x + 6;
+        return `<g class="${cls}" data-ev="${ev.id}"${it.dim ? ' opacity="0.16"' : ''}><rect x="${r1(h0)}" y="${ln.y + 2}" width="${r1(h1 - h0)}" height="${ln.h - 4}" fill="transparent"/>${shape}</g>`;
+      }
+      const shape = it.period ? periodMarkup(it, cy, M, t, g, sel, imgSrc, sfx) : pointMarkup(it, cy, M, t, sel, imgSrc, sfx);
+      if (it.ghost) return `<g opacity="0.3" pointer-events="none">${shape}</g>`;
+      const h0 = it.flip ? it.f0 : it.o0;
+      const h1 = it.flip ? (it.period ? it.x1v : it.x + it.half + 3) : it.cap ? Math.max(it.o1, it.x0 + it.capW) : it.o1;
+      const kb = !snapshot && cls === 'ev' ? ` tabindex="0" role="button" aria-label="${esc(`${ev.title || 'Untitled'}, ${whenText(ev)}, ${ln.layer.name} layer`)}"` : '';
+      return (
+        `<g class="${cls}" data-ev="${ev.id}"${kb}${it.dim ? ' opacity="0.16"' : ''}>` +
+        `<rect x="${r1(h0)}" y="${r1(cy - M.rowH / 2 + 1)}" width="${r1(h1 - h0)}" height="${M.rowH - 2 + (it.cap ? ln.capH : 0)}" fill="transparent"/>` +
+        shape +
+        (!snapshot && it.period && cls === 'ev' ? edgeMarkup(it, cy, M, ev.approx ? t.text : inkFor(it.color)) : '') +
+        '</g>'
+      );
+    };
+    const visible = (it) => !(it.o1 < g - 4 || it.o0 > W + 4);
+    for (const ln of L.lanes) {
+      markFlips(ln, g, W);
+      for (const it of ln.items) {
+        if (visible(it)) p.push(itemMarkup(ln, it, !snapshot && (S.sel === it.ev.id || S.multi.has(it.ev.id)), 'ev'));
+      }
+    }
+    // The memory you're dragging, on top of everything else.
+    for (const ln of L.lanes) {
+      if (ln.float && visible(ln.float)) p.push(itemMarkup(ln, ln.float, true, 'ev dragging'));
+    }
+    p.push('</g>');
+
+    if (!snapshot) {
+      // One quiet hint, on the first empty layer (a layer-specific prompt when everything is still empty).
+      const empty = L.lanes.filter((ln) => !ln.count && !ln.folded);
+      for (const ln of empty.slice(0, 1)) {
+        const hint = empty.length === L.lanes.length ? LANE_HINTS[ln.layer.name.trim().toLowerCase()] || 'Click anywhere on this layer to add a memory.' : 'Click any layer to add a memory there.';
+        p.push(`<text x="${g + 16}" y="${ln.y + LANE_PAD + ln.M.rowH / 2 + 4}" font-size="12" fill="${t.faint}" pointer-events="none">${esc(fit(hint, L.plotW - 30, `400 12px ${FONT}`))}</text>`);
+      }
+    }
+
+    if (xt >= g && xt <= W) {
+      p.push(`<line x1="${r1(xt)}" x2="${r1(xt)}" y1="0" y2="${H}" stroke="${t.today}" stroke-width="1.5" stroke-dasharray="4 4" pointer-events="none"/>`);
+    }
+
+    // Layer names in the left column, each with a fold button.
+    for (const ln of L.lanes) {
+      const l = ln.layer;
+      const cy = ln.y + LANE_PAD + ln.M.rowH / 2;
+      const wide = g > 150;
+      const fold = !snapshot;
+      p.push(`<g class="lane-label${ln.folded ? ' folded' : ''}" data-layer-label="${l.id}">${snapshot ? '' : '<title>Edit this layer</title>'}`);
+      p.push(`<rect x="0" y="${ln.y}" width="${g}" height="${ln.h}" fill="${ln.idx % 2 ? t.laneAlt : t.lane}"/>`);
+      p.push(`<rect x="0" y="${ln.y}" width="4" height="${ln.h}" fill="${l.color}"/>`);
+      const nf = ln.folded ? `600 12px ${FONT}` : F.lane;
+      const gl = GLYPHS[l.glyph];
+      const gs = ln.folded ? 13 : 16; // icon size
+      const nx = gl ? 16 + gs + 7 : 16;
+      if (gl) p.push(`<path d="${gl.d}" transform="translate(16 ${r1(cy - gs / 2)}) scale(${r1(gs / 24 * 1000) / 1000})" fill="none" stroke="${l.color}" stroke-width="${ln.folded ? 2.2 : 2}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`);
+      const name = fit(`${!gl && l.icon ? `${l.icon} ` : ''}${l.name}`, g - (wide ? 52 : 22) - (fold ? 18 : 0) - (nx - 16), nf);
+      p.push(`<text class="lane-name" x="${nx}" y="${cy + (ln.folded ? 4 : 4.5)}" font-size="${ln.folded ? 12 : 13}" font-weight="600" fill="${ln.folded ? t.muted : t.text}">${esc(name)}</text>`);
+      if (wide && ln.count) p.push(`<text class="lane-count" x="${g - (fold ? 32 : 14)}" y="${cy + 4.5}" font-size="11" font-weight="600" text-anchor="end" fill="${t.faint}">${ln.count}</text>`);
+      if (fold && wide) {
+        const ex = g - 40;
+        p.push(`<g class="lane-hide" data-hide="${l.id}"><title>Hide this layer</title><rect x="${ex - 10}" y="${r1(cy - 10)}" width="20" height="20" rx="5" fill="transparent"/><path d="M${ex - 7} ${cy}s2.6-4.6 7-4.6 7 4.6 7 4.6-2.6 4.6-7 4.6-7-4.6-7-4.6z${cir(ex, cy, 2)}" fill="none" stroke="${t.muted}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></g>`);
+      }
+      if (fold) {
+        const fx = g - 15;
+        const d = ln.folded ? `M${fx - 2} ${cy - 4}l4 4-4 4` : `M${fx - 4} ${cy - 2}l4 4 4-4`;
+        p.push(`<g class="lane-fold" data-fold="${l.id}"><title>${ln.folded ? 'Unfold this layer' : 'Fold this layer into a thin strip'}</title><rect x="${fx - 10}" y="${r1(cy - 10)}" width="20" height="20" rx="5" fill="transparent"/><path d="${d}" fill="none" stroke="${t.muted}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>`);
+      }
+      p.push('</g>');
+      p.push(`<line x1="0" x2="${W}" y1="${ln.y + ln.h - 0.5}" y2="${ln.y + ln.h - 0.5}" stroke="${t.border}" pointer-events="none"/>`);
+    }
+    p.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="0" y2="${H}" stroke="${t.border}" pointer-events="none"/>`);
+
+    if (!snapshot) {
+      // Drag handles on the bottom edge of each layer name.
+      for (const ln of L.lanes) {
+        if (ln.folded) continue;
+        const yb = ln.y + ln.h;
+        const gx = g / 2;
+        p.push(`<g class="lane-resize" data-resize="${ln.layer.id}"><title>Drag up or down to resize this layer</title>` +
+          `<rect x="0" y="${yb - 6}" width="${g}" height="12" fill="transparent"/>` +
+          `<path class="grip" d="M${gx - 10} ${yb - 3}h20M${gx - 10} ${yb + 1}h20" stroke="${t.faint}" stroke-width="1.6" stroke-linecap="round"/></g>`);
+      }
+      p.push(`<line id="cursorLine" x1="-9" x2="-9" y1="0" y2="${H}" stroke="${t.accent}" stroke-width="1" opacity="0.5" pointer-events="none" visibility="hidden"/>`);
+      p.push(`<g id="laneTag" visibility="hidden" pointer-events="none"><rect height="22" rx="7" fill="${t.panel}" stroke="${t.accent}" stroke-width="1.2"/><text font-size="12" font-weight="600" fill="${t.text}"></text></g>`);
+    }
+    return p.join('');
+  }
+
+  function overviewMarkup(L, t) {
+    const { width: W, g } = L;
+    const R = lifeRange();
+    S.ovRange = R;
+    const plotW = W - g;
+    const span = R.end - R.start;
+    const xOf = (v) => g + ((v - R.start) / span) * plotW;
+    const layers = visibleLayers();
+    const top = 7;
+    const bot = OV_H - 19;
+    const rh = layers.length ? Math.min(7, (bot - top) / layers.length) : 0;
+    const p = [`<rect x="0" y="0" width="${W}" height="${OV_H}" fill="${t.panel}"/>`];
+    const st = S.data.settings;
+    p.push(`<text x="16" y="25" font-size="11" font-weight="700" letter-spacing="0.06em" fill="${t.faint}">WHOLE LIFE</text>`);
+    p.push(`<text x="16" y="42" font-size="12" font-weight="500" fill="${t.muted}">${new Date(R.first).getUTCFullYear()} – ${R.limitedEnd ? st.endYear : 'today'}</text>`);
+    for (const c of S.data.chapters) {
+      const ex = chapterExtent(c);
+      const x0 = clamp(xOf(ex.a), g, W);
+      const x1 = clamp(xOf(ex.b), g, W);
+      if (x1 > x0) p.push(`<rect x="${r1(x0)}" y="0" width="${r1(x1 - x0)}" height="${OV_H}" fill="${c.color}" opacity="0.13"/>`);
+    }
+    const byLayer = new Map(layers.map((l, i) => [l.id, i]));
+    for (const ev of S.data.events) {
+      if (!ev.start || !byLayer.has(ev.layerId)) continue;
+      const y = r1(top + byLayer.get(ev.layerId) * rh);
+      const h = r1(Math.max(1.5, rh - 1.5));
+      const ex = extent(ev);
+      const c = evColor(ev);
+      if (ex.period) p.push(`<rect x="${r1(xOf(ex.a))}" y="${y}" width="${r1(Math.max(1.5, xOf(ex.b) - xOf(ex.a)))}" height="${h}" rx="1" fill="${c}"/>`);
+      else p.push(`<rect x="${r1(xOf(ex.mid) - 1.25)}" y="${y}" width="2.5" height="${h}" fill="${c}"/>`);
+    }
+    const step = pickStep(span, plotW, 52);
+    for (const tk of genTicks(R, step[0] === 'y' ? step : ['y', 1])) {
+      const x = Math.round(xOf(tk.t)) + 0.5;
+      p.push(`<line x1="${x}" x2="${x}" y1="${bot + 1}" y2="${bot + 6}" stroke="${t.faint}"/>`);
+      if (x + 3 + textW(String(tk.y), `500 11px ${FONT}`) <= W - 2) p.push(`<text x="${x + 3}" y="${OV_H - 5}" font-size="11" font-weight="500" fill="${t.faint}">${tk.y}</text>`);
+    }
+    const xt = xOf(Date.now());
+    if (xt >= g && xt <= W) p.push(`<line x1="${r1(xt)}" x2="${r1(xt)}" y1="${top - 3}" y2="${bot + 2}" stroke="${t.today}" stroke-width="1.5"/>`);
+    const vx0 = clamp(xOf(S.view.start), g, W);
+    const vx1 = clamp(xOf(S.view.end), g, W);
+    p.push(`<rect x="${g}" y="0" width="${r1(Math.max(0, vx0 - g))}" height="${OV_H}" fill="${t.panel}" opacity="0.6"/>`);
+    p.push(`<rect x="${r1(vx1)}" y="0" width="${r1(Math.max(0, W - vx1))}" height="${OV_H}" fill="${t.panel}" opacity="0.6"/>`);
+    p.push(`<rect x="${r1(vx0)}" y="1.5" width="${r1(Math.max(3, vx1 - vx0))}" height="${OV_H - 3}" rx="4" fill="${t.accent}" fill-opacity="0.07" stroke="${t.accent}" stroke-width="1.5"/>`);
+    p.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="0" y2="${OV_H}" stroke="${t.border}"/>`);
+    return p.join('');
+  }
+
+  // ═══════════════════════════════════════════════════════════ rendering
+  const timelineEl = $('#timeline');
+  const axisWrap = $('#axisWrap');
+  const chaptersWrap = $('#chaptersWrap');
+  const chaptersSvg = $('#chapters');
+  const lanesWrap = $('#lanesWrap');
+  const overviewWrap = $('#overviewWrap');
+  const axisSvg = $('#axis');
+  const lanesSvg = $('#lanes');
+  const overviewSvg = $('#overview');
+  const pop = $('#popover');
+  const tip = $('#tooltip');
+  const toastEl = $('#toast');
+  const modal = $('#modal');
+  const modalCard = $('#modalCard');
+  const searchIn = $('#search');
+  const searchResults = $('#searchResults');
+  const menu = $('#menu');
+  const lensBar = $('#lensBar');
+  const lb = $('#lightbox');
+
+  function setSvg(svg, w, h, html) {
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.innerHTML = html;
+  }
+
+  let rafId = 0;
+  function requestRender() {
+    if (!rafId && S.data && S.view) {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        render();
+      });
+    }
+  }
+
+  function render() {
+    if (!S.data || !S.view) return;
+    const W = Math.max(240, lanesWrap.clientWidth);
+    const t = themeColors();
+    const addRow = $('#addLayerRow');
+    const fillH = lanesWrap.clientHeight - (addRow && !addRow.hidden ? addRow.offsetHeight + 28 : 0);
+    const L = computeLayout(S.view, W, { fillH });
+    S.layout = L;
+    const focusedEv = lanesSvg.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.ev : null;
+    setSvg(axisSvg, W, AXIS_H, axisMarkup(L, t, false));
+    setSvg(chaptersSvg, W, L.ch.h, chaptersMarkup(L, t, false));
+    setSvg(lanesSvg, W, Math.max(L.height, 1), lanesMarkup(L, t));
+    if (focusedEv) {
+      const again = lanesSvg.querySelector(`[data-ev="${focusedEv}"]`);
+      if (again) again.focus({ preventScroll: true });
+    }
+    setSvg(overviewSvg, W, OV_H, overviewMarkup(L, t));
+    $('#emptyState').hidden = L.lanes.length > 0;
+    updateCursor();
+  }
+
+  function renderAll() {
+    renderLensBar();
+    renderFilterBar();
+    renderHeader();
+    if (!searchResults.hidden) renderSearchResults();
+    requestRender();
+  }
+
+  function renderHeader() {
+    const st = S.data.settings;
+    const n = S.data.events.length;
+    $('#lifeTitle').textContent = `${st.name ? `${st.name}’s life` : 'Your life, layer by layer'} · ${plural(n, 'memory', 'memories')}`;
+  }
+
+  // ═══════════════════════════════════════════════════════════ the bar under the timeline
+  // Color codes (highlight one), People, Tags and Unplaced memories. The timeline itself
+  // carries the layers and chapters, so they have no list of their own.
+  function setColorFilter(id) {
+    setFilter(id ? { type: 'color', id } : null);
+  }
+  const colorOn = () => (S.filter && S.filter.type === 'color' ? S.filter.id : null);
+
+  function renderLensBar() {
+    const colorCounts = new Map();
+    for (const ev of S.data.events) if (ev.colorId) colorCounts.set(ev.colorId, (colorCounts.get(ev.colorId) || 0) + 1);
+    const on = colorOn();
+    $('#colorChips').innerHTML = S.data.colors
+      .map(
+        (c) =>
+          `<button type="button" class="lchip${on === c.id ? ' on' : ''}" data-code="${c.id}" aria-pressed="${on === c.id}" title="Highlight memories marked “${esc(c.name)}” (right-click to edit)"><i style="background:${c.hex}"></i>${esc(c.name)}</button>`
+      )
+      .join('') + '<button type="button" class="lchip more" data-more hidden></button>';
+    fitChips();
+
+    const pc = personCounts();
+    const nPeople = S.data.people.filter((p) => pc.get(p.id)).length;
+    $('#peopleCount').textContent = nPeople || '';
+    $('#peopleBtn').classList.toggle('on', !!(S.filter && S.filter.type === 'person'));
+    const nTags = allTags().length;
+    $('#tagsBtn').hidden = !nTags;
+    $('#tagCount').textContent = nTags || '';
+    $('#tagsBtn').classList.toggle('on', !!(S.filter && S.filter.type === 'tag'));
+    const nUn = S.data.events.filter((e) => !e.start).length;
+    $('#unplacedBtn').hidden = !nUn;
+    $('#unplacedCount').textContent = nUn || '';
+
+    // Hidden layers: listed under the timeline, click one to show it again.
+    const hid = S.data.layers.filter((l) => l.hidden);
+    const row = $('#hiddenRow');
+    row.hidden = !hid.length;
+    row.innerHTML = hid.length
+      ? `<span class="hr-lbl">${hid.length === 1 ? '1 hidden layer' : `${hid.length} hidden layers`}</span>${hid
+          .map((l) => `<button type="button" data-show="${l.id}" title="Show this layer again" aria-label="Show ${esc(l.name)} again">${layerMark(l, 'lmark sm')}${esc(l.name)}</button>`)
+          .join('')}`
+      : '';
+  }
+
+  // Chips that don't fit go behind "+N more", which opens the full list.
+  function fitChips() {
+    const box = $('#colorChips');
+    const chips = $$('[data-code]', box);
+    const more = $('[data-more]', box);
+    chips.forEach((c) => (c.hidden = false));
+    more.hidden = true;
+    if (!chips.length || box.scrollWidth <= box.clientWidth + 1) return;
+    more.hidden = false;
+    let hidden = 0;
+    for (let i = chips.length - 1; i >= 0 && box.scrollWidth > box.clientWidth + 1; i--) {
+      chips[i].hidden = true;
+      hidden++;
+      more.textContent = `+${hidden} more`;
+    }
+    // Keep the highlighted chip in view.
+    const on = chips.find((c) => c.classList.contains('on'));
+    if (on && on.hidden) more.classList.add('on');
+    else more.classList.remove('on');
+  }
+
+  const above = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, above: true };
+  };
+
+  function openColorMenu(btn) {
+    const counts = new Map();
+    for (const ev of S.data.events) if (ev.colorId) counts.set(ev.colorId, (counts.get(ev.colorId) || 0) + 1);
+    const on = colorOn();
+    openPopover(
+      `<div class="lens-pop">
+        <div class="lp-head"><h3>Color codes</h3><span class="lp-sub">A dot on a memory. Click one to highlight it.</span></div>
+        <ul class="list">${S.data.colors
+          .map(
+            (c) => `<li class="item${on === c.id ? ' on' : ''}" data-id="${c.id}"><button type="button" class="main" data-pick><span class="cdot" style="background:${c.hex}"></span><span class="name">${esc(c.name)}</span><span class="count">${counts.get(c.id) || ''}</span></button><button type="button" class="edit" data-edit title="Edit color code" aria-label="Edit ${esc(c.name)}">${ICON.pencil}</button></li>`
+          )
+          .join('') || '<li class="empty">No color codes yet.</li>'}</ul>
+        <button type="button" class="link-btn" data-add>+ Add color code</button>
+      </div>`,
+      above(btn)
+    );
+    $('.lens-pop', pop).addEventListener('click', (e) => {
+      const li = e.target.closest('[data-id]');
+      if (e.target.closest('[data-add]')) openColorEditor(null, above(btn));
+      else if (li && e.target.closest('[data-edit]')) openColorEditor(li.dataset.id, above(btn));
+      else if (li) setColorFilter(colorOn() === li.dataset.id ? null : li.dataset.id);
+    });
+  }
+
+  function openPeopleMenu(btn) {
+    const pc = personCounts();
+    const ppl = S.data.people.filter((p) => pc.get(p.id)).sort((a, b) => pc.get(b.id) - pc.get(a.id) || a.name.localeCompare(b.name));
+    const fp = S.filter && S.filter.type === 'person' ? S.filter.id : null;
+    openPopover(
+      `<div class="lens-pop">
+        <div class="lp-head"><h3>People</h3><span class="lp-sub">${ppl.length ? 'Click someone to light up everything you shared.' : 'Add people in a memory’s form. They show up here.'}</span></div>
+        <ul class="list">${ppl
+          .map(
+            (p) => `<li class="item${fp === p.id ? ' on' : ''}" data-id="${p.id}"><button type="button" class="main" data-pick><span class="avatar" style="background:${personColor(p)}">${esc(initials(p.name))}</span><span class="name">${esc(p.name)}</span><span class="count">${pc.get(p.id)}</span></button><button type="button" class="edit" data-edit title="Rename or delete" aria-label="Edit ${esc(p.name)}">${ICON.pencil}</button></li>`
+          )
+          .join('')}</ul>
+      </div>`,
+      above(btn)
+    );
+    $('.lens-pop', pop).addEventListener('click', (e) => {
+      const li = e.target.closest('[data-id]');
+      if (!li) return;
+      if (e.target.closest('[data-edit]')) openPersonEditor(li.dataset.id, above(btn));
+      else setFilter({ type: 'person', id: li.dataset.id });
+    });
+  }
+
+  function openTagsMenu(btn) {
+    const ft = S.filter && S.filter.type === 'tag' ? S.filter.id : null;
+    openPopover(
+      `<div class="lens-pop">
+        <div class="lp-head"><h3>Tags</h3><span class="lp-sub">Click a tag to light up its memories.</span></div>
+        <div class="tag-cloud">${allTags()
+          .map(([t, n]) => `<button type="button" class="tag hash${ft === t ? ' on' : ''}" data-tag="${esc(t)}">#${esc(t)} <small>${n}</small></button>`)
+          .join('')}</div>
+      </div>`,
+      above(btn)
+    );
+    $('.lens-pop', pop).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tag]');
+      if (b) setFilter({ type: 'tag', id: b.dataset.tag });
+    });
+  }
+
+  function openUnplacedMenu(btn) {
+    const un = S.data.events.filter((e) => !e.start);
+    openPopover(
+      `<div class="lens-pop">
+        <div class="lp-head"><h3>Unplaced memories</h3><span class="lp-sub">No date yet. Click one to place it.</span></div>
+        <ul class="list">${un
+          .map((ev) => {
+            const l = layerById(ev.layerId);
+            const cov = coverOf(ev);
+            const mark = cov ? `<img class="mini" src="${photoUrl(cov.thumb)}" alt="">` : l ? layerMark(l) : '<span class="lmark ldot"></span>';
+            return `<li class="item" data-id="${ev.id}"><button type="button" class="main">${mark}<span class="name">${esc(ev.title)}</span><span class="count">Add date</span></button></li>`;
+          })
+          .join('')}</ul>
+      </div>`,
+      above(btn)
+    );
+    $('.lens-pop', pop).addEventListener('click', (e) => {
+      const li = e.target.closest('[data-id]');
+      const ev = li && eventById(li.dataset.id);
+      if (ev) openEventForm(ev, {}, null);
+    });
+  }
+
+  function wireLensBar() {
+    $('#colorChips').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-code]');
+      if (b) setColorFilter(colorOn() === b.dataset.code ? null : b.dataset.code);
+      else if (e.target.closest('[data-more]')) openColorMenu(e.target.closest('[data-more]'));
+    });
+    $('#colorChips').addEventListener('contextmenu', (e) => {
+      const b = e.target.closest('[data-code]');
+      if (!b) return;
+      e.preventDefault();
+      openColorEditor(b.dataset.code, above(b));
+    });
+    $('#colorMenuBtn').addEventListener('click', (e) => openColorMenu(e.currentTarget));
+    $('#addColorBtn').addEventListener('click', (e) => openColorEditor(null, above(e.currentTarget)));
+    $('#peopleBtn').addEventListener('click', (e) => openPeopleMenu(e.currentTarget));
+    $('#tagsBtn').addEventListener('click', (e) => openTagsMenu(e.currentTarget));
+    $('#unplacedBtn').addEventListener('click', (e) => openUnplacedMenu(e.currentTarget));
+    new ResizeObserver(() => fitChips()).observe($('#colorChips'));
+  }
+
+  // Hover line + date/age readout.
+  function updateCursor() {
+    const line = lanesSvg.querySelector('#cursorLine');
+    const tag = axisSvg.querySelector('#cursorTag');
+    const L = S.layout;
+    if (!line || !tag || !L) return;
+    updateLaneTag(L);
+    if (S.cursorX == null || S.cursorX < L.g || S.cursorX > L.width) {
+      line.setAttribute('visibility', 'hidden');
+      tag.setAttribute('visibility', 'hidden');
+      return;
+    }
+    const x = S.cursorX;
+    line.setAttribute('x1', x);
+    line.setAttribute('x2', x);
+    line.setAttribute('visibility', 'visible');
+    const tm = tAtX(x);
+    let label = fmtD(msToD(tm, L.span > 3 * YEAR ? 'm' : 'd'));
+    const age = ageAt(tm);
+    if (age != null && age >= 0) label += ` · age ${age}`;
+    const w = textW(label, F.small) + 14;
+    const tx = clamp(x - w / 2, L.g + 2, L.width - w - 2);
+    const rect = tag.querySelector('rect');
+    const text = tag.querySelector('text');
+    rect.setAttribute('x', r1(tx));
+    rect.setAttribute('width', r1(w));
+    text.setAttribute('x', r1(tx + 7));
+    text.textContent = label;
+    tag.setAttribute('visibility', 'visible');
+  }
+
+  // What a click on an empty spot will make: "+ Home · 2005" under the pointer.
+  function updateLaneTag(L) {
+    const lt = lanesSvg.querySelector('#laneTag');
+    if (!lt) return;
+    const x = S.cursorX;
+    const ln = x != null && x >= L.g && x <= L.width && !S.cursorOnEv && S.cursorY != null && S.cursorY >= 0 && S.cursorY < L.height ? laneAtY(S.cursorY) : null;
+    if (!ln || ln.folded) {
+      lt.setAttribute('visibility', 'hidden');
+      return;
+    }
+    const tm = tAtX(x);
+    const when = L.span > 3 * YEAR ? String(new Date(tm).getUTCFullYear()) : fmtD(msToD(tm, 'm'));
+    const label = `+ ${ln.layer.name} · ${when}`;
+    const w = textW(label, `600 12px ${FONT}`) + 18;
+    const tx = clamp(x - w / 2, L.g + 2, L.width - w - 2);
+    const ty = S.cursorY + 30 + 22 <= ln.y + ln.h ? S.cursorY + 16 : Math.max(ln.y + 2, S.cursorY - 38);
+    const rect = lt.querySelector('rect');
+    const text = lt.querySelector('text');
+    rect.setAttribute('x', r1(tx));
+    rect.setAttribute('y', r1(ty));
+    rect.setAttribute('width', r1(w));
+    text.setAttribute('x', r1(tx + 9));
+    text.setAttribute('y', r1(ty + 15));
+    text.textContent = label;
+    lt.setAttribute('visibility', 'visible');
+  }
+
+  // ═══════════════════════════════════════════════════════════ view (pan / zoom)
+  function setView(start, end) {
+    const b = viewBounds();
+    const maxSpan = Math.min(MAX_SPAN, b.hi - b.lo);
+    const span = clamp(end - start, Math.min(MIN_SPAN, maxSpan), maxSpan);
+    const c = clamp((start + end) / 2, b.lo + span / 2, b.hi - span / 2);
+    S.view = { start: c - span / 2, end: c + span / 2 };
+    requestRender();
+    saveViewSoon();
+  }
+  function zoomAt(factor, t) {
+    const span = S.view.end - S.view.start;
+    const b = viewBounds();
+    const ns = clamp(span * factor, MIN_SPAN, Math.min(MAX_SPAN, b.hi - b.lo));
+    const f = (t - S.view.start) / span;
+    setView(t - f * ns, t + (1 - f) * ns);
+  }
+  function zoomBy(factor) {
+    const span = S.view.end - S.view.start;
+    const c = (S.view.start + S.view.end) / 2;
+    const ns = clamp(span * factor, MIN_SPAN, MAX_SPAN);
+    animateTo({ start: c - ns / 2, end: c + ns / 2 }, 220);
+  }
+  function panBy(frac) {
+    const d = (S.view.end - S.view.start) * frac;
+    animateTo({ start: S.view.start + d, end: S.view.end + d }, 200);
+  }
+  function fitLife(animate = true) {
+    const r = lifeRange();
+    if (animate) animateTo(r);
+    else setView(r.start, r.end);
+  }
+
+  let animId = 0;
+  function stopAnim() {
+    cancelAnimationFrame(animId);
+    animId = 0;
+  }
+  function animateTo(target, ms = 380) {
+    stopAnim();
+    const from = { ...S.view };
+    const t0 = performance.now();
+    return new Promise((resolve) => {
+      const tick = (now) => {
+        const k = Math.min(1, (now - t0) / ms);
+        const e = 1 - (1 - k) ** 3;
+        setView(from.start + (target.start - from.start) * e, from.end + (target.end - from.end) * e);
+        if (k < 1) animId = requestAnimationFrame(tick);
+        else {
+          animId = 0;
+          resolve();
+        }
+      };
+      animId = requestAnimationFrame(tick);
+    });
+  }
+
+  let viewTimer = 0;
+  function saveViewSoon() {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => lsSet(LS_VIEW, JSON.stringify(S.view)), 400);
+  }
+  function loadView() {
+    try {
+      const v = JSON.parse(lsGet(LS_VIEW));
+      if (v && Number.isFinite(v.start) && Number.isFinite(v.end) && v.end - v.start >= MIN_SPAN) return v;
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  function tAtX(x) {
+    const L = S.layout;
+    return L.range.start + ((x - L.g) / L.plotW) * L.span;
+  }
+  const localX = (e) => e.clientX - lanesSvg.getBoundingClientRect().left;
+  // How finely you can place things at this zoom: days once a day is 3px wide, months once a month is 4px.
+  function clickPrecision() {
+    const pxPerMs = (S.layout ? S.layout.plotW : 800) / (S.view.end - S.view.start);
+    return DAY * pxPerMs >= 3 ? 'd' : MONTH * pxPerMs >= 4 ? 'm' : 'y';
+  }
+
+  // ═══════════════════════════════════════════════════════════ popover, tooltip, toast, modal, lightbox
+  // onClose runs whenever the popover closes (click outside, Esc, ×) so forms can save what you typed.
+  function openPopover(html, anchor, cls = '', onClose = null) {
+    if (!pop.hidden) closePopover();
+    hideTooltip();
+    pop.className = `popover ${cls}`;
+    pop.innerHTML = html;
+    pop.hidden = false;
+    S.popAnchor = anchor || null;
+    S.popOpenedAt = performance.now();
+    S.popOnClose = onClose;
+    positionPopover();
+  }
+  function positionPopover() {
+    if (pop.hidden) return;
+    const a = S.popAnchor;
+    const r = pop.getBoundingClientRect();
+    const vw = innerWidth;
+    const vh = innerHeight;
+    const m = 12;
+    let x;
+    let y;
+    if (!a) {
+      x = (vw - r.width) / 2;
+      y = Math.max(m, vh * 0.1);
+    } else if (a.above) {
+      x = a.x;
+      y = a.y - r.height - 8;
+    } else {
+      x = a.x + 12;
+      y = a.y + 12;
+      if (x + r.width > vw - m) x = a.x - r.width - 12;
+      if (y + r.height > vh - m) y = vh - r.height - m;
+    }
+    pop.style.left = `${clamp(x, m, Math.max(m, vw - r.width - m))}px`;
+    pop.style.top = `${clamp(y, m, Math.max(m, vh - r.height - m))}px`;
+  }
+  function closePopover() {
+    if (pop.hidden) return;
+    const cb = S.popOnClose;
+    S.popOnClose = null;
+    pop.hidden = true;
+    if (cb) cb();
+    pop.innerHTML = '';
+    if (S.sel) {
+      S.sel = null;
+      requestRender();
+    }
+  }
+
+  function showTooltip(id, e, hint = '') {
+    const ev = eventById(id);
+    if (!ev) return;
+    if (tip.dataset.id !== `${id}|${hint}`) {
+      const cov = coverOf(ev);
+      const bits = [whenText(ev), ageText(ev)].filter(Boolean).join(' · ');
+      const who = peopleOf(ev).map((p) => p.name);
+      const extra = [
+        who.length ? `with ${who.length > 3 ? `${who.slice(0, 3).join(', ')} +${who.length - 3}` : who.join(', ')}` : '',
+        ev.place ? ev.place.name : '',
+        ev.photos.length > 1 ? `${ev.photos.length} photos` : '',
+        ev.links.length ? plural(ev.links.length, 'link', 'links') : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      tip.innerHTML =
+        `${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : ''}<b>${esc(ev.title)}</b><span>${esc(bits)}</span>` +
+        `${extra ? `<span>${esc(extra)}</span>` : ''}${hint ? `<span class="tip-hint">${esc(hint)}</span>` : ''}`;
+      tip.classList.toggle('has-img', !!cov);
+      tip.dataset.id = `${id}|${hint}`;
+    }
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = `${clamp(e.clientX + 14, 8, innerWidth - r.width - 8)}px`;
+    tip.style.top = `${clamp(e.clientY + 18, 8, innerHeight - r.height - 8)}px`;
+  }
+  function hideTooltip() {
+    tip.hidden = true;
+    tip.dataset.id = '';
+  }
+
+  let toastTimer = 0;
+  function toast(msg, action) {
+    toastEl.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
+    toastEl.hidden = false;
+    toastEl.classList.remove('show');
+    void toastEl.offsetWidth;
+    toastEl.classList.add('show');
+    if (action) {
+      toastEl.querySelector('button').onclick = () => {
+        hideToast();
+        action.fn();
+      };
+    }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, action ? 7000 : 3600);
+  }
+  function hideToast() {
+    toastEl.hidden = true;
+  }
+
+  // Desktop app only: a new version has been downloaded in the background.
+  if (window.lifelineDesktop) {
+    window.lifelineDesktop.onUpdateReady((version) => {
+      toast(`LifeLine ${version} is ready. It installs when you close LifeLine.`, { label: 'Restart now', fn: () => window.lifelineDesktop.restartToUpdate() });
+    });
+  }
+
+  let modalOnClose = null;
+  let modalOpener = null;
+  const FOCUSABLE = 'button:not([disabled]), [href], input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  function openModal(html, opts = {}) {
+    closePopover();
+    if (modal.hidden) modalOpener = document.activeElement;
+    modalCard.className = `modal-card${opts.wide ? ' wide' : ''}`;
+    modalCard.innerHTML = html;
+    modal.hidden = false;
+    const h = $('h2', modalCard);
+    if (h) {
+      h.id = 'modalTitle';
+      modalCard.setAttribute('aria-labelledby', 'modalTitle');
+    } else modalCard.removeAttribute('aria-labelledby');
+    modalCard.tabIndex = -1;
+    setTimeout(() => {
+      if (!modal.hidden && !modalCard.contains(document.activeElement)) modalCard.focus({ preventScroll: true });
+    }, 0);
+    modal.dataset.locked = opts.locked ? '1' : '';
+    modalOnClose = opts.onClose || null;
+    $$('[data-close]', modalCard).forEach((b) => b.addEventListener('click', () => closeModal()));
+  }
+  function closeModal(silent) {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    modalCard.innerHTML = '';
+    const cb = modalOnClose;
+    modalOnClose = null;
+    if (cb && !silent) cb();
+    const back = modalOpener;
+    modalOpener = null;
+    if (modal.hidden && back && back.isConnected && typeof back.focus === 'function') back.focus({ preventScroll: true });
+  }
+  // Keep Tab inside an open dialog.
+  modal.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || modal.hidden) return;
+    const f = $$(FOCUSABLE, modalCard).filter((el) => el.offsetParent !== null);
+    if (!f.length) return e.preventDefault();
+    const first = f[0];
+    const last = f[f.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === modalCard)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+  function confirmBox(title, text, okLabel = 'Delete', danger = true) {
+    return new Promise((resolve) => {
+      openModal(
+        `<h2>${esc(title)}</h2><p>${esc(text)}</p>
+        <div class="modal-actions"><span class="sp"></span>
+          <button type="button" class="btn" data-no>Cancel</button>
+          <button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-yes>${esc(okLabel)}</button>
+        </div>`,
+        { onClose: () => resolve(false) }
+      );
+      $('[data-no]', modalCard).addEventListener('click', () => closeModal());
+      const yes = $('[data-yes]', modalCard);
+      yes.addEventListener('click', () => {
+        closeModal(true);
+        resolve(true);
+      });
+      yes.focus();
+    });
+  }
+
+  let lbState = null;
+  function openLightbox(ev, photoId) {
+    if (!ev.photos || !ev.photos.length) return;
+    lbState = { ev, i: Math.max(0, ev.photos.findIndex((p) => p.id === photoId)) };
+    showLightboxPhoto();
+    lb.hidden = false;
+    hideTooltip();
+  }
+  function showLightboxPhoto() {
+    const { ev, i } = lbState;
+    const n = ev.photos.length;
+    $('#lbImg').src = photoUrl(ev.photos[i].file);
+    $('#lbImg').alt = ev.title;
+    $('#lbCap').textContent = n > 1 ? `${ev.title}  ·  ${i + 1} of ${n}` : ev.title;
+    $('.lb-prev', lb).hidden = n < 2;
+    $('.lb-next', lb).hidden = n < 2;
+  }
+  function stepLightbox(d) {
+    if (!lbState) return;
+    const n = lbState.ev.photos.length;
+    lbState.i = (lbState.i + d + n) % n;
+    showLightboxPhoto();
+  }
+  function closeLightbox() {
+    lb.hidden = true;
+    $('#lbImg').removeAttribute('src');
+    lbState = null;
+  }
+  lb.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lb]');
+    if (b) {
+      if (b.dataset.lb === 'close') closeLightbox();
+      else stepLightbox(b.dataset.lb === 'prev' ? -1 : 1);
+    } else if (e.target === lb || e.target.classList.contains('lb-figure')) closeLightbox();
+  });
+
+  // ═══════════════════════════════════════════════════════════ photos
+  async function uploadPhoto(file) {
+    if (file.size > MAX_PHOTO) throw new Error('it is larger than 40 MB');
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file);
+    } catch {
+      throw new Error(/hei[cf]/i.test(file.type + file.name) ? 'iPhone HEIC photos can’t be shown in a browser — save it as JPG first' : 'it can’t be opened as a picture');
+    }
+    const id = (Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^a-z0-9]/g, '').slice(0, 20);
+    let ext = PHOTO_EXT[file.type];
+    let full = file;
+    if (!ext) {
+      // A format the browser can read but not show reliably: keep a JPG copy instead.
+      full = await resizeToJpeg(bmp, 3200, 0.9);
+      ext = 'jpg';
+    }
+    const thumb = await resizeToJpeg(bmp, 640, 0.85);
+    const photo = { id, file: `${id}.${ext}`, thumb: `${id}.thumb.jpg`, w: bmp.width, h: bmp.height };
+    if (bmp.close) bmp.close();
+    await putPhoto(photo.file, full, ext === 'jpg' ? 'image/jpeg' : file.type);
+    await putPhoto(photo.thumb, thumb, 'image/jpeg');
+    return photo;
+  }
+  function resizeToJpeg(bmp, max, quality) {
+    const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width * s));
+    c.height = Math.max(1, Math.round(bmp.height * s));
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('the thumbnail could not be made'))), 'image/jpeg', quality));
+  }
+  async function putPhoto(name, blob, type) {
+    let r;
+    try {
+      r = await fetch(`api/photos/${name}`, { method: 'PUT', headers: { 'Content-Type': type }, body: blob });
+    } catch {
+      throw new Error('LifeLine’s black window seems to be closed');
+    }
+    if (!r.ok) throw new Error(r.status === 413 ? 'it is too large' : `the upload failed (${r.status})`);
+  }
+
+  // ═══════════════════════════════════════════════════════════ when and where a photo was taken
+  // Cameras and phones write the date (and often the place) into each photo. LifeLine reads it on
+  // this computer; nothing is sent anywhere.
+  const validDay = (s) => {
+    const p = parseD(s);
+    return !!p && !!p.d && p.y >= 1800 && p.y < 2200 && new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDate() === p.d;
+  };
+  function dateFromName(name) {
+    const m = /(?:^|[^0-9])((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?=[^0-9]|$)/.exec(name || '');
+    const d = m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+    return d && validDay(d) ? d : null;
+  }
+  async function readPhotoMeta(file) {
+    let meta = null;
+    try {
+      meta = parseExif(new DataView(await file.slice(0, 512 * 1024).arrayBuffer()));
+    } catch {
+      meta = null;
+    }
+    meta = meta || { date: null, lat: null, lon: null };
+    if (!meta.date) {
+      meta.date = dateFromName(file.name);
+      meta.fromName = !!meta.date;
+    }
+    return meta;
+  }
+  function parseExif(v) {
+    let tiff = -1;
+    if (v.byteLength > 4 && v.getUint16(0) === 0xffd8) {
+      // JPEG: look for the APP1 "Exif" block.
+      let o = 2;
+      while (o + 10 < v.byteLength) {
+        const mk = v.getUint16(o);
+        if ((mk & 0xff00) !== 0xff00 || mk === 0xffda) break;
+        const len = v.getUint16(o + 2);
+        if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966) {
+          tiff = o + 10;
+          break;
+        }
+        o += 2 + len;
+      }
+    } else if (v.byteLength > 16 && v.getUint32(0) === 0x52494646 && v.getUint32(8) === 0x57454250) {
+      // WebP: an "EXIF" chunk.
+      let o = 12;
+      while (o + 8 <= v.byteLength) {
+        const len = v.getUint32(o + 4, true);
+        if (v.getUint32(o) === 0x45584946) {
+          tiff = o + 8;
+          if (tiff + 6 <= v.byteLength && v.getUint32(tiff) === 0x45786966) tiff += 6;
+          break;
+        }
+        o += 8 + len + (len & 1);
+      }
+    }
+    if (tiff < 0 || tiff + 8 > v.byteLength) return null;
+    const le = v.getUint16(tiff) === 0x4949;
+    const ok = (o, n) => tiff + o + n <= v.byteLength;
+    const u16 = (o) => (ok(o, 2) ? v.getUint16(tiff + o, le) : 0);
+    const u32 = (o) => (ok(o, 4) ? v.getUint32(tiff + o, le) : 0);
+    if (u16(2) !== 42) return null;
+    const ifd = (off) => {
+      const out = new Map();
+      if (!off || !ok(off, 2)) return out;
+      const n = Math.min(u16(off), 400);
+      for (let i = 0; i < n; i++) {
+        const e = off + 2 + i * 12;
+        if (!ok(e, 12)) break;
+        out.set(u16(e), { count: u32(e + 4), at: e + 8 });
+      }
+      return out;
+    };
+    const ascii = (ent) => {
+      if (!ent) return '';
+      const off = ent.count > 4 ? u32(ent.at) : ent.at;
+      let s = '';
+      for (let i = 0; i < Math.min(ent.count - 1, 64) && ok(off + i, 1); i++) s += String.fromCharCode(v.getUint8(tiff + off + i));
+      return s;
+    };
+    const rationals = (ent) => {
+      if (!ent || ent.count < 3) return null;
+      const off = u32(ent.at);
+      const r = [];
+      for (let i = 0; i < 3; i++) {
+        if (!ok(off + i * 8, 8)) return null;
+        const b = u32(off + i * 8 + 4);
+        r.push(b ? u32(off + i * 8) / b : 0);
+      }
+      return r;
+    };
+    const ifd0 = ifd(u32(4));
+    const exif = ifd0.has(0x8769) ? ifd(u32(ifd0.get(0x8769).at)) : new Map();
+    const raw = ascii(exif.get(0x9003)) || ascii(exif.get(0x9004)) || ascii(ifd0.get(0x0132));
+    const m = /^(\d{4}):(\d{2}):(\d{2})/.exec(raw);
+    const date = m && validDay(`${m[1]}-${m[2]}-${m[3]}`) ? `${m[1]}-${m[2]}-${m[3]}` : null;
+    let lat = null;
+    let lon = null;
+    if (ifd0.has(0x8825)) {
+      const gps = ifd(u32(ifd0.get(0x8825).at));
+      const la = rationals(gps.get(2));
+      const lo = rationals(gps.get(4));
+      if (la && lo) {
+        lat = (la[0] + la[1] / 60 + la[2] / 3600) * (ascii(gps.get(1)) === 'S' ? -1 : 1);
+        lon = (lo[0] + lo[1] / 60 + lo[2] / 3600) * (ascii(gps.get(3)) === 'W' ? -1 : 1);
+        if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180) || (lat === 0 && lon === 0)) lat = lon = null;
+      }
+    }
+    return { date, lat, lon };
+  }
+  // ═══════════════════════════════════════════════════════════ places & the map (all offline)
+  // Country shapes and ~7,000 towns come with LifeLine (public/map, from Natural Earth), so finding
+  // a place, or naming the spot a photo was taken, never asks anyone on the internet.
+  const EE = { A1: 1.340264, A2: -0.081106, A3: 0.000893, A4: 0.003796, M: Math.sqrt(3) / 2 };
+  function eeForward(lon, lat) {
+    const { A1, A2, A3, A4, M } = EE;
+    const l = (lon * Math.PI) / 180;
+    const t = Math.asin(M * Math.sin((lat * Math.PI) / 180));
+    const t2 = t * t;
+    const t6 = t2 * t2 * t2;
+    return [(l * Math.cos(t)) / (M * (A1 + 3 * A2 * t2 + t6 * (7 * A3 + 9 * A4 * t2))), t * (A1 + A2 * t2 + t6 * (A3 + A4 * t2))];
+  }
+  function eeInverse(x, y) {
+    const { A1, A2, A3, A4, M } = EE;
+    let t = y;
+    for (let i = 0; i < 20; i++) {
+      const t2 = t * t;
+      const t6 = t2 * t2 * t2;
+      const d = (t * (A1 + A2 * t2 + t6 * (A3 + A4 * t2)) - y) / (A1 + 3 * A2 * t2 + t6 * (7 * A3 + 9 * A4 * t2));
+      t -= d;
+      if (Math.abs(d) < 1e-10) break;
+    }
+    const t2 = t * t;
+    const t6 = t2 * t2 * t2;
+    const lon = (M * x * (A1 + 3 * A2 * t2 + t6 * (7 * A3 + 9 * A4 * t2))) / Math.cos(t);
+    return [clamp((lon * 180) / Math.PI, -180, 180), clamp((Math.asin(clamp(Math.sin(t) / M, -1, 1)) * 180) / Math.PI, -90, 90)];
+  }
+  const EE_X = eeForward(180, 0)[0];
+  const EE_Y = eeForward(0, 90)[1];
+  const MAP_W = 1000;
+  const MAP_K = MAP_W / (2 * EE_X);
+  const MAP_H = 2 * EE_Y * MAP_K;
+  const toMap = (lon, lat) => {
+    const [x, y] = eeForward(lon, lat);
+    return [(x + EE_X) * MAP_K, (EE_Y - y) * MAP_K];
+  };
+  const fromMap = (X, Y) => eeInverse(X / MAP_K - EE_X, EE_Y - Y / MAP_K);
+
+  let mapData = null;
+  let mapLoading = null;
+  function loadMap() {
+    if (mapData) return Promise.resolve(mapData);
+    if (!mapLoading) {
+      mapLoading = Promise.all([fetch('map/countries.json').then((r) => r.json()), fetch('map/places.json').then((r) => r.json())])
+        .then(([c, p]) => {
+          const [sx, sy] = c.transform.scale;
+          const [tx, ty] = c.transform.translate;
+          const arcs = c.arcs.map((a) => {
+            let x = 0;
+            let y = 0;
+            return a.map(([dx, dy]) => {
+              x += dx;
+              y += dy;
+              return [x * sx + tx, y * sy + ty];
+            });
+          });
+          const ring = (ids) => {
+            const pts = [];
+            for (const i of ids) {
+              const a = i >= 0 ? arcs[i] : arcs[~i].slice().reverse();
+              pts.push(...(pts.length ? a.slice(1) : a));
+            }
+            return pts;
+          };
+          // A ring that crosses the 180° line (Fiji, the tip of Russia, Antarctica) would otherwise be drawn as a
+          // thin line right across the map. Draw it unbroken past the edge, once on each side; the map's outline clips it.
+          const pathOf = (r) => `M${r.map(([lo, la]) => toMap(lo, la).map((v) => v.toFixed(1)).join(' ')).join('L')}Z`;
+          const ringPath = (r) => {
+            if (!r.some((q, k) => k && Math.abs(q[0] - r[k - 1][0]) > 180)) return pathOf(r);
+            let off = 0;
+            const u = r.map((q, k) => {
+              if (k) {
+                const dl = q[0] - r[k - 1][0];
+                if (dl > 180) off -= 360;
+                else if (dl < -180) off += 360;
+              }
+              return [q[0] + off, q[1]];
+            });
+            const lo = Math.min(...u.map((q) => q[0]));
+            const hi = Math.max(...u.map((q) => q[0]));
+            let out = pathOf(u);
+            if (hi > 180) out += pathOf(u.map(([a, b]) => [a - 360, b]));
+            if (lo < -180) out += pathOf(u.map(([a, b]) => [a + 360, b]));
+            return out;
+          };
+          const edge = [];
+          for (let la = -90; la <= 90; la += 2) edge.push(toMap(-180, la));
+          for (let la = 90; la >= -90; la -= 2) edge.push(toMap(180, la));
+          const outline = `M${edge.map((q) => q.map((v) => v.toFixed(1)).join(' ')).join('L')}Z`;
+          const countries = c.countries.map((g) => {
+            const polys = (g.type === 'Polygon' ? [g.arcs] : g.arcs).map((rs) => rs.map(ring));
+            let d = '';
+            let best = null;
+            let bestA = -1;
+            for (const poly of polys) {
+              for (const r of poly) {
+                d += ringPath(r);
+              }
+              const outer = poly[0];
+              let a = 0;
+              for (let k = 0, j = outer.length - 1; k < outer.length; j = k++) a += (outer[j][0] - outer[k][0]) * (outer[j][1] + outer[k][1]);
+              if (Math.abs(a) > bestA) {
+                bestA = Math.abs(a);
+                best = outer;
+              }
+            }
+            const lons = best.map((q) => q[0]);
+            const lats = best.map((q) => q[1]);
+            const label = [(Math.min(...lons) + Math.max(...lons)) / 2, (Math.min(...lats) + Math.max(...lats)) / 2];
+            return { name: g.name, polys, d, lon: label[0], lat: label[1] };
+          });
+          const byCountry = new Map();
+          for (const q of p.places) if (q[3] && !byCountry.has(q[2])) byCountry.set(q[2], q[3]);
+          for (const ct of countries) ct.cc = byCountry.get(ct.name) || '';
+          mapData = { countries, places: p.places, outline };
+          return mapData;
+        })
+        .catch((err) => {
+          mapLoading = null;
+          throw err;
+        });
+    }
+    return mapLoading;
+  }
+  function inRings(lon, lat, rings) {
+    let inside = false;
+    for (const r of rings) {
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const [xi, yi] = r[i];
+        const [xj, yj] = r[j];
+        if (yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+    }
+    return inside;
+  }
+  const countryAt = (lon, lat) => mapData && mapData.countries.find((ct) => ct.polys.some((poly) => inRings(lon, lat, poly)));
+  // A town on the coast can sit just outside the simplified outline: take the closest country then.
+  function nearestCountry(lon, lat) {
+    let best = null;
+    let bd = Infinity;
+    for (const ct of mapData.countries) {
+      for (const poly of ct.polys) {
+        for (const r of poly) {
+          for (const [x, y] of r) {
+            if (Math.abs(y - lat) > 1.5 || Math.abs(x - lon) > 1.5) continue;
+            const d = (x - lon) ** 2 + (y - lat) ** 2;
+            if (d < bd) {
+              bd = d;
+              best = ct;
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+  function countryOf(place) {
+    if (!mapData || !place || place.lat == null) return null;
+    if (place.cc) {
+      const ct = mapData.countries.find((c) => c.cc === place.cc);
+      if (ct) return ct;
+    }
+    return countryAt(place.lon, place.lat) || nearestCountry(place.lon, place.lat);
+  }
+  function kmBetween(a1, o1, a2, o2) {
+    const r = Math.PI / 180;
+    const h = Math.sin(((a2 - a1) * r) / 2) ** 2 + Math.cos(a1 * r) * Math.cos(a2 * r) * Math.sin(((o2 - o1) * r) / 2) ** 2;
+    return 12742 * Math.asin(Math.sqrt(h));
+  }
+  const cityName = (q) => `${q[0]}, ${q[2]}`;
+  // The nearest town to a spot (within 40 km), else the country it's in.
+  async function nearestPlace(lat, lon) {
+    try {
+      await loadMap();
+    } catch {
+      return { name: `${lat.toFixed(3)}, ${lon.toFixed(3)}`, lat, lon, cc: '' };
+    }
+    let best = null;
+    let bd = Infinity;
+    for (const q of mapData.places) {
+      if (Math.abs(q[4] - lat) > 1.2) continue;
+      const d = kmBetween(lat, lon, q[4], q[5]);
+      if (d < bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    const round = (v) => Math.round(v * 1e5) / 1e5;
+    if (best && bd <= 40) return { name: cityName(best), lat: round(lat), lon: round(lon), cc: best[3] };
+    const ct = countryAt(lon, lat) || nearestCountry(lon, lat);
+    if (ct) return { name: ct.name, lat: round(lat), lon: round(lon), cc: ct.cc };
+    return { name: `${lat.toFixed(3)}, ${lon.toFixed(3)}`, lat: round(lat), lon: round(lon), cc: '' };
+  }
+  // Short and everyday names for countries, so "UAE" or "USA" finds them.
+  const COUNTRY_ALIASES = {
+    'United Arab Emirates': ['uae', 'emirates'],
+    'United States of America': ['usa', 'us', 'united states', 'america'],
+    'United Kingdom': ['uk', 'britain', 'great britain', 'england', 'scotland', 'wales'],
+    'Saudi Arabia': ['ksa', 'saudi'],
+    Netherlands: ['holland'],
+    Czechia: ['czech republic'],
+    'South Korea': ['korea', 'republic of korea'],
+    Russia: ['russian federation'],
+    'Dem. Rep. Congo': ['drc', 'democratic republic of the congo'],
+    "Côte d'Ivoire": ['ivory coast', "cote d'ivoire"],
+    Turkey: ['türkiye', 'turkiye'],
+    Myanmar: ['burma'],
+    eSwatini: ['eswatini', 'swaziland'],
+  };
+  // The country a name like "UAE" or "Lebanon" means, if it is exactly one (not "Trip to Japan").
+  function countryByName(name) {
+    if (!mapData) return null;
+    const n = String(name || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!n) return null;
+    const ct = mapData.countries.find((c) => c.name.toLowerCase() === n || (COUNTRY_ALIASES[c.name] || []).includes(n));
+    return ct ? { name: ct.name, lat: Math.round(ct.lat * 1e4) / 1e4, lon: Math.round(ct.lon * 1e4) / 1e4, cc: ct.cc } : null;
+  }
+  // Towns and countries whose name matches what you typed, biggest first (only countries with opts.countries).
+  function searchPlaces(q, opts = {}) {
+    if (!mapData) return [];
+    const ql = q.trim().toLowerCase();
+    if (!ql) return [];
+    const score = (name) => {
+      const n = name.toLowerCase();
+      return n === ql ? 0 : n.startsWith(ql) ? 1 : n.includes(ql) ? 2 : 9;
+    };
+    const out = [];
+    for (const ct of mapData.countries) {
+      const s = Math.min(score(ct.name), ...(COUNTRY_ALIASES[ct.name] || []).map((a) => (a === ql ? 0 : a.startsWith(ql) ? 1 : 9)));
+      if (s < 9) out.push({ s, pop: 1e9, place: { name: ct.name, lat: Math.round(ct.lat * 1e4) / 1e4, lon: Math.round(ct.lon * 1e4) / 1e4, cc: ct.cc }, sub: 'Country' });
+    }
+    if (opts.countries) return out.sort((a, b) => a.s - b.s || a.place.name.localeCompare(b.place.name)).slice(0, 8);
+    for (const c of mapData.places) {
+      const s = score(c[0]);
+      if (s < 9) out.push({ s, pop: c[6], place: { name: cityName(c), lat: c[4], lon: c[5], cc: c[3] }, sub: [c[1] !== c[0] ? c[1] : '', c[2]].filter(Boolean).join(', ') });
+    }
+    return out.sort((a, b) => a.s - b.s || b.pop - a.pop).slice(0, 8);
+  }
+  // Windows shows flag emoji as two plain letters, so flags only appear elsewhere.
+  const FLAGS_OK = !/Windows/i.test(navigator.userAgent);
+  const flagOf = (cc) => (FLAGS_OK && /^[A-Z]{2}$/.test(cc || '') ? String.fromCodePoint(...[...cc].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : '');
+
+  // The place box in a memory's form: type to find a town or country, or pick a spot on the map.
+  function placeField(el, cfg) {
+    let opts = [];
+    let hi = 0;
+    function draw() {
+      const p = cfg.get();
+      if (p) {
+        el.innerHTML = `<span class="chip-tag place-chip">${esc(flagOf(p.cc) || '⌖')} ${esc(p.name)}<button type="button" data-rm aria-label="${cfg.countries ? 'Choose another country' : 'Remove the place'}">×</button></span>${p.lat != null ? '<button type="button" class="link-btn small" data-see>See on the map</button>' : ''}`;
+        return;
+      }
+      el.innerHTML = cfg.countries
+        ? `<div class="chip-input"><input type="text" placeholder="Which country? e.g. Lebanon, UAE, Japan" aria-label="Country" autocomplete="off"><div class="chip-sug" hidden></div></div>`
+        : `<div class="chip-input"><input type="text" placeholder="A town or country — e.g. Beirut, Lisbon, Japan" aria-label="Place" autocomplete="off"><div class="chip-sug" hidden></div></div><button type="button" class="link-btn small" data-pick>or pick it on the map</button>`;
+      const inp = $('input', el);
+      const sug = $('.chip-sug', el);
+      const show = () => {
+        const q = inp.value.trim();
+        opts = searchPlaces(q, { countries: !!cfg.countries }).map((o) => ({ ...o, label: `${flagOf(o.place.cc)} ${o.place.name.split(',')[0]}`.trim() }));
+        if (q) opts.push({ place: { name: q.slice(0, 120), lat: null, lon: null, cc: '' }, label: `Use “${q}” as it is`, sub: 'not on the map', create: true });
+        hi = 0;
+        sug.innerHTML = opts.map((o, i) => `<button type="button" data-i="${i}" class="${i === hi ? 'hi' : ''}${o.create ? ' new' : ''}"><span>${esc(o.label)}</span><small>${esc(o.sub || '')}</small></button>`).join('');
+        sug.hidden = !opts.length || document.activeElement !== inp;
+      };
+      inp.addEventListener('focus', () => {
+        loadMap().then(show, () => {});
+        show();
+      });
+      inp.addEventListener('input', show);
+      inp.addEventListener('blur', () => setTimeout(() => (sug.hidden = true), 150));
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (opts[hi]) pick(opts[hi].place);
+        } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && opts.length) {
+          e.preventDefault();
+          hi = (hi + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length;
+          $$('button', sug).forEach((b, i) => b.classList.toggle('hi', i === hi));
+        }
+      });
+      sug.addEventListener('pointerdown', (e) => e.preventDefault());
+      sug.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-i]');
+        if (b) pick(opts[Number(b.dataset.i)].place);
+      });
+    }
+    function pick(p) {
+      cfg.set(p);
+      draw();
+      positionPopover();
+    }
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-rm]')) pick(null);
+      else if (e.target.closest('[data-pick]')) cfg.pickOnMap();
+      else if (e.target.closest('[data-see]')) cfg.seeOnMap();
+    });
+    draw();
+    return { draw };
+  }
+
+  // ── The map of your life
+  function mapScopes() {
+    return [{ label: 'Your whole life', sc: {} }]
+      .concat(sortedChapters().map((c) => ({ label: `Chapter: ${c.name}`, sc: { chapter: c.id } })))
+      .concat(S.data.people.filter((p) => personCounts().get(p.id)).map((p) => ({ label: `With ${p.name}`, sc: { filter: { type: 'person', id: p.id } } })))
+      .concat(S.data.layers.filter((l) => !l.hidden).map((l) => ({ label: `Layer: ${l.name}`, sc: { layer: l.id } })));
+  }
+  function mapEvents(sc) {
+    const base = sc.chapter || sc.filter || sc.layer ? playList(sc) : S.data.events;
+    return base.filter((e) => e.place && e.place.lat != null);
+  }
+  async function openMap(opts = {}) {
+    openModal('<div class="map-view"><div class="snap-head"><h2>Your map</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div><div class="snap-loading">Unfolding the map…</div></div>', { wide: true });
+    const root = $('.map-view', modalCard);
+    modalCard.classList.add('map-card');
+    try {
+      await loadMap();
+    } catch {
+      $('.snap-loading', root).textContent = Store.mode === 'server' ? 'The map couldn’t be opened.' : 'The map needs LifeLine started with “Start LifeLine.cmd”.';
+      return;
+    }
+    if (!root.isConnected) return;
+    const picking = !!opts.pick;
+    const scopes = mapScopes();
+    let sc = {};
+    let view = { x: 0, y: 0, w: MAP_W, h: MAP_H };
+    let picked = null;
+    let selKey = null;
+    root.innerHTML = `<div class="snap-head"><h2>${picking ? 'Where did it happen?' : 'Your map'}</h2>
+        ${picking ? '' : `<select class="map-scope" aria-label="What to show">${scopes.map((s, i) => `<option value="${i}">${esc(s.label)}</option>`).join('')}</select>`}
+        <span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <div class="map-body">
+        <div class="map-stage${picking ? ' picking' : ''}">
+          <svg class="map-svg" viewBox="0 0 ${MAP_W} ${MAP_H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="World map">
+            <rect class="m-sea" x="-2000" y="-2000" width="${MAP_W + 4000}" height="${MAP_H + 4000}"/>
+            <defs><clipPath id="mapEdge"><path d="${mapData.outline}"/></clipPath></defs>
+            <g class="m-land" clip-path="url(#mapEdge)">${mapData.countries.map((ct, i) => `<path d="${ct.d}" data-ct="${i}"/>`).join('')}</g>
+            <g class="m-pins"></g>
+          </svg>
+          <div class="map-zoom"><button type="button" class="btn icon" data-mz="in" aria-label="Zoom in">+</button><button type="button" class="btn icon" data-mz="out" aria-label="Zoom out">−</button><button type="button" class="btn small" data-mz="fit">Fit</button></div>
+          <div class="map-hint">${picking ? 'Click the map where it happened · scroll to zoom · drag to move' : 'Scroll to zoom · drag to move · click a pin'}</div>
+          ${picking ? '<div class="map-pickbar" hidden></div>' : ''}
+        </div>
+        ${picking ? '' : '<aside class="map-side"></aside>'}
+      </div>`;
+    $$('[data-close]', root).forEach((b) => b.addEventListener('click', () => closeModal()));
+    const svg = $('.map-svg', root);
+    const pinsG = $('.m-pins', root);
+    const side = $('.map-side', root);
+    const setView = (v) => {
+      const w = clamp(v.w, MAP_W / 60, MAP_W * 1.2);
+      const h = (w * MAP_H) / MAP_W;
+      view = { w, h, x: clamp(v.x, -w * 0.5, MAP_W - w * 0.5), y: clamp(v.y, -h * 0.5, MAP_H - h * 0.5) };
+      svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
+      drawPins();
+    };
+    const svgPoint = (e) => {
+      const r = svg.getBoundingClientRect();
+      // the drawing keeps its shape inside the box (letterboxed), so work out the real scale
+      const s = Math.min(r.width / view.w, r.height / view.h);
+      const ox = (r.width - view.w * s) / 2;
+      const oy = (r.height - view.h * s) / 2;
+      return [view.x + (e.clientX - r.left - ox) / s, view.y + (e.clientY - r.top - oy) / s, s];
+    };
+    const zoomAround = (X, Y, f) => setView({ x: X - (X - view.x) * f, y: Y - (Y - view.y) * f, w: view.w * f });
+    // Pins: one per place, bigger with more memories there.
+    let groups = [];
+    const regroup = () => {
+      const m = new Map();
+      for (const ev of mapEvents(sc)) {
+        const k = `${ev.place.lat.toFixed(2)},${ev.place.lon.toFixed(2)}`;
+        if (!m.has(k)) m.set(k, { key: k, place: ev.place, evs: [] });
+        m.get(k).evs.push(ev);
+      }
+      groups = [...m.values()].sort((a, b) => b.evs.length - a.evs.length);
+      for (const g of groups) {
+        g.evs.sort((a, b) => (a.start ? dStart(a.start) : Infinity) - (b.start ? dStart(b.start) : Infinity));
+        [g.X, g.Y] = toMap(g.place.lon, g.place.lat);
+      }
+      // Countries you have memories in are tinted.
+      const counts = new Map();
+      for (const g of groups) {
+        const ct = countryOf(g.place);
+        if (ct) counts.set(ct, (counts.get(ct) || 0) + g.evs.length);
+      }
+      $$('.m-land path', root).forEach((p) => {
+        const n = counts.get(mapData.countries[Number(p.dataset.ct)]) || 0;
+        p.classList.toggle('been', n > 0);
+        p.style.fillOpacity = n ? String(Math.min(0.55, 0.18 + n * 0.06)) : '';
+      });
+    };
+    function drawPins() {
+      const s = view.w / MAP_W;
+      pinsG.innerHTML =
+        groups
+          .slice()
+          .reverse()
+          .map((g) => {
+            const r = (4.5 + Math.sqrt(g.evs.length) * 2.2) * s;
+            const c = evColor(g.evs[g.evs.length - 1]);
+            return `<g class="m-pin${g.key === selKey ? ' on' : ''}" data-pin="${esc(g.key)}"><circle cx="${g.X.toFixed(2)}" cy="${g.Y.toFixed(2)}" r="${(r + 6 * s).toFixed(2)}" fill="transparent"/><circle class="m-dot" cx="${g.X.toFixed(2)}" cy="${g.Y.toFixed(2)}" r="${r.toFixed(2)}" fill="${c}" stroke-width="${(2 * s).toFixed(2)}"/>${g.evs.length > 1 ? `<text x="${g.X.toFixed(2)}" y="${(g.Y + r * 0.36).toFixed(2)}" font-size="${(r * 1.05).toFixed(2)}" text-anchor="middle">${g.evs.length}</text>` : ''}</g>`;
+          })
+          .join('') +
+        (picked ? `<g class="m-picked"><circle cx="${picked.X}" cy="${picked.Y}" r="${(7 * s).toFixed(2)}" stroke-width="${(2.5 * s).toFixed(2)}"/></g>` : '');
+    }
+    function fitPins(list = groups, minW = 120) {
+      if (!list.length) return setView({ x: 0, y: 0, w: MAP_W });
+      const xs = list.map((g) => g.X);
+      const ys = list.map((g) => g.Y);
+      const pad = 40;
+      const w = Math.max(Math.max(...xs) - Math.min(...xs) + pad * 2, (Math.max(...ys) - Math.min(...ys) + pad * 2) * (MAP_W / MAP_H), minW);
+      const h = (w * MAP_H) / MAP_W;
+      setView({ x: (Math.min(...xs) + Math.max(...xs)) / 2 - w / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 - h / 2, w });
+    }
+    function drawSide() {
+      if (!side) return;
+      const withPlace = new Set(mapEvents(sc).map((e) => e.id));
+      const without = S.data.events.filter((e) => !withPlace.has(e.id) && !(e.place && e.place.lat != null)).length;
+      const g = groups.find((x) => x.key === selKey);
+      if (g) {
+        side.innerHTML = `<button type="button" class="link-btn small" data-back>← All places</button><h3>${esc(flagOf(g.place.cc))} ${esc(g.place.name)}</h3><p class="hint">${plural(g.evs.length, 'memory', 'memories')}</p>
+          <div class="map-list">${g.evs.map((ev) => `<button type="button" data-ev="${ev.id}"><i style="background:${evColor(ev)}"></i><span>${esc(ev.title)}</span><small>${esc(whenText(ev))}</small></button>`).join('')}</div>`;
+      } else {
+        side.innerHTML = `<h3>${groups.length ? plural(groups.length, 'place', 'places') : 'No places yet'}</h3>
+          <div class="map-list">${groups.map((x) => `<button type="button" data-key="${esc(x.key)}"><span>${esc(flagOf(x.place.cc))} ${esc(x.place.name)}</span><small>${x.evs.length}</small></button>`).join('')}</div>
+          ${without ? `<p class="hint">${plural(without, 'memory has', 'memories have')} no place yet. Add one in a memory’s form — or drop photos taken with a phone, and they bring their place along.</p>` : ''}`;
+        const mh = side.parentElement && side.parentElement.querySelector('.map-hint');
+        if (mh && !mh.textContent.startsWith('Click the map')) mh.textContent = groups.length ? 'Scroll to zoom · drag to move · click a pin' : 'Add a place to any memory and it appears here.';
+      }
+    }
+    const selectGroup = (key, zoom) => {
+      selKey = key;
+      const g = groups.find((x) => x.key === key);
+      if (g && zoom) setView({ x: g.X - Math.min(view.w, 160) / 2, y: g.Y - (Math.min(view.w, 160) * MAP_H) / MAP_W / 2, w: Math.min(view.w, 160) });
+      drawPins();
+      drawSide();
+    };
+    regroup();
+    drawSide();
+    if (opts.focus) {
+      const ev = eventById(opts.focus);
+      const g = ev && ev.place && groups.find((x) => x.evs.includes(ev));
+      if (g) selectGroup(g.key, true);
+      else fitPins();
+    } else if (picking) {
+      const ev = eventById(opts.pick);
+      const near = groups.length ? groups : [];
+      if (ev && ev.place && ev.place.lat != null) {
+        const [X, Y] = toMap(ev.place.lon, ev.place.lat);
+        setView({ x: X - 80, y: Y - (80 * MAP_H) / MAP_W, w: 160 });
+      } else fitPins(near, 700); // wide enough to find somewhere new
+    } else fitPins();
+
+    // Zoom with the wheel, move by dragging, click a pin (or, when picking, the spot).
+    svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const [X, Y] = svgPoint(e);
+      zoomAround(X, Y, Math.exp(clamp(e.deltaY * (e.deltaMode === 1 ? 32 : 1), -240, 240) * 0.0022));
+    }, { passive: false });
+    let pan = null;
+    svg.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const [, , s] = svgPoint(e);
+      pan = { x: e.clientX, y: e.clientY, v: { ...view }, s, moved: false };
+      svg.setPointerCapture(e.pointerId);
+    });
+    svg.addEventListener('pointermove', (e) => {
+      if (pan) {
+        const dx = e.clientX - pan.x;
+        const dy = e.clientY - pan.y;
+        if (Math.hypot(dx, dy) > 4) pan.moved = true;
+        if (pan.moved) {
+          svg.classList.add('panning');
+          setView({ ...pan.v, x: pan.v.x - dx / pan.s, y: pan.v.y - dy / pan.s });
+          hideTooltip();
+        }
+        return;
+      }
+      const pin = e.target.closest('[data-pin]');
+      const g = pin && groups.find((x) => x.key === pin.dataset.pin);
+      if (g) tipText([g.place.name, plural(g.evs.length, 'memory', 'memories'), ...g.evs.slice(0, 4).map((ev) => ev.title), g.evs.length > 4 ? `and ${g.evs.length - 4} more` : ''].filter(Boolean).join(' · '), e);
+      else {
+        const [X, Y] = svgPoint(e);
+        const [lon, lat] = fromMap(X, Y);
+        const ct = countryAt(lon, lat);
+        if (ct) tipText(`${flagOf(ct.cc)} ${ct.name}`.trim(), e);
+        else hideTooltip();
+      }
+    });
+    svg.addEventListener('pointerleave', hideTooltip);
+    svg.addEventListener('pointerup', async (e) => {
+      const p = pan;
+      pan = null;
+      svg.classList.remove('panning');
+      if (!p || p.moved) return;
+      const pin = e.target.closest('[data-pin]');
+      if (!picking) {
+        if (pin) selectGroup(pin.dataset.pin, false);
+        return;
+      }
+      const [X, Y] = svgPoint(e);
+      const [lon, lat] = fromMap(X, Y);
+      const pl = await nearestPlace(lat, lon);
+      picked = { X: X.toFixed(2), Y: Y.toFixed(2), place: pl };
+      drawPins();
+      const bar = $('.map-pickbar', root);
+      bar.innerHTML = `<span>${esc(flagOf(pl.cc) || '⌖')} <b>${esc(pl.name)}</b></span><span class="sp"></span><button type="button" class="btn" data-pick-cancel>Cancel</button><button type="button" class="btn primary" data-pick-use>Use this place</button>`;
+      bar.hidden = false;
+    });
+    svg.addEventListener('dblclick', (e) => {
+      const [X, Y] = svgPoint(e);
+      zoomAround(X, Y, 0.5);
+    });
+    root.addEventListener('click', (e) => {
+      const z = e.target.closest('[data-mz]');
+      if (z) {
+        const cx = view.x + view.w / 2;
+        const cy = view.y + view.h / 2;
+        if (z.dataset.mz === 'fit') fitPins();
+        else zoomAround(cx, cy, z.dataset.mz === 'in' ? 0.6 : 1 / 0.6);
+        return;
+      }
+      if (e.target.closest('[data-back]')) return selectGroup(null, false);
+      const k = e.target.closest('[data-key]');
+      if (k) return selectGroup(k.dataset.key, true);
+      const evb = e.target.closest('[data-ev]');
+      if (evb) {
+        closeModal();
+        focusEvent(evb.dataset.ev);
+        return;
+      }
+      if (e.target.closest('[data-pick-cancel]')) {
+        picked = null;
+        $('.map-pickbar', root).hidden = true;
+        drawPins();
+      } else if (e.target.closest('[data-pick-use]') && picked) {
+        const pl = picked.place;
+        closeModal(true);
+        if (opts.onPick) opts.onPick(pl);
+      }
+    });
+    const scopeSel = $('.map-scope', root);
+    if (scopeSel) {
+      scopeSel.addEventListener('change', () => {
+        sc = scopes[Number(scopeSel.value)].sc;
+        selKey = null;
+        regroup();
+        drawSide();
+        fitPins();
+      });
+    }
+    modalOnClose = () => {
+      hideTooltip();
+      if (picking && opts.onCancel) opts.onCancel();
+    };
+  }
+
+  function dayRangeText(a, b) {
+    const pa = parseD(a);
+    const pb = parseD(b);
+    if (a === b) return fmtD(a);
+    if (pa.y === pb.y && pa.m === pb.m) return `${pa.d}–${pb.d} ${MONTHS[pa.m - 1]} ${pa.y}`;
+    if (pa.y === pb.y) return `${pa.d} ${MONTHS[pa.m - 1]} – ${pb.d} ${MONTHS[pb.m - 1]} ${pa.y}`;
+    return `${fmtD(a)} – ${fmtD(b)}`;
+  }
+
+  // ═══════════════════════════════════════════════════════════ adding a batch of photos to the timeline
+  // Drop photos on the timeline (or ⋯ → Add photos): each lands on the day it was taken, and photos
+  // taken close together become one memory.
+  async function openPhotoImport(files, layerId) {
+    if (Store.mode !== 'server') return toast('Photos need LifeLine started with “Start LifeLine.cmd”.');
+    const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
+    if (!imgs.length) return toast('Those aren’t photos LifeLine can use.');
+    openModal(`<div class="ph-import"><div class="snap-head"><h2>Add photos to your timeline</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div><div class="snap-loading">Reading when and where ${plural(imgs.length, 'photo was', 'photos were')} taken…</div></div>`, { wide: true });
+    // Everything lives inside this element, so its listeners go away with the dialog.
+    const card = $('.ph-import', modalCard);
+    const items = [];
+    for (const f of imgs) items.push({ file: f, meta: await readPhotoMeta(f), url: URL.createObjectURL(f) });
+    if (!card.isConnected) return items.forEach((i) => URL.revokeObjectURL(i.url));
+    for (const it of items) if (it.meta.lat != null) it.place = await nearestPlace(it.meta.lat, it.meta.lon);
+    let layer = layerById(layerId) || layerById(S.lastLayerId) || S.data.layers.find((l) => l.name.toLowerCase() === 'events') || S.data.layers[0];
+    let gap = 3;
+    let groups = [];
+    const titles = new Map();
+    const regroup = () => {
+      const dated = items.filter((i) => i.meta.date).sort((a, b) => dStart(a.meta.date) - dStart(b.meta.date));
+      groups = [];
+      for (const it of dated) {
+        const t = dStart(it.meta.date);
+        const g = groups[groups.length - 1];
+        if (g && t - g.lastT <= gap * DAY) {
+          g.items.push(it);
+          g.lastT = t;
+          g.last = it.meta.date;
+        } else groups.push({ items: [it], first: it.meta.date, last: it.meta.date, lastT: t, inc: true });
+      }
+      const undated = items.filter((i) => !i.meta.date);
+      if (undated.length) groups.push({ items: undated, first: '', last: '', undated: true, inc: true });
+      for (const g of groups) {
+        const pl = g.items.find((i) => i.place);
+        g.place = pl ? pl.place : null;
+        const when = g.undated ? '' : g.first.slice(0, 7) === g.last.slice(0, 7) ? fmtD(g.first.slice(0, 7)) : `${fmtD(g.first.slice(0, 7))} – ${fmtD(g.last.slice(0, 7))}`;
+        g.title = g.undated ? 'Photos without a date' : g.place ? `${g.place.name}, ${when}` : `Photos from ${g.first === g.last ? fmtD(g.first) : when}`;
+      }
+    };
+    const draw = () => {
+      const rows = groups
+        .map((g, i) => {
+          const thumbs = g.items.slice(0, 6).map((it) => `<img src="${it.url}" alt="" loading="lazy" decoding="async">`).join('');
+          const more = g.items.length > 6 ? `<span class="more">+${g.items.length - 6}</span>` : '';
+          const when = g.undated ? 'They’ll wait in Unplaced until you give them a date' : dayRangeText(g.first, g.last);
+          const sub = [when, plural(g.items.length, 'photo', 'photos'), g.place ? g.place.name : ''].filter(Boolean).join(' · ');
+          return `<div class="ph-group${g.inc ? '' : ' off'}" data-g="${i}">
+            <label class="check" title="Add this one"><input type="checkbox" data-inc${g.inc ? ' checked' : ''}></label>
+            <div class="ph-thumbs">${thumbs}${more}</div>
+            <div class="ph-info"><input type="text" data-title maxlength="200" value="${esc(titles.get(i) ?? g.title)}" aria-label="Memory title"><span>${esc(sub)}</span></div>
+          </div>`;
+        })
+        .join('');
+      const n = groups.filter((g) => g.inc).length;
+      card.innerHTML = `<div class="snap-head"><h2>Add photos to your timeline</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <p class="hint">LifeLine read the day each photo was taken${items.some((i) => i.place) ? ' and where' : ''}. Photos taken close together become one memory — rename them now, or later.</p>
+        <div class="row2">
+          <label class="field grow"><span>Put them on</span><select data-layer>${S.data.layers.map((l) => `<option value="${l.id}"${l === layer ? ' selected' : ''}>${esc(l.icon ? `${l.icon}  ${l.name}` : l.name)}</option>`).join('')}</select></label>
+          <label class="field grow"><span>Photos belong together when taken within</span><select data-gap>${[[0, 'the same day'], [3, '3 days of each other'], [10, '10 days of each other'], [100000, '— put them all in one memory']].map(([v, t]) => `<option value="${v}"${v === gap ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+        </div>
+        <div class="ph-groups">${rows}</div>
+        <div class="modal-actions"><span class="hint" data-status></span><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" data-go${n ? '' : ' disabled'}>Add ${plural(n, 'memory', 'memories')}</button></div>`;
+      $$('[data-close]', card).forEach((b) => b.addEventListener('click', () => closeModal()));
+    };
+    regroup();
+    draw();
+    modalOnClose = () => items.forEach((i) => URL.revokeObjectURL(i.url));
+    card.addEventListener('change', (e) => {
+      if (e.target.matches('[data-layer]')) layer = layerById(e.target.value) || layer;
+      else if (e.target.matches('[data-gap]')) {
+        gap = Number(e.target.value);
+        titles.clear();
+        regroup();
+        draw();
+      } else if (e.target.matches('[data-inc]')) {
+        const g = groups[Number(e.target.closest('[data-g]').dataset.g)];
+        g.inc = e.target.checked;
+        draw();
+      }
+    });
+    card.addEventListener('input', (e) => {
+      if (e.target.matches('[data-title]')) titles.set(Number(e.target.closest('[data-g]').dataset.g), e.target.value);
+    });
+    card.addEventListener('click', async (e) => {
+      if (!e.target.closest('[data-go]')) return;
+      const todo = groups.map((g, i) => ({ g, title: (titles.get(i) ?? g.title).trim() || g.title })).filter((x) => x.g.inc);
+      const total = todo.reduce((n, x) => n + x.g.items.length, 0);
+      $$('button, input, select', card).forEach((el) => (el.disabled = true));
+      const status = $('[data-status]', card);
+      let done = 0;
+      let failed = 0;
+      const made = [];
+      for (const { g, title } of todo) {
+        const photos = [];
+        for (const it of g.items) {
+          status.textContent = `Adding photo ${++done} of ${total}…`;
+          try {
+            photos.push(await uploadPhoto(it.file));
+          } catch {
+            failed++;
+          }
+        }
+        if (!photos.length) continue;
+        const span = !g.undated && g.first !== g.last;
+        made.push({
+          id: uid(),
+          layerId: layer.id,
+          title,
+          start: g.undated ? '' : g.first,
+          end: span ? g.last : '',
+          ongoing: false,
+          approx: false,
+          colorId: null,
+          hex: null,
+          notes: '',
+          photos,
+          cover: photos[0].id,
+          links: [],
+          people: [],
+          tags: [],
+          related: [],
+          place: g.place ? { ...g.place } : null,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        });
+      }
+      closeModal();
+      if (!made.length) return toast('No photos could be added.');
+      S.data.events.push(...made);
+      layer.hidden = false;
+      commit(`Add ${plural(made.length, 'memory', 'memories')} from photos`);
+      const msg = `Added ${plural(made.length, 'memory', 'memories')} with ${plural(total - failed, 'photo', 'photos')}${failed ? ` (${failed} couldn’t be read)` : ''}`;
+      const placed = made.filter((m) => m.start);
+      toast(msg, placed.length ? { label: 'Show me', fn: () => (placed.length === 1 ? focusEvent(placed[0].id) : setMulti(placed.map((m) => m.id))) } : null);
+      if (placed.length > 1) {
+        const a = Math.min(...placed.map((m) => extent(m).a));
+        const b = Math.max(...placed.map((m) => extent(m).b));
+        const pad = (b - a) * 0.1 + 30 * DAY;
+        animateTo({ start: a - pad, end: b + pad });
+      } else if (placed.length === 1) focusEvent(placed[0].id);
+    });
+  }
+  // Drop photos straight onto the timeline.
+  lanesWrap.addEventListener('dragover', (e) => {
+    if (!Array.from(e.dataTransfer.types).includes('Files') || !pop.hidden) return;
+    e.preventDefault();
+    lanesWrap.classList.add('drop-photos');
+  });
+  lanesWrap.addEventListener('dragleave', (e) => {
+    if (!lanesWrap.contains(e.relatedTarget)) lanesWrap.classList.remove('drop-photos');
+  });
+  lanesWrap.addEventListener('drop', (e) => {
+    if (!Array.from(e.dataTransfer.types).includes('Files') || !pop.hidden) return;
+    e.preventDefault();
+    lanesWrap.classList.remove('drop-photos');
+    const ln = S.layout && laneAtY(e.clientY - lanesSvg.getBoundingClientRect().top);
+    openPhotoImport(Array.from(e.dataTransfer.files || []), ln && ln.layer.id);
+  });
+
+  // ═══════════════════════════════════════════════════════════ form pieces
+  function dateInputs(pre, p) {
+    let html = `<input name="${pre}y" class="yr" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Year" aria-label="Year" value="${p ? p.y : ''}">`;
+    html += `<select name="${pre}m" aria-label="Month"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="${i + 1}"${p && p.m === i + 1 ? ' selected' : ''}>${m}</option>`).join('')}</select>`;
+    let days = '';
+    for (let d = 1; d <= 31; d++) days += `<option value="${d}"${p && p.d === d ? ' selected' : ''}>${d}</option>`;
+    html += `<select name="${pre}d" aria-label="Day"><option value="">Day</option>${days}</select>`;
+    return html;
+  }
+  function wireDateRow(root, pre) {
+    const m = $(`[name="${pre}m"]`, root);
+    const d = $(`[name="${pre}d"]`, root);
+    if (!m || !d) return;
+    const sync = () => {
+      d.disabled = !m.value || m.disabled;
+      if (!m.value) d.value = '';
+    };
+    m.addEventListener('change', sync);
+    sync();
+  }
+  function readDate(root, pre) {
+    const y = parseInt($(`[name="${pre}y"]`, root).value, 10) || 0;
+    const m = parseInt($(`[name="${pre}m"]`, root).value, 10) || 0;
+    let d = parseInt($(`[name="${pre}d"]`, root).value, 10) || 0;
+    if (!y) return { s: '' };
+    if (y < 1800 || y > 2200) return { err: 'Years need to be between 1800 and 2200.' };
+    if (m && d) d = Math.min(d, new Date(Date.UTC(y, m, 0)).getUTCDate());
+    return { s: buildD(y, m, m ? d : 0) };
+  }
+
+  function swatchPicker(cur) {
+    const lc = cur.toLowerCase();
+    const custom = !SWATCHES.includes(lc);
+    return `<input type="hidden" name="color" value="${cur}"><div class="swatch-grid">${SWATCHES.map(
+      (c) => `<button type="button" class="sw${c === lc ? ' on' : ''}" data-sw="${c}" style="background:${c}" aria-label="Color ${c}"></button>`
+    ).join('')}<label class="sw custom${custom ? ' on' : ''}" title="Pick any color"${custom ? ` style="background:${cur}"` : ''}><input type="color" value="${cur}" data-swcustom aria-label="Custom color"></label></div>`;
+  }
+  function wireSwatches(root, onChange) {
+    const hid = $('[name="color"]', root);
+    const mark = (el) => $$('.sw', root).forEach((s) => s.classList.toggle('on', s === el));
+    $$('[data-sw]', root).forEach((b) =>
+      b.addEventListener('click', () => {
+        hid.value = b.dataset.sw;
+        mark(b);
+        onChange();
+      })
+    );
+    const ci = $('[data-swcustom]', root);
+    if (ci) {
+      ci.addEventListener('input', () => {
+        hid.value = ci.value;
+        ci.parentElement.style.background = ci.value;
+        mark(ci.parentElement);
+        onChange();
+      });
+    }
+  }
+
+  // A box of removable chips with a text field that suggests as you type.
+  const chipBox = (name, placeholder) =>
+    `<div class="chip-input" data-chips="${name}"><span class="chips-list"></span><input type="text" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off"><div class="chip-sug" hidden></div></div>`;
+  function chipField(el, cfg) {
+    const list = $('.chips-list', el);
+    const inp = $('input', el);
+    const sug = $('.chip-sug', el);
+    let opts = [];
+    let hi = 0;
+    const draw = () => {
+      list.innerHTML = cfg
+        .values()
+        .map((v) => `<span class="chip-tag">${v.dot ? `<i style="background:${v.dot}"></i>` : ''}${esc(v.label)}<button type="button" data-rm="${esc(v.key)}" aria-label="Remove ${esc(v.label)}">×</button></span>`)
+        .join('');
+      if (!pop.hidden) positionPopover();
+    };
+    const showSug = () => {
+      opts = cfg.options(inp.value.trim());
+      hi = 0;
+      sug.innerHTML = opts.map((o, i) => `<button type="button" data-i="${i}" class="${i === hi ? 'hi' : ''}${o.create ? ' new' : ''}"><span>${esc(o.label)}</span>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</button>`).join('');
+      sug.hidden = !opts.length || document.activeElement !== inp;
+    };
+    const mark = () => $$('button', sug).forEach((b, i) => b.classList.toggle('hi', i === hi));
+    function pick(o) {
+      if (!o) return;
+      cfg.add(o);
+      inp.value = '';
+      draw();
+      showSug();
+    }
+    inp.addEventListener('input', showSug);
+    inp.addEventListener('focus', showSug);
+    inp.addEventListener('blur', () => setTimeout(() => (sug.hidden = true), 150));
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || (e.key === ',' && inp.value.trim())) {
+        e.preventDefault();
+        e.stopPropagation();
+        pick(opts[hi]);
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!opts.length) return;
+        e.preventDefault();
+        hi = (hi + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length;
+        mark();
+      } else if (e.key === 'Backspace' && !inp.value) {
+        const vals = cfg.values();
+        if (vals.length) {
+          cfg.remove(vals[vals.length - 1].key);
+          draw();
+        }
+      }
+    });
+    sug.addEventListener('pointerdown', (e) => e.preventDefault()); // keep typing focus
+    sug.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]');
+      if (b) pick(opts[Number(b.dataset.i)]);
+    });
+    list.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-rm]');
+      if (!b) return;
+      cfg.remove(b.dataset.rm);
+      draw();
+    });
+    el.addEventListener('click', (e) => {
+      if (e.target === el || e.target === list) inp.focus();
+    });
+    draw();
+  }
+
+  function showFormErr(form, msg) {
+    const p = $('.form-err', form);
+    if (!p) return;
+    p.textContent = msg || '';
+    p.hidden = !msg;
+    if (!pop.hidden && pop.contains(form)) positionPopover();
+  }
+
+  // ═══════════════════════════════════════════════════════════ memory form (saves as you type)
+  function openEventForm(ev, preset = {}, anchor = null) {
+    const isNew = !ev;
+    if (!S.data.layers.length) {
+      toast('Add a layer first.');
+      return;
+    }
+    let layerId = (ev && ev.layerId) || preset.layerId || S.lastLayerId;
+    if (!layerById(layerId)) layerId = (visibleLayers()[0] || S.data.layers[0]).id;
+    // Countries are added by clicking the Country layer itself, not with Add memory.
+    const otherLayers = S.data.layers.filter((l) => !isCountryLayer(l));
+    if (isNew && !preset.layerId && isCountryLayer(layerById(layerId)) && otherLayers.length) layerId = (visibleLayers().find((l) => !isCountryLayer(l)) || otherLayers[0]).id;
+    const layer = layerById(layerId);
+    const countryMode = isCountryLayer(layer);
+    const start = ev ? parseD(ev.start) : preset.t != null ? parseD(msToD(preset.t, clickPrecision())) : null;
+    const end = ev && ev.end ? parseD(ev.end) : null;
+    const period = ev ? isPeriod(ev) : layer.kind === 'period';
+    const sel = ev && ev.hex ? `x:${ev.hex}` : ev && ev.colorId && colorById(ev.colorId) ? `c:${ev.colorId}` : 'layer';
+    const customHex = ev && ev.hex ? ev.hex : '#7d8796';
+    const serverMode = Store.mode === 'server';
+
+    let target = ev || null; // the saved memory — created as soon as it has a title
+    let photos = ev ? ev.photos.map((p) => ({ ...p })) : [];
+    let cover = ev ? ev.cover : null;
+    const links = ev ? ev.links.map((l) => ({ ...l })) : [];
+    const people = ev ? [...(ev.people || [])] : preset.people ? [...preset.people] : [];
+    const tags = ev ? [...(ev.tags || [])] : [];
+    const related = ev ? relatedOf(ev).map((x) => x.id) : [];
+    let place = ev && ev.place ? { ...ev.place } : preset.place ? { ...preset.place } : null;
+    let uploading = 0;
+    let lastErr = '';
+    let applyTimer = 0;
+    const histGroup = `memory:${uid()}`; // everything changed in this form is one Undo step
+
+    const hasMore = !!(ev && (ev.hex || ev.colorId || (ev.place && ev.place.name) || (ev.people && ev.people.length) || (ev.tags && ev.tags.length) || (ev.links && ev.links.length) || (ev.related && ev.related.length)));
+    const html = `<form class="ev-form" autocomplete="off" novalidate>
+      <div class="pop-head"><h3>${countryMode ? (isNew ? 'New country' : 'Edit country') : isNew ? 'New memory' : 'Edit memory'}</h3><span class="autosave-note" title="Every change is saved automatically">Saves as you type</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      ${countryMode
+        ? `<input type="hidden" name="title" value="${esc(ev ? ev.title : '')}"><input type="hidden" name="layer" value="${layerId}">
+      <div class="field country-field"><span>Country</span><div class="place-field" data-country-field></div></div>`
+        : `<input class="title-in" name="title" type="text" maxlength="200" placeholder="What do you remember?" value="${esc(ev ? ev.title : '')}" aria-label="Title">
+      <label class="field"><span>Layer</span><select name="layer">${S.data.layers
+        .filter((l) => l.id === layerId || !isCountryLayer(l))
+        .map((l) => `<option value="${l.id}"${l.id === layerId ? ' selected' : ''}>${esc(l.icon ? `${l.icon}  ${l.name}` : l.name)}</option>`)
+        .join('')}</select></label>`}
+      <div class="seg" role="radiogroup" aria-label="Kind of memory">
+        <button type="button" data-kind="moment" class="${period ? '' : 'on'}">A moment</button>
+        <button type="button" data-kind="period" class="${period ? 'on' : ''}">A period of time</button>
+      </div>
+      <div class="field"><span data-from-label>${period ? 'From' : 'When'}</span><div class="date-row">${dateInputs('s', start)}</div></div>
+      <p class="form-note offer" data-offer hidden></p>
+      <div class="field" data-until${period ? '' : ' hidden'}><span>Until</span><div class="date-row">${dateInputs('e', end)}</div>
+        <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still ongoing</label></div>
+      <p class="form-note" data-note hidden></p>
+      <label class="check"><input type="checkbox" name="approx"${ev && ev.approx ? ' checked' : ''}> The dates are approximate</label>
+      <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="${countryMode ? 'Where you lived, what life was like there…' : 'Who was there, where it was, how it felt…'}">${esc(ev ? ev.notes : '')}</textarea></label>
+      <div class="field"><span>Photos</span><div class="photo-grid" data-photos></div><p class="photo-hint" data-photo-hint hidden>★ marks the thumbnail shown on your timeline. Click a photo to see it large.</p>
+        <input type="file" accept="image/*" multiple hidden data-file></div>
+      <details class="more-details"${hasMore ? ' open' : ''}><summary>More details <em>${countryMode ? 'color, people, tags, links' : 'color, place, people, tags, links'}</em></summary>
+      <div class="field"><span>Color code <em>— shows as a dot on the memory</em></span><input type="hidden" name="color" value="${sel}"><div class="chips">
+        <button type="button" class="chip${sel === 'layer' ? ' on' : ''}" data-color="layer"><i data-layer-dot style="background:${layer.color}"></i>None</button>
+        ${S.data.colors.map((c) => `<button type="button" class="chip${sel === `c:${c.id}` ? ' on' : ''}" data-color="c:${c.id}"><i style="background:${c.hex}"></i>${esc(c.name)}</button>`).join('')}
+        <label class="chip custom${sel.startsWith('x:') ? ' on' : ''}" title="Give this memory its own fill color instead of its layer’s"><i class="${sel.startsWith('x:') ? '' : 'rainbow'}" style="${sel.startsWith('x:') ? `background:${customHex}` : ''}"></i>Own fill color<input type="color" value="${customHex}" data-custom aria-label="Custom color"></label>
+      </div></div>
+      <div class="field"${countryMode ? ' hidden' : ''}><span>Place <em>— where it happened</em></span><div class="place-field" data-place-field></div></div>
+      <div class="field"><span>People <em>— who was there</em></span>${chipBox('people', 'Add someone…')}</div>
+      <div class="field"><span>Tags</span>${chipBox('tags', 'Add a tag — e.g. travel, music, work…')}</div>
+      <div class="field"><span>Links</span><ul class="link-list" data-links hidden></ul>
+        <div class="link-add">
+          <input type="text" data-link-url inputmode="url" placeholder="Paste a link — album, video, article…" aria-label="Link address">
+          <input type="text" data-link-label placeholder="Name it (optional)" aria-label="Link name">
+          <button type="button" class="btn small" data-link-add>Add link</button>
+        </div></div>
+      <div class="field"><span>Linked memories <em>— things that belong together</em></span>${chipBox('related', 'Find a memory to link…')}</div>
+      </details>
+      <p class="form-hint">No idea when? Leave the year empty — it waits in <b>Unplaced</b> until you remember.</p>
+      <p class="form-err" hidden></p>
+      <div class="pop-actions">
+        <button type="button" class="btn ghost danger" data-del>${isNew ? 'Discard' : 'Delete'}</button>
+        <span class="sp"></span>
+        <button type="submit" class="btn primary">Done</button>
+      </div>
+    </form>`;
+    openPopover(html, anchor, 'pop-form', () => finalize('close'));
+    const form = $('form', pop);
+    const field = (n) => $(`[name="${n}"]`, form);
+    if (target) {
+      S.sel = target.id;
+      requestRender();
+    }
+    form.dataset.kind = period ? 'period' : 'moment';
+    let kindTouched = false;
+    wireDateRow(form, 's');
+    wireDateRow(form, 'e');
+
+    const showErr = (msg) => {
+      lastErr = msg || '';
+      showFormErr(form, msg);
+    };
+
+    function read() {
+      const title = field('title').value.trim();
+      const hasContent = !!(title || field('notes').value.trim() || photos.length || links.length || people.length || tags.length);
+      if (!title) return { err: target ? (countryMode ? 'Pick a country.' : 'A memory needs a title.') : '', hasContent };
+      const s = readDate(form, 's');
+      if (s.err) return { err: s.err, hasContent };
+      const per = form.dataset.kind === 'period';
+      let endS = '';
+      let isOngoing = false;
+      let note = '';
+      if (s.s && per) {
+        isOngoing = field('ongoing').checked;
+        if (!isOngoing) {
+          const en = readDate(form, 'e');
+          if (en.err) return { err: en.err, hasContent };
+          if (en.s) {
+            if (dEnd(en.s) <= dStart(s.s)) return { err: 'The end date is before the start date.', hasContent };
+            endS = en.s;
+          } else {
+            // Don't lose it: keep it as a moment until you know when it ended.
+            note = 'Saved as a moment for now — add when it ended (or tick “Still ongoing”) to show it as a period.';
+          }
+        }
+      }
+      const c = field('color').value;
+      return {
+        note,
+        rec: {
+          layerId: field('layer').value,
+          title,
+          start: s.s,
+          end: endS,
+          ongoing: isOngoing,
+          approx: !!s.s && field('approx').checked,
+          colorId: c.startsWith('c:') ? c.slice(2) : null,
+          hex: c.startsWith('x:') ? c.slice(2) : null,
+          notes: field('notes').value.trim(),
+          photos: photos.map((p) => ({ ...p })),
+          cover: photos.some((p) => p.id === cover) ? cover : null,
+          links: links.map((l) => ({ ...l })),
+          people: [...people],
+          tags: [...tags],
+          related: [...related],
+          place: place ? { ...place } : null,
+        },
+      };
+    }
+
+    const KEYS = ['layerId', 'title', 'start', 'end', 'ongoing', 'approx', 'colorId', 'hex', 'notes', 'photos', 'cover', 'links', 'people', 'tags', 'related', 'place'];
+    const same = (a, b) => KEYS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
+    // Links that the other memory already holds stay there; links you removed are removed on both sides.
+    function settleLinks(rec) {
+      const backs = target ? S.data.events.filter((x) => x !== target && (x.related || []).includes(target.id)).map((x) => x.id) : [];
+      rec.related = rec.related.filter((id) => !backs.includes(id));
+      return backs.filter((id) => !related.includes(id));
+    }
+
+    // Save the form into the timeline if it's valid. Returns true when everything is saved.
+    function apply() {
+      clearTimeout(applyTimer);
+      const r = read();
+      if (!r.rec) {
+        showErr(r.err);
+        return false;
+      }
+      showErr('');
+      const unlink = settleLinks(r.rec);
+      const noteEl = $('[data-note]', form);
+      if (noteEl.textContent !== r.note) {
+        noteEl.textContent = r.note;
+        noteEl.hidden = !r.note;
+        if (!pop.hidden && pop.contains(form)) positionPopover();
+      }
+      if (!target) {
+        target = { id: uid(), createdAt: nowIso(), updatedAt: nowIso(), ...r.rec };
+        S.data.events.push(target);
+        if (!pop.hidden && pop.contains(form)) S.sel = target.id;
+      } else if (same(target, r.rec) && !unlink.length) {
+        return true;
+      } else {
+        Object.assign(target, r.rec, { updatedAt: nowIso() });
+        for (const id of unlink) {
+          const other = eventById(id);
+          if (other) other.related = other.related.filter((x) => x !== target.id);
+        }
+      }
+      const lay = layerById(target.layerId);
+      if (lay && lay.hidden) lay.hidden = false;
+      S.lastLayerId = target.layerId;
+      commit(`${isNew ? 'Add' : 'Edit'} “${shortName(target.title)}”`, histGroup);
+      return true;
+    }
+    const applySoon = (ms) => {
+      clearTimeout(applyTimer);
+      applyTimer = setTimeout(apply, ms);
+    };
+
+    function finalize(how) {
+      clearTimeout(applyTimer);
+      if (how === 'discard') {
+        if (target) {
+          const gone = target;
+          S.data.events = S.data.events.filter((e) => e !== gone);
+          target = null;
+          commit('Discard a new memory', histGroup);
+        }
+        return;
+      }
+      if (urlIn.value.trim()) addLink(true);
+      let ok = apply();
+      if (!ok && !target && read().hasContent && !field('title').value.trim()) {
+        // You added notes or photos but no title yet — keep them rather than lose them.
+        field('title').value = 'Untitled memory';
+        ok = apply();
+      }
+      if (!ok && lastErr) toast(`Your last change wasn’t saved — ${lastErr}`);
+      else if (isNew && target) {
+        const added = target;
+        if (!added.start) toast(`“${added.title}” is waiting in Unplaced`);
+        else {
+          const ex = extent(added);
+          const inView = ex.b > S.view.start && ex.a < S.view.end;
+          toast(`Added “${added.title}”`, inView ? null : { label: 'Show me', fn: () => focusEvent(added.id) });
+        }
+      }
+    }
+
+    // Typing saves shortly after you pause; picking things saves at once.
+    form.addEventListener('input', (e) => {
+      if (e.target.matches('[data-link-url], [data-link-label], [data-file], [data-custom]')) return;
+      applySoon(e.target.matches('.yr') ? 800 : 400);
+    });
+    form.addEventListener('change', (e) => {
+      if (e.target.matches('[data-link-url], [data-link-label], [data-file]')) return;
+      apply();
+    });
+
+    const setKind = (k) => {
+      form.dataset.kind = k;
+      $$('.seg [data-kind]', form).forEach((b) => b.classList.toggle('on', b.dataset.kind === k));
+      $('[data-until]', form).hidden = k !== 'period';
+      $('[data-from-label]', form).textContent = k === 'period' ? 'From' : 'When';
+      positionPopover();
+    };
+    $$('.seg [data-kind]', form).forEach((b) =>
+      b.addEventListener('click', () => {
+        kindTouched = true;
+        setKind(b.dataset.kind);
+        apply();
+      })
+    );
+
+    const ongoing = field('ongoing');
+    const syncOngoing = () => {
+      ['ey', 'em'].forEach((n) => (field(n).disabled = ongoing.checked));
+      field('ed').disabled = ongoing.checked || !field('em').value;
+    };
+    ongoing.addEventListener('change', syncOngoing);
+    syncOngoing();
+
+    field('layer').addEventListener('change', () => {
+      const l = layerById(field('layer').value);
+      if (!l) return;
+      $('[data-layer-dot]', form).style.background = l.color;
+      if (isNew && !target && !kindTouched) setKind(l.kind === 'period' ? 'period' : 'moment');
+    });
+
+    const colorIn = field('color');
+    const markChip = (el) => $$('.chip', form).forEach((c) => c.classList.toggle('on', c === el));
+    $$('[data-color]', form).forEach((b) =>
+      b.addEventListener('click', () => {
+        colorIn.value = b.dataset.color;
+        markChip(b);
+        apply();
+      })
+    );
+    const custom = $('[data-custom]', form);
+    custom.addEventListener('input', () => {
+      colorIn.value = `x:${custom.value}`;
+      const dot = custom.parentElement.querySelector('i');
+      dot.classList.remove('rainbow');
+      dot.style.background = custom.value;
+      markChip(custom.parentElement);
+      applySoon(150);
+    });
+
+    // Photos
+    const grid = $('[data-photos]', form);
+    const fileIn = $('[data-file]', form);
+    function renderPhotos() {
+      const coverId = photos.some((p) => p.id === cover) ? cover : photos[0] && photos[0].id;
+      grid.innerHTML =
+        photos
+          .map(
+            (p) => `<div class="ph${p.id === coverId ? ' is-cover' : ''}" data-id="${p.id}">
+            <img src="${photoUrl(p.thumb)}" alt="" data-view title="See it large">
+            <button type="button" class="ph-star" data-cover title="${p.id === coverId ? 'This is the timeline thumbnail' : 'Use as the timeline thumbnail'}">★</button>
+            <button type="button" class="ph-x" data-remove title="Remove this photo">×</button>
+          </div>`
+          )
+          .join('') +
+        '<div class="ph loading"><span class="spin"></span></div>'.repeat(uploading) +
+        (serverMode
+          ? '<button type="button" class="ph add" data-add><b>+</b>Add photos</button>'
+          : '<p class="hint">Photos need LifeLine to be started with <b>Start LifeLine.cmd</b>.</p>');
+      $('[data-photo-hint]', form).hidden = photos.length < 2;
+      if (!pop.hidden && pop.contains(form)) positionPopover();
+    }
+    grid.addEventListener('click', (e) => {
+      if (e.target.closest('[data-add]')) {
+        fileIn.click();
+        return;
+      }
+      const tile = e.target.closest('[data-id]');
+      if (!tile) return;
+      const id = tile.dataset.id;
+      if (e.target.closest('[data-remove]')) {
+        photos = photos.filter((p) => p.id !== id);
+        if (cover === id) cover = null;
+        renderPhotos();
+        apply();
+      } else if (e.target.closest('[data-cover]')) {
+        cover = id;
+        renderPhotos();
+        apply();
+      } else if (e.target.closest('[data-view]')) {
+        openLightbox({ title: field('title').value.trim() || 'Photo', photos }, id);
+      }
+    });
+    fileIn.addEventListener('change', () => {
+      const files = Array.from(fileIn.files || []);
+      fileIn.value = '';
+      addFiles(files);
+    });
+    async function addFiles(files) {
+      if (!serverMode) {
+        toast('Photos need LifeLine started with “Start LifeLine.cmd”.');
+        return;
+      }
+      const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
+      if (!imgs.length) return;
+      uploading += imgs.length;
+      renderPhotos();
+      let meta = null;
+      for (const f of imgs) {
+        try {
+          const m = await readPhotoMeta(f);
+          photos.push(await uploadPhoto(f));
+          if (!meta && (m.date || m.lat != null)) meta = m;
+        } catch (err) {
+          toast(`Couldn’t add “${f.name}”: ${err.message}`);
+        } finally {
+          uploading--;
+          renderPhotos();
+        }
+      }
+      apply();
+      if (meta && !pop.hidden && pop.contains(form)) offerPhotoFacts(meta);
+    }
+    // A photo knows when (and maybe where) it was taken: offer to use that.
+    async function offerPhotoFacts(meta) {
+      const offer = $('[data-offer]', form);
+      const bits = [];
+      if (meta.date && !field('sy').value) bits.push(`<button type="button" class="link-btn" data-use-date>Use the day it was taken: ${esc(fmtD(meta.date))}</button>`);
+      const pl = meta.lat != null && !place ? await nearestPlace(meta.lat, meta.lon) : null;
+      if (pl) bits.push(`<button type="button" class="link-btn" data-use-place>Use where it was taken: ${esc(pl.name)}</button>`);
+      if (!bits.length) return;
+      offer.innerHTML = `<span>📷</span> ${bits.join(' <span class="sep">·</span> ')}`;
+      offer.hidden = false;
+      positionPopover();
+      const ud = $('[data-use-date]', offer);
+      if (ud) {
+        ud.addEventListener('click', () => {
+          const p = parseD(meta.date);
+          field('sy').value = p.y;
+          field('sm').value = p.m;
+          field('sm').dispatchEvent(new Event('change', { bubbles: true }));
+          field('sd').value = p.d;
+          ud.remove();
+          apply();
+          if (!offer.querySelector('button')) offer.hidden = true;
+        });
+      }
+      const up = $('[data-use-place]', offer);
+      if (up) {
+        up.addEventListener('click', () => {
+          setPlace(pl);
+          up.remove();
+          if (!offer.querySelector('button')) offer.hidden = true;
+        });
+      }
+    }
+    let placeBox = null; // the place field, once it's drawn below
+    const setPlace = (pl) => {
+      place = pl ? { ...pl } : null;
+      apply();
+      if (placeBox) placeBox.draw();
+    };
+    form.addEventListener('dragover', (e) => {
+      if (Array.from(e.dataTransfer.types).includes('Files')) {
+        e.preventDefault();
+        form.classList.add('drop');
+      }
+    });
+    form.addEventListener('dragleave', (e) => {
+      if (!form.contains(e.relatedTarget)) form.classList.remove('drop');
+    });
+    form.addEventListener('drop', (e) => {
+      e.preventDefault();
+      form.classList.remove('drop');
+      addFiles(Array.from(e.dataTransfer.files || []));
+    });
+    form.addEventListener('paste', (e) => {
+      const files = Array.from((e.clipboardData && e.clipboardData.files) || []).filter((f) => f.type.startsWith('image/'));
+      if (files.length) {
+        e.preventDefault();
+        addFiles(files);
+      }
+    });
+
+    // Links
+    const linkList = $('[data-links]', form);
+    const urlIn = $('[data-link-url]', form);
+    const labelIn = $('[data-link-label]', form);
+    function renderLinks() {
+      linkList.innerHTML = links
+        .map(
+          (l, i) => `<li><span class="lk-ico">${ICON.link}</span><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.label || linkLabel(l.url))}</a><button type="button" class="x small" data-i="${i}" aria-label="Remove link">×</button></li>`
+        )
+        .join('');
+      linkList.hidden = !links.length;
+      if (!pop.hidden && pop.contains(form)) positionPopover();
+    }
+    linkList.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]');
+      if (!b) return;
+      links.splice(Number(b.dataset.i), 1);
+      renderLinks();
+      apply();
+    });
+    function addLink(quiet) {
+      const url = cleanUrl(urlIn.value);
+      if (!url) {
+        if (urlIn.value.trim() && !quiet) showErr('That doesn’t look like a web link.');
+        return;
+      }
+      links.push({ url, label: labelIn.value.trim() });
+      urlIn.value = '';
+      labelIn.value = '';
+      renderLinks();
+      if (!quiet) apply();
+    }
+    $('[data-link-add]', form).addEventListener('click', () => addLink(false));
+    [urlIn, labelIn].forEach((inp) =>
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addLink(false);
+        }
+      })
+    );
+
+    // Buttons
+    $$('[data-close]', form).forEach((b) => b.addEventListener('click', closePopover));
+    $('[data-del]', form).addEventListener('click', () => {
+      S.popOnClose = null;
+      clearTimeout(applyTimer);
+      if (isNew) {
+        finalize('discard');
+        closePopover();
+      } else {
+        deleteEvent(target.id);
+      }
+    });
+    function done() {
+      const ok = apply();
+      if (!ok) {
+        if (!lastErr && read().hasContent) showErr('Give this memory a short title.');
+        if (lastErr) return;
+      }
+      closePopover();
+    }
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      done();
+    });
+    form.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        done();
+      }
+    });
+
+    // People, tags and linked memories: type, pick a suggestion or press Enter.
+    chipField($('[data-chips="people"]', form), {
+      values: () => people.map(personById).filter(Boolean).map((p) => ({ key: p.id, label: p.name })),
+      options: (q) => {
+        const n = personCounts();
+        const ql = q.toLowerCase();
+        const opts = S.data.people
+          .filter((p) => !people.includes(p.id) && p.name.toLowerCase().includes(ql))
+          .sort((a, b) => (n.get(b.id) || 0) - (n.get(a.id) || 0))
+          .slice(0, 8)
+          .map((p) => ({ key: p.id, label: p.name, sub: plural(n.get(p.id) || 0, 'memory', 'memories') }));
+        if (q && !personByName(q)) opts.push({ create: q, label: `Add “${q}”` });
+        return opts;
+      },
+      add: (o) => {
+        let p = o.create ? personByName(o.create) : personById(o.key);
+        if (!p) {
+          p = { id: uid(), name: o.create.slice(0, 60) };
+          S.data.people.push(p);
+        }
+        if (!people.includes(p.id)) people.push(p.id);
+        apply();
+      },
+      remove: (key) => {
+        people.splice(people.indexOf(key), 1);
+        apply();
+      },
+    });
+    chipField($('[data-chips="tags"]', form), {
+      values: () => tags.map((t) => ({ key: t, label: `#${t}` })),
+      options: (q) => {
+        const tq = cleanTag(q).toLowerCase();
+        const opts = allTags()
+          .filter(([t]) => !tags.includes(t) && t.toLowerCase().includes(tq))
+          .slice(0, 8)
+          .map(([t, n]) => ({ key: t, label: `#${t}`, sub: plural(n, 'memory', 'memories') }));
+        if (tq && !allTags().some(([t]) => t.toLowerCase() === tq)) opts.push({ create: cleanTag(q), label: `Add #${cleanTag(q)}` });
+        return opts;
+      },
+      add: (o) => {
+        const t = o.create || o.key;
+        const existing = allTags().find(([x]) => x.toLowerCase() === t.toLowerCase());
+        const v = existing ? existing[0] : t;
+        if (v && !tags.includes(v)) tags.push(v);
+        apply();
+      },
+      remove: (key) => {
+        tags.splice(tags.indexOf(key), 1);
+        apply();
+      },
+    });
+    chipField($('[data-chips="related"]', form), {
+      values: () => related.map(eventById).filter(Boolean).map((x) => ({ key: x.id, label: x.title, dot: evColor(x) })),
+      options: (q) => {
+        const ql = q.toLowerCase();
+        if (!ql) return [];
+        return S.data.events
+          .filter((x) => x !== target && !related.includes(x.id) && x.title.toLowerCase().includes(ql))
+          .slice(0, 8)
+          .map((x) => ({ key: x.id, label: x.title, sub: whenText(x) }));
+      },
+      add: (o) => {
+        if (!related.includes(o.key)) related.push(o.key);
+        apply();
+      },
+      remove: (key) => {
+        related.splice(related.indexOf(key), 1);
+        apply();
+      },
+    });
+
+    // Where it happened.
+    placeBox = placeField($('[data-place-field]', form), {
+      get: () => place,
+      set: (p) => {
+        place = p ? { ...p } : null;
+        apply();
+      },
+      pickOnMap: () => {
+        if (!apply() && !target) return showErr('Give the memory a title first.');
+        const ev = target;
+        closePopover();
+        openMap({
+          pick: ev.id,
+          onPick: (pl) => {
+            ev.place = { ...pl };
+            ev.updatedAt = nowIso();
+            commit(`Place “${shortName(ev.title)}” in ${pl.name}`);
+            openEventForm(ev, {}, null);
+          },
+          onCancel: () => openEventForm(ev, {}, null),
+        });
+      },
+      seeOnMap: () => {
+        if (!apply() && !target) return;
+        const ev = target;
+        closePopover();
+        openMap({ focus: ev.id });
+      },
+    });
+    // On the Country layer, the country box takes the title's place: picking one sets both the name and the place.
+    let countryInput = null;
+    if (countryMode) {
+      const cel = $('[data-country-field]', form);
+      placeField(cel, {
+        countries: true,
+        get: () => place || (field('title').value ? { name: field('title').value, lat: null, lon: null, cc: '' } : null),
+        set: (p) => {
+          place = p ? { ...p } : null;
+          field('title').value = p ? p.name : '';
+          apply();
+          if (!p) setTimeout(() => { const i = $('input', cel); if (i) i.focus(); }, 0);
+        },
+        seeOnMap: () => {
+          if (!apply() && !target) return;
+          const ev2 = target;
+          closePopover();
+          openMap({ focus: ev2.id });
+        },
+      });
+      countryInput = $('input', cel);
+    }
+    renderPhotos();
+    renderLinks();
+    const ti = countryInput || (countryMode ? null : field('title'));
+    if (ti) ti.focus();
+    if (!isNew) ti.setSelectionRange(ti.value.length, ti.value.length);
+  }
+
+  // ═══════════════════════════════════════════════════════════ memory card
+  function openEventCard(id, anchor) {
+    const ev = eventById(id);
+    if (!ev) return;
+    const layer = layerById(ev.layerId);
+    const code = ev.colorId ? colorById(ev.colorId) : null;
+    const bits = [whenText(ev), durationText(ev), ageText(ev)].filter(Boolean);
+    const cov = coverOf(ev);
+    const others = ev.photos.filter((p) => !cov || p.id !== cov.id);
+    const who = peopleOf(ev);
+    const rel = relatedOf(ev);
+    const html = `<div class="ev-card">
+      ${cov ? `<button type="button" class="card-cover" data-photo="${cov.id}" title="See it large"><img src="${photoUrl(cov.thumb)}" alt=""></button>` : ''}
+      <div class="card-head"><span class="big-dot" style="background:${evColor(ev)}"></span><h3>${esc(ev.title)}</h3><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <div class="meta">${bits.map(esc).join(' <span class="sep">·</span> ')}</div>
+      <div class="tags">
+        ${layer ? `<span class="tag">${layerMark(layer, 'lmark sm')}${esc(layer.name)}</span>` : ''}
+        ${code ? `<span class="tag"><i style="background:${code.hex}"></i>${esc(code.name)}</span>` : ''}
+        ${ev.approx ? '<span class="tag plain">≈ approximate dates</span>' : ''}
+      </div>
+      ${who.length || (ev.tags || []).length ? `<div class="tags who">${who.map((p) => `<button type="button" class="tag person" data-person="${p.id}" title="Light up every memory with ${esc(p.name)}">${esc(p.name)}</button>`).join('')}${(ev.tags || []).map((t) => `<button type="button" class="tag hash" data-tag="${esc(t)}" title="Light up every memory tagged #${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+      ${ev.place ? `<div class="card-place"><span class="pin">⌖</span><button type="button" class="link-btn" data-place>${esc(ev.place.name)}</button></div>` : ''}
+      ${others.length ? `<div class="card-photos">${others.map((p) => `<button type="button" data-photo="${p.id}" title="See it large"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : ''}
+      ${ev.notes ? `<p class="notes">${esc(ev.notes)}</p>` : ''}
+      ${rel.length ? `<div class="card-related"><span class="lbl">Linked</span>${rel.map((x) => `<button type="button" data-rel="${x.id}"><i style="background:${evColor(x)}"></i><span>${esc(x.title)}</span><small>${esc(whenText(x))}</small></button>`).join('')}</div>` : ''}
+      ${ev.links.length ? `<ul class="card-links">${ev.links.map((l) => `<li><span class="lk-ico">${ICON.link}</span><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.label || linkLabel(l.url))}</a></li>`).join('')}</ul>` : ''}
+      <div class="pop-actions">
+        <button type="button" class="btn ghost danger" data-del>Delete</button>
+        <span class="sp"></span>
+        ${ev.start ? '<button type="button" class="btn" data-zoom>Zoom in</button>' : ''}
+        <button type="button" class="btn primary" data-edit>Edit</button>
+      </div>
+    </div>`;
+    openPopover(html, anchor, 'pop-card');
+    S.sel = id;
+    requestRender();
+    $('[data-close]', pop).addEventListener('click', closePopover);
+    $('[data-del]', pop).addEventListener('click', () => deleteEvent(id));
+    $('[data-edit]', pop).addEventListener('click', () => openEventForm(ev, {}, S.popAnchor));
+    $$('[data-photo]', pop).forEach((b) => b.addEventListener('click', () => openLightbox(ev, b.dataset.photo)));
+    $$('[data-person]', pop).forEach((b) => b.addEventListener('click', () => setFilter({ type: 'person', id: b.dataset.person })));
+    $$('[data-tag]', pop).forEach((b) => b.addEventListener('click', () => setFilter({ type: 'tag', id: b.dataset.tag })));
+    $$('[data-rel]', pop).forEach((b) => b.addEventListener('click', () => focusEvent(b.dataset.rel)));
+    const pl = $('[data-place]', pop);
+    if (pl && typeof openMap === 'function') pl.addEventListener('click', () => openMap({ focus: ev.id }));
+    const z = $('[data-zoom]', pop);
+    if (z) {
+      z.addEventListener('click', () => {
+        closePopover();
+        S.sel = id; // keep it outlined while the view moves
+        zoomToEvent(ev);
+      });
+    }
+    $('[data-edit]', pop).focus();
+  }
+
+  // ═══════════════════════════════════════════════════════════ picking several, duplicate, right-click menu
+  const selBar = $('#selBar');
+  const selBox = $('#selBox');
+  const ctxEl = $('#ctxMenu');
+  const selectedEvents = () => [...S.multi].map(eventById).filter(Boolean);
+  const whatOf = (evs) => (evs.length === 1 ? `“${shortName(evs[0].title)}”` : `${evs.length} memories`);
+
+  function setMulti(ids) {
+    S.multi = new Set(ids);
+    renderSelBar();
+    requestRender();
+  }
+  function toggleMulti(id) {
+    const prev = S.sel;
+    closePopover();
+    hideCtx();
+    if (!S.multi.size && prev && prev !== id) S.multi.add(prev);
+    if (S.multi.has(id)) S.multi.delete(id);
+    else S.multi.add(id);
+    setMulti(S.multi);
+  }
+  function renderSelBar() {
+    const n = S.multi.size;
+    selBar.hidden = !n;
+    if (!n) return;
+    selBar.innerHTML = `<span class="sb-n">${plural(n, 'memory', 'memories')} selected</span>
+      <button type="button" class="btn small" data-sb="color">Color ▾</button>
+      <button type="button" class="btn small" data-sb="layer">Layer ▾</button>
+      <button type="button" class="btn small" data-sb="tag">Tag or person ▾</button>
+      <button type="button" class="btn small" data-sb="dup">Duplicate</button>
+      <button type="button" class="btn small danger-text" data-sb="del">Delete</button>
+      <button type="button" class="x" data-sb="clear" title="Clear the selection (Esc)" aria-label="Clear the selection">×</button>
+      <span class="sb-hint">Shift + click to add or remove · Shift + drag to draw a box · drag one to move them all</span>`;
+  }
+  selBar.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sb]');
+    if (!b) return;
+    const evs = selectedEvents();
+    const r = b.getBoundingClientRect();
+    const at = { x: r.left, y: r.top, above: true };
+    const act = b.dataset.sb;
+    if (act === 'clear') setMulti([]);
+    else if (act === 'del') deleteMany(evs);
+    else if (act === 'dup') duplicateMany(evs);
+    else if (act === 'color') openCtx(colorChoices(evs), at);
+    else if (act === 'layer') openCtx(layerChoices(evs), at);
+    else if (act === 'tag') openCtx(tagChoices(evs), at);
+  });
+
+  function colorChoices(evs) {
+    const set = (colorId) => {
+      for (const ev of evs) {
+        ev.colorId = colorId;
+        ev.hex = null;
+        ev.updatedAt = nowIso();
+      }
+      commit(`Change the color of ${whatOf(evs)}`);
+    };
+    return [
+      { label: 'Layer color', dot: 'var(--faint)', fn: () => set(null) },
+      ...S.data.colors.map((c) => ({ label: c.name, dot: c.hex, fn: () => set(c.id) })),
+    ];
+  }
+  function layerChoices(evs) {
+    return S.data.layers.map((l) => ({
+      label: `${l.icon ? `${l.icon} ` : ''}${l.name}`,
+      dot: l.color,
+      fn: () => {
+        for (const ev of evs) {
+          ev.layerId = l.id;
+          ev.updatedAt = nowIso();
+        }
+        l.hidden = false;
+        commit(`Move ${whatOf(evs)} to ${l.name}`);
+      },
+    }));
+  }
+  // Add (or take away) a person or a tag on several memories at once.
+  function tagChoices(evs) {
+    const n = personCounts();
+    const has = (fn) => evs.every(fn);
+    const items = [];
+    const ppl = [...S.data.people].sort((a, b) => (n.get(b.id) || 0) - (n.get(a.id) || 0)).slice(0, 12);
+    for (const p of ppl) {
+      const all = has((ev) => (ev.people || []).includes(p.id));
+      items.push({
+        label: `${all ? '✓ ' : ''}${p.name}`,
+        fn: () => {
+          for (const ev of evs) ev.people = all ? ev.people.filter((x) => x !== p.id) : [...new Set([...(ev.people || []), p.id])];
+          commit(`${all ? 'Take' : 'Add'} ${p.name} ${all ? 'off' : 'to'} ${whatOf(evs)}`);
+        },
+      });
+    }
+    const tg = allTags().slice(0, 12);
+    if (ppl.length && tg.length) items.push({ sep: true });
+    for (const [t] of tg) {
+      const all = has((ev) => (ev.tags || []).includes(t));
+      items.push({
+        label: `${all ? '✓ ' : ''}#${t}`,
+        fn: () => {
+          for (const ev of evs) ev.tags = all ? ev.tags.filter((x) => x !== t) : [...new Set([...(ev.tags || []), t])];
+          commit(`${all ? 'Untag' : 'Tag'} ${whatOf(evs)} #${t}`);
+        },
+      });
+    }
+    if (items.length) items.push({ sep: true });
+    items.push({
+      label: 'Add a person…',
+      fn: () =>
+        askText('Add a person', 'Their name', (name) => {
+          let p = personByName(name);
+          if (!p) {
+            p = { id: uid(), name: name.slice(0, 60) };
+            S.data.people.push(p);
+          }
+          for (const ev of evs) ev.people = [...new Set([...(ev.people || []), p.id])];
+          commit(`Add ${p.name} to ${whatOf(evs)}`);
+        }),
+    });
+    items.push({
+      label: 'Add a tag…',
+      fn: () =>
+        askText('Add a tag', 'e.g. travel, music, family', (raw) => {
+          const t = cleanTag(raw);
+          if (!t) return;
+          for (const ev of evs) ev.tags = [...new Set([...(ev.tags || []), t])];
+          commit(`Tag ${whatOf(evs)} #${t}`);
+        }),
+    });
+    return items;
+  }
+  function askText(title, placeholder, done) {
+    openModal(`<h2>${esc(title)}</h2><form autocomplete="off" novalidate><input class="title-in" type="text" maxlength="60" placeholder="${esc(placeholder)}" aria-label="${esc(title)}">
+      <div class="modal-actions"><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Add</button></div></form>`);
+    const f = $('form', modalCard);
+    const inp = $('input', f);
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = inp.value.trim();
+      if (!v) return;
+      closeModal(true);
+      done(v);
+    });
+    inp.focus();
+  }
+
+  // ═══════════════════════════════════════════════════════════ filters: one person or one tag
+  function setFilter(f) {
+    const same = S.filter && f && S.filter.type === f.type && S.filter.id === f.id;
+    S.filter = same ? null : f;
+    closePopover();
+    renderLensBar();
+    renderFilterBar();
+    requestRender();
+  }
+  const filterBar = $('#filterBar');
+  function renderFilterBar() {
+    const f = S.filter;
+    let html = '';
+    if (f && f.type === 'person') {
+      const p = personById(f.id);
+      if (!p) S.filter = null;
+      else {
+        const n = S.data.events.filter((e) => (e.people || []).includes(p.id)).length;
+        const span = personSpan(p.id);
+        html = `<span class="fb-who">${esc(p.name)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')} together${span ? ` · ${esc(span.text)}` : ''}</span>`;
+      }
+    } else if (f && f.type === 'tag') {
+      const n = S.data.events.filter((e) => (e.tags || []).includes(f.id)).length;
+      if (!n) S.filter = null;
+      else html = `<span class="fb-who">#${esc(f.id)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')}</span>`;
+    } else if (f && f.type === 'color') {
+      const c = colorById(f.id);
+      const n = c ? S.data.events.filter((e) => e.colorId === c.id).length : 0;
+      if (!c) S.filter = null;
+      else html = `<span class="fb-who"><i class="fb-dot" style="background:${c.hex}"></i>${esc(c.name)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')}</span>`;
+    }
+    if (!S.filter) {
+      filterBar.hidden = true;
+      return;
+    }
+    filterBar.innerHTML = `${html}<span class="sp"></span>${typeof playLife === 'function' ? '<button type="button" class="btn small" data-fb="play">▶ Play these</button>' : ''}<button type="button" class="btn small" data-fb="fit">Show them all</button><button type="button" class="x" data-fb="clear" title="Show everything (Esc)" aria-label="Show everything">×</button>`;
+    filterBar.hidden = false;
+  }
+  filterBar.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fb]');
+    if (!b) return;
+    if (b.dataset.fb === 'clear') setFilter(null);
+    else if (b.dataset.fb === 'play') playLife({ filter: S.filter });
+    else if (b.dataset.fb === 'fit') {
+      const evs = S.data.events.filter((ev) => ev.start && filterHit(ev));
+      if (!evs.length) return;
+      const a = Math.min(...evs.map((ev) => extent(ev).a));
+      const z = Math.max(...evs.map((ev) => extent(ev).b));
+      const pad = (z - a) * 0.08 + 60 * DAY;
+      animateTo({ start: a - pad, end: z + pad });
+    }
+  });
+
+  function openPersonEditor(id, anchor) {
+    const p = personById(id);
+    if (!p) return;
+    const n = personCounts().get(id) || 0;
+    const histGroup = `person:${uid()}`;
+    openPopover(
+      `<form class="layer-form" autocomplete="off" novalidate>
+        <div class="pop-head"><h3>Edit person</h3><span class="autosave-note">Saves as you type</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <label class="field"><span>Name</span><input name="name" type="text" maxlength="60" value="${esc(p.name)}"></label>
+        <p class="hint">In ${plural(n, 'memory', 'memories')}. Deleting ${esc(p.name)} takes them off those memories — the memories stay.</p>
+        <p class="form-err" hidden></p>
+        <div class="pop-actions"><button type="button" class="btn ghost danger" data-del>Delete person</button><span class="sp"></span><button type="submit" class="btn primary">Done</button></div>
+      </form>`,
+      anchor,
+      'pop-form',
+      () => apply()
+    );
+    const form = $('form', pop);
+    const inp = $('[name="name"]', form);
+    function apply() {
+      const name = inp.value.trim();
+      if (!name) return showFormErr(form, 'A person needs a name.'), false;
+      const other = personByName(name);
+      if (other && other.id !== p.id) return showFormErr(form, `There’s already someone called ${name}.`), false;
+      showFormErr(form, '');
+      if (name === p.name) return true;
+      const old = p.name;
+      p.name = name;
+      commit(`Rename ${old} to ${name}`, histGroup);
+      return true;
+    }
+    inp.addEventListener('input', apply);
+    $$('[data-close]', form).forEach((b) => b.addEventListener('click', closePopover));
+    $('[data-del]', form).addEventListener('click', () => {
+      S.popOnClose = null;
+      S.data.people = S.data.people.filter((x) => x.id !== p.id);
+      for (const ev of S.data.events) ev.people = (ev.people || []).filter((x) => x !== p.id);
+      if (S.filter && S.filter.id === p.id) S.filter = null;
+      closePopover();
+      renderFilterBar();
+      commit(`Delete ${p.name}`);
+      toast(`Took ${p.name} off ${plural(n, 'memory', 'memories')}`, { label: 'Undo', fn: undo });
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (apply()) closePopover();
+    });
+    inp.focus();
+  }
+
+  function duplicateMany(evs, anchor) {
+    if (!evs.length) return;
+    const copies = evs.map((ev) => ({
+      ...JSON.parse(JSON.stringify(ev)),
+      id: uid(),
+      title: evs.length === 1 ? `${ev.title} (copy)` : ev.title,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    }));
+    S.data.events.push(...copies);
+    commit(`Duplicate ${whatOf(evs)}`);
+    if (copies.length === 1) {
+      setMulti([]);
+      openEventForm(copies[0], {}, anchor || null);
+    } else {
+      setMulti(copies.map((c) => c.id));
+      toast(`Made ${plural(copies.length, 'copy', 'copies')} — they’re selected, drag one to move them all`, { label: 'Undo', fn: undo });
+    }
+  }
+  function deleteMany(evs) {
+    if (!evs.length) return;
+    if (evs.length === 1) return deleteEvent(evs[0].id);
+    const gone = new Set(evs.map((e) => e.id));
+    S.data.events = S.data.events.filter((e) => !gone.has(e.id));
+    closePopover();
+    S.multi = new Set();
+    renderSelBar();
+    commit(`Delete ${evs.length} memories`);
+    toast(`Deleted ${evs.length} memories`, { label: 'Undo', fn: undo });
+  }
+
+  // A small menu of choices at a point. Items: { label, dot?, fn, danger?, sep?, sub? }.
+  let ctxItems = [];
+  function openCtx(items, at) {
+    closePopover();
+    hideTooltip();
+    ctxItems = [];
+    const row = (it) => {
+      if (it.sep) return '<hr>';
+      const i = ctxItems.push(it) - 1;
+      const dot = it.dot ? `<i style="background:${it.dot}"></i>` : '';
+      if (it.sub) {
+        return `<div class="ctx-sub"><button type="button" role="menuitem" data-ci="${i}" aria-haspopup="menu">${dot}<span>${esc(it.label)}</span><b>›</b></button><div class="ctx-menu inner" role="menu">${it.sub.map(row).join('')}</div></div>`;
+      }
+      return `<button type="button" role="menuitem" data-ci="${i}" class="${it.danger ? 'danger' : ''}"${it.disabled ? ' disabled' : ''}>${dot}<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}</button>`;
+    };
+    ctxEl.innerHTML = items.map(row).join('');
+    ctxEl.hidden = false;
+    const r = ctxEl.getBoundingClientRect();
+    let x = at.x;
+    let y = at.above ? at.y - r.height - 6 : at.y;
+    if (x + r.width > innerWidth - 8) x = innerWidth - r.width - 8;
+    if (y + r.height > innerHeight - 8) y = innerHeight - r.height - 8;
+    ctxEl.style.left = `${Math.max(8, x)}px`;
+    ctxEl.style.top = `${Math.max(8, y)}px`;
+    ctxEl.classList.toggle('flip-sub', x + r.width + 200 > innerWidth);
+    const first = $('button:not([disabled])', ctxEl);
+    if (first) first.focus({ preventScroll: true });
+  }
+  function hideCtx() {
+    if (ctxEl.hidden) return;
+    ctxEl.hidden = true;
+    ctxEl.innerHTML = '';
+  }
+  ctxEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ci]');
+    if (!b) return;
+    const it = ctxItems[Number(b.dataset.ci)];
+    if (!it) return;
+    if (it.sub) {
+      b.parentElement.classList.toggle('open');
+      return;
+    }
+    hideCtx();
+    it.fn();
+  });
+  // Keep a sub-menu on screen.
+  ctxEl.addEventListener('pointerover', (e) => {
+    const sub = e.target.closest('.ctx-sub');
+    const inner = sub && $('.inner', sub);
+    if (!inner || inner.dataset.placed) return;
+    inner.dataset.placed = '1';
+    requestAnimationFrame(() => {
+      const r = inner.getBoundingClientRect();
+      if (r.bottom > innerHeight - 8) inner.style.top = `${-6 - Math.min(r.top - 8, r.bottom - innerHeight + 8)}px`;
+    });
+  });
+  ctxEl.addEventListener('keydown', (e) => {
+    const bs = $$('button:not([disabled])', ctxEl).filter((b) => b.offsetParent);
+    const i = bs.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = bs.length;
+      bs[(i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n].focus();
+    } else if (e.key === 'ArrowRight' && document.activeElement.closest('.ctx-sub')) {
+      document.activeElement.parentElement.classList.add('open');
+    }
+  });
+
+  function memoryMenu(id, e) {
+    const ev = eventById(id);
+    if (!ev) return;
+    const many = S.multi.size > 1 && S.multi.has(id);
+    const evs = many ? selectedEvents() : [ev];
+    const anchor = { x: e.clientX, y: e.clientY };
+    const items = [];
+    if (!many) {
+      items.push({ label: 'Open', fn: () => openEventCard(id, anchor) });
+      items.push({ label: 'Edit', key: 'double-click', fn: () => openEventForm(ev, {}, anchor) });
+      if (ev.start) items.push({ label: 'Zoom in', fn: () => zoomToEvent(ev) });
+      items.push({ sep: true });
+    }
+    items.push({ label: 'Color', sub: colorChoices(evs) });
+    items.push({ label: 'Move to layer', sub: layerChoices(evs) });
+    const tc = tagChoices(evs);
+    if (tc.length) items.push({ label: 'Tag or person', sub: tc });
+    items.push({ label: many ? `Duplicate ${evs.length} memories` : 'Duplicate', fn: () => duplicateMany(evs, anchor) });
+    items.push({ sep: true });
+    if (!many) items.push({ label: S.multi.has(id) ? 'Remove from selection' : 'Select (Shift + click)', fn: () => toggleMulti(id) });
+    else items.push({ label: 'Clear the selection', fn: () => setMulti([]) });
+    items.push({ label: many ? `Delete ${evs.length} memories` : 'Delete', danger: true, fn: () => deleteMany(evs) });
+    if (!many) {
+      S.sel = id;
+      requestRender();
+    }
+    openCtx(items, anchor);
+  }
+  function laneMenu(layerId, e) {
+    const l = layerById(layerId);
+    if (!l) return;
+    const x = localX(e);
+    const anchor = { x: e.clientX, y: e.clientY };
+    const items = [];
+    if (x >= S.layout.g && !l.folded) items.push({ label: 'Add a memory here', fn: () => openEventForm(null, { layerId, t: tAtX(x) }, anchor) });
+    if (x >= S.layout.g && typeof addChapterAt === 'function') items.push({ label: 'Start a chapter here', fn: () => addChapterAt(tAtX(x), anchor) });
+    items.push({ label: l.folded ? 'Unfold this layer' : 'Fold this layer', fn: () => toggleFold(l) });
+    items.push({ label: 'Edit this layer', fn: () => openLayerEditor(l.id, anchor) });
+    openCtx(items, anchor);
+  }
+  // Keyboard: Tab reaches each memory; Enter or Space opens it, the menu key (or Shift+F10) gives its right-click menu.
+  const kbAt = (el) => {
+    const r = (el.querySelector('.shape') || el).getBoundingClientRect();
+    return { clientX: r.left + Math.min(r.width, 40), clientY: r.bottom };
+  };
+  lanesSvg.addEventListener('keydown', (e) => {
+    const evEl = e.target.closest && e.target.closest('[data-ev]');
+    if (!evEl) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const a = kbAt(evEl);
+      openEventCard(evEl.dataset.ev, { x: a.clientX, y: a.clientY });
+    } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      e.stopPropagation();
+      memoryMenu(evEl.dataset.ev, kbAt(evEl));
+    }
+  });
+  lanesWrap.addEventListener('contextmenu', (e) => {
+    if (!S.layout) return;
+    const evEl = e.target.closest('[data-ev]');
+    if (evEl && !e.clientX && !e.clientY) {
+      e.preventDefault();
+      return memoryMenu(evEl.dataset.ev, kbAt(evEl));
+    }
+    const lane = e.target.closest('[data-lane], [data-layer-label]');
+    if (!evEl && !lane) return;
+    e.preventDefault();
+    if (evEl) memoryMenu(evEl.dataset.ev, e);
+    else laneMenu(lane.dataset.lane || lane.dataset.layerLabel, e);
+  });
+
+  function deleteEvent(id) {
+    const ev = eventById(id);
+    if (!ev) return;
+    S.popOnClose = null;
+    S.data.events = S.data.events.filter((e) => e.id !== id);
+    S.multi.delete(id);
+    closePopover();
+    commit(`Delete “${shortName(ev.title)}”`);
+    toast(`Deleted “${ev.title}”`, { label: 'Undo', fn: undo });
+  }
+
+  function zoomToEvent(ev) {
+    const ex = extent(ev);
+    if (ex.period) {
+      const pad = (ex.b - ex.a) * 0.25 + 30 * DAY;
+      animateTo({ start: ex.a - pad, end: ex.b + pad });
+    } else {
+      animateTo({ start: ex.mid - YEAR, end: ex.mid + YEAR });
+    }
+  }
+
+  async function focusEvent(id) {
+    const ev = eventById(id);
+    if (!ev) return;
+    closePopover();
+    searchResults.hidden = true;
+    if (!ev.start) {
+      openEventForm(ev, {}, null);
+      return;
+    }
+    const lay = layerById(ev.layerId);
+    if (lay && lay.hidden) {
+      lay.hidden = false;
+      commit(`Show the “${lay.name}” layer`);
+    }
+    const ex = extent(ev);
+    const span = S.view.end - S.view.start;
+    let target;
+    if (ex.b - ex.a < span * 0.7) {
+      const c = (ex.a + ex.b) / 2;
+      target = { start: c - span / 2, end: c + span / 2 };
+    } else {
+      const pad = (ex.b - ex.a) * 0.2;
+      target = { start: ex.a - pad, end: ex.b + pad };
+    }
+    await animateTo(target);
+    render();
+    const el = lanesSvg.querySelector(`[data-ev="${id}"] .shape`);
+    if (!el) return;
+    const wr = lanesWrap.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
+    if (r.top < wr.top || r.bottom > wr.bottom) {
+      lanesWrap.scrollTop += r.top - wr.top - wr.height / 3;
+      r = el.getBoundingClientRect();
+    }
+    openEventCard(id, { x: clamp(r.left + Math.min(r.width, 40), wr.left + S.layout.g, wr.right - 30), y: r.bottom });
+  }
+
+  // ═══════════════════════════════════════════════════════════ play my life
+  // A full-screen slideshow through your memories in order: big photos, the date, your age, notes.
+  const playerEl = $('#player');
+  let PL = { speed: 1 }; // the speed you chose is kept between plays
+  const PL_SPEEDS = [['Slow', 1.6], ['Normal', 1], ['Fast', 0.55]];
+  function playScopeLabel(sc) {
+    if (sc.chapter) return chapterById(sc.chapter)?.name || 'A chapter';
+    if (sc.filter && sc.filter.type === 'person') return `With ${personById(sc.filter.id)?.name || 'someone'}`;
+    if (sc.filter && sc.filter.type === 'tag') return `#${sc.filter.id}`;
+    if (sc.layer) return layerById(sc.layer)?.name || 'A layer';
+    return 'Your whole life';
+  }
+  function playList(sc) {
+    let evs = S.data.events.filter((e) => e.start && layerById(e.layerId) && !layerById(e.layerId).hidden);
+    if (sc.chapter) {
+      const c = chapterById(sc.chapter);
+      if (c) evs = evs.filter((e) => overlaps(e, chapterExtent(c)));
+    }
+    if (sc.filter) {
+      const f = sc.filter;
+      evs = evs.filter((e) => (f.type === 'person' ? (e.people || []).includes(f.id) : f.type === 'tag' ? (e.tags || []).includes(f.id) : f.type === 'color' ? e.colorId === f.id : true));
+    }
+    if (sc.layer) evs = evs.filter((e) => e.layerId === sc.layer);
+    return evs.sort((a, b) => dStart(a.start) - dStart(b.start) || extent(a).b - extent(b).b);
+  }
+  function playLife(sc = {}) {
+    const list = playList(sc);
+    if (!list.length) return toast('There are no memories to play there yet.');
+    closePopover();
+    hideCtx();
+    if (!modal.hidden) closeModal();
+    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0, t0: 0, left: 0 };
+    playerEl.hidden = false;
+    document.body.classList.add('playing');
+    drawPlayerFrame();
+    showSlide(0);
+  }
+  function closePlayer() {
+    if (!PL || playerEl.hidden) return;
+    clearTimeout(PL.timer);
+    playerEl.hidden = true;
+    playerEl.innerHTML = '';
+    document.body.classList.remove('playing');
+    const ev = PL.list[PL.i];
+    PL = { speed: PL.speed };
+    if (ev) {
+      S.sel = ev.id;
+      focusEvent(ev.id); // leave the timeline where you stopped
+    }
+  }
+  function drawPlayerFrame() {
+    const scopes = [{ label: 'Your whole life', sc: {} }]
+      .concat(sortedChapters().map((c) => ({ label: `Chapter: ${c.name}`, sc: { chapter: c.id } })))
+      .concat(S.data.people.filter((p) => personCounts().get(p.id)).map((p) => ({ label: `With ${p.name}`, sc: { filter: { type: 'person', id: p.id } } })))
+      .concat(S.data.layers.filter((l) => !l.hidden).map((l) => ({ label: `Layer: ${l.name}`, sc: { layer: l.id } })));
+    const cur = JSON.stringify(PL.sc);
+    playerEl.innerHTML = `<div class="pl-bg"></div><div class="pl-slides"></div>
+      <div class="pl-top">
+        <select class="pl-scope" aria-label="What to play">${scopes.map((s, i) => `<option value="${i}"${JSON.stringify(s.sc) === cur ? ' selected' : ''}>${esc(s.label)}</option>`).join('')}</select>
+        <span class="sp"></span>
+        <div class="pl-speed" role="group" aria-label="Speed">${PL_SPEEDS.map(([n, v]) => `<button type="button" data-speed="${v}" class="${v === PL.speed ? 'on' : ''}">${n}</button>`).join('')}</div>
+        <button type="button" class="pl-btn" data-pl="close" title="Close (Esc)" aria-label="Close">×</button>
+      </div>
+      <div class="pl-bottom">
+        <div class="pl-controls">
+          <button type="button" class="pl-btn" data-pl="prev" title="Previous (←)" aria-label="Previous">‹</button>
+          <button type="button" class="pl-btn big" data-pl="toggle" title="Pause / play (Space)" aria-label="Pause"></button>
+          <button type="button" class="pl-btn" data-pl="next" title="Next (→)" aria-label="Next">›</button>
+          <span class="pl-count"></span>
+        </div>
+        <div class="pl-track" title="Jump to a memory"><div class="pl-track-in"></div></div>
+      </div>`;
+    PL.scopes = scopes;
+    // The little timeline at the bottom: chapters, every memory, and where you are.
+    const evs = PL.list;
+    const a = Math.min(...evs.map((e) => extent(e).a));
+    const b = Math.max(...evs.map((e) => Math.min(extent(e).b, Math.max(Date.now(), extent(e).a + DAY))));
+    const span = Math.max(b - a, DAY);
+    PL.range = { a, span };
+    const pct = (t) => `${clamp(((t - a) / span) * 100, 0, 100).toFixed(3)}%`;
+    const track = $('.pl-track-in', playerEl);
+    track.innerHTML =
+      S.data.chapters.map((c) => {
+        const r = chapterExtent(c);
+        if (r.b < a || r.a > b) return '';
+        return `<i class="pl-ch" style="left:${pct(r.a)};right:calc(100% - ${pct(r.b)});background:${c.color}" title="${esc(c.name)}"></i>`;
+      }).join('') +
+      evs.map((e, i) => `<b class="pl-dot" data-i="${i}" style="left:${pct(extent(e).a)};background:${evColor(e)}"></b>`).join('') +
+      '<span class="pl-here"></span><span class="pl-years"></span>';
+    $('.pl-years', track).innerHTML = `<em style="left:0">${new Date(a).getUTCFullYear()}</em><em style="right:0">${new Date(b - DAY).getUTCFullYear()}</em>`;
+  }
+  function slideMarkup(ev, photoIdx) {
+    const pics = ev.photos || [];
+    const cov = coverOf(ev);
+    const order = cov ? [cov, ...pics.filter((p) => p.id !== cov.id)] : pics;
+    const p = order[photoIdx] || null;
+    const layer = layerById(ev.layerId);
+    const ex = extent(ev);
+    const age = ageAt(ex.a);
+    const chs = S.data.chapters.filter((c) => {
+      const r = chapterExtent(c);
+      return ex.a >= r.a && ex.a < r.b;
+    });
+    const who = peopleOf(ev);
+    const notes = ev.notes.length > 420 ? `${ev.notes.slice(0, 400).trimEnd()}…` : ev.notes;
+    const year = new Date(ex.a).getUTCFullYear();
+    const color = evColor(ev);
+    return `<div class="pl-slide${p ? ' has-photo' : ''}" style="--c:${color}">
+      ${p ? `<div class="pl-photo"><img src="${photoUrl(p.file)}" alt="" class="kb${photoIdx % 2 ? ' kb2' : ''}"></div>` : `<div class="pl-noimg"><span>${esc(layer && layer.icon ? layer.icon : '✦')}</span></div>`}
+      <div class="pl-text">
+        <div class="pl-year">${year}</div>
+        <div class="pl-when">${esc(whenText(ev))}${age != null && age >= 0 ? ` · ${age === 0 ? 'the year you were born' : `you were ${age}`}` : ''}</div>
+        <h1>${esc(ev.title)}</h1>
+        <div class="pl-tags">
+          ${layer ? `<span>${layerMark(layer, 'lmark sm')}${esc(layer.name)}</span>` : ''}
+          ${chs.map((c) => `<span><i style="background:${c.color}"></i>${esc(c.name)}</span>`).join('')}
+          ${ev.place ? `<span>⌖ ${esc(ev.place.name)}</span>` : ''}
+          ${who.length ? `<span>with ${esc(who.map((x) => x.name).join(', '))}</span>` : ''}
+        </div>
+        ${notes ? `<p class="pl-notes">${esc(notes)}</p>` : ''}
+        ${order.length > 1 ? `<div class="pl-pics">${order.map((_, k) => `<i class="${k === photoIdx ? 'on' : ''}"></i>`).join('')}</div>` : ''}
+      </div>
+    </div>`;
+  }
+  // How long a slide stays: longer with notes, a little for each extra photo.
+  function slideMs(ev) {
+    const base = 4200 + Math.min(4000, (ev.notes || '').length * 18);
+    return base * PL.speed;
+  }
+  function showSlide(i, photoIdx = 0) {
+    if (!PL || !PL.list) return;
+    clearTimeout(PL.timer);
+    PL.i = clamp(i, 0, PL.list.length - 1);
+    PL.photo = photoIdx;
+    const ev = PL.list[PL.i];
+    const box = $('.pl-slides', playerEl);
+    const old = $$('.pl-slide', box);
+    box.insertAdjacentHTML('beforeend', slideMarkup(ev, photoIdx));
+    const fresh = box.lastElementChild;
+    requestAnimationFrame(() => fresh.classList.add('in'));
+    old.forEach((el) => {
+      el.classList.remove('in');
+      setTimeout(() => el.remove(), 700);
+    });
+    const cov = coverOf(ev);
+    const pics = cov ? [cov, ...ev.photos.filter((p) => p.id !== cov.id)] : ev.photos;
+    const bg = pics[photoIdx] || cov;
+    $('.pl-bg', playerEl).style.cssText = bg ? `background-image:url("${photoUrl(bg.thumb)}")` : `background:radial-gradient(circle at 30% 30%, ${evColor(ev)}55, transparent 60%)`;
+    $('.pl-count', playerEl).textContent = `${PL.i + 1} of ${PL.list.length}`;
+    const here = $('.pl-here', playerEl);
+    here.style.left = `${clamp(((extent(ev).a - PL.range.a) / PL.range.span) * 100, 0, 100)}%`;
+    $$('.pl-dot', playerEl).forEach((d) => d.classList.toggle('on', Number(d.dataset.i) === PL.i));
+    // Load the next picture ahead of time.
+    const nx = PL.list[PL.i + 1];
+    const ncov = nx && coverOf(nx);
+    if (ncov) new Image().src = photoUrl(ncov.file);
+    if (pics[photoIdx + 1]) new Image().src = photoUrl(pics[photoIdx + 1].file);
+    PL.pics = pics.length;
+    syncPlayButton();
+    if (PL.playing) schedule();
+  }
+  function schedule() {
+    clearTimeout(PL.timer);
+    const ev = PL.list[PL.i];
+    const ms = PL.photo === 0 ? slideMs(ev) : 3200 * PL.speed;
+    PL.timer = setTimeout(advance, ms);
+  }
+  function advance() {
+    if (!PL || !PL.list) return;
+    if (PL.photo + 1 < PL.pics && PL.photo < 5) return showSlide(PL.i, PL.photo + 1);
+    if (PL.i + 1 < PL.list.length) return showSlide(PL.i + 1);
+    PL.playing = false;
+    syncPlayButton();
+    const box = $('.pl-slides', playerEl);
+    box.insertAdjacentHTML('beforeend', `<div class="pl-slide pl-end"><div class="pl-text"><div class="pl-year">${new Date().getFullYear()}</div><h1>To be continued…</h1><p class="pl-notes">${plural(PL.list.length, 'memory', 'memories')} so far. Every one you add makes the story longer.</p><div class="pl-end-actions"><button type="button" class="btn primary" data-pl="replay">Play again</button><button type="button" class="btn" data-pl="close">Back to the timeline</button></div></div></div>`);
+    const end = box.lastElementChild;
+    requestAnimationFrame(() => end.classList.add('in'));
+    $$('.pl-slide:not(.pl-end)', box).forEach((el) => {
+      el.classList.remove('in');
+      setTimeout(() => el.remove(), 700);
+    });
+  }
+  function syncPlayButton() {
+    const b = $('[data-pl="toggle"]', playerEl);
+    if (!b) return;
+    b.textContent = PL.playing ? '❚❚' : '▶';
+    b.setAttribute('aria-label', PL.playing ? 'Pause' : 'Play');
+    playerEl.classList.toggle('paused', !PL.playing);
+  }
+  function togglePlay() {
+    PL.playing = !PL.playing;
+    if (PL.playing) {
+      if ($('.pl-end', playerEl)) return showSlide(0);
+      schedule();
+    } else clearTimeout(PL.timer);
+    syncPlayButton();
+  }
+  playerEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pl]');
+    if (b) {
+      const a = b.dataset.pl;
+      if (a === 'close') closePlayer();
+      else if (a === 'toggle') togglePlay();
+      else if (a === 'next') showSlide(PL.i + 1);
+      else if (a === 'prev') showSlide(PL.photo ? PL.i : PL.i - 1);
+      else if (a === 'replay') {
+        PL.playing = true;
+        showSlide(0);
+      }
+      return;
+    }
+    const sp = e.target.closest('[data-speed]');
+    if (sp) {
+      PL.speed = Number(sp.dataset.speed);
+      $$('[data-speed]', playerEl).forEach((x) => x.classList.toggle('on', x === sp));
+      if (PL.playing) schedule();
+      return;
+    }
+    const track = e.target.closest('.pl-track');
+    if (track) {
+      const dot = e.target.closest('[data-i]');
+      if (dot) return showSlide(Number(dot.dataset.i));
+      const r = track.getBoundingClientRect();
+      const t = PL.range.a + ((e.clientX - r.left) / r.width) * PL.range.span;
+      let best = 0;
+      PL.list.forEach((ev, i) => {
+        if (Math.abs(extent(ev).a - t) < Math.abs(extent(PL.list[best]).a - t)) best = i;
+      });
+      showSlide(best);
+    }
+  });
+  playerEl.addEventListener('change', (e) => {
+    if (!e.target.matches('.pl-scope')) return;
+    const s = PL.scopes[Number(e.target.value)];
+    if (!s) return;
+    const list = playList(s.sc);
+    if (!list.length) {
+      toast('There are no memories to play there yet.');
+      e.target.value = String(PL.scopes.findIndex((x) => JSON.stringify(x.sc) === JSON.stringify(PL.sc)));
+      return;
+    }
+    Object.assign(PL, { sc: s.sc, list, playing: true });
+    drawPlayerFrame();
+    showSlide(0);
+  });
+  // The controls fade away while you watch, and come back when you move the mouse.
+  let plIdle = 0;
+  playerEl.addEventListener('pointermove', () => {
+    playerEl.classList.remove('idle');
+    clearTimeout(plIdle);
+    plIdle = setTimeout(() => playerEl.classList.add('idle'), 2600);
+  });
+
+  // ═══════════════════════════════════════════════════════════ life in numbers
+  const fmtInt = (n) => Math.round(n).toLocaleString();
+  function lengthText(ms) {
+    const y = ms / YEAR;
+    if (y >= 1.5) return `${Math.round(y)} years`;
+    if (y >= 0.95) return '1 year';
+    const mo = Math.round(ms / MONTH);
+    if (mo >= 1) return plural(mo, 'month', 'months');
+    return plural(Math.max(1, Math.round(ms / DAY)), 'day', 'days');
+  }
+  function openStats() {
+    const now = Date.now();
+    const bm = birthMs();
+    const placed = S.data.events.filter((e) => e.start);
+    const photos = S.data.events.reduce((n, e) => n + e.photos.length, 0);
+    const pc = personCounts();
+    const people = S.data.people.filter((p) => pc.get(p.id));
+    const tiles = [];
+    if (bm != null) {
+      tiles.push(['Days lived', fmtInt((now - bm) / DAY), `${ageAt(now)} years`]);
+      tiles.push(['Weeks lived', fmtInt((now - bm) / (7 * DAY)), `of about ${fmtInt((90 * YEAR) / (7 * DAY))} in 90 years`]);
+    }
+    tiles.push(['Memories', fmtInt(S.data.events.length), placed.length < S.data.events.length ? `${S.data.events.length - placed.length} still unplaced` : 'all placed in time']);
+    tiles.push(['Photos', fmtInt(photos), `in ${plural(S.data.events.filter((e) => e.photos.length).length, 'memory', 'memories')}`]);
+    tiles.push(['People', fmtInt(people.length), people.length ? `most often ${people.sort((a, b) => pc.get(b.id) - pc.get(a.id))[0].name}` : 'add them to memories']);
+    tiles.push(['Chapters', fmtInt(S.data.chapters.length), S.data.chapters.length ? sortedChapters().map((c) => c.name).slice(0, 2).join(', ') + (S.data.chapters.length > 2 ? '…' : '') : 'name the big stretches']);
+
+    // Where the time went: the longest periods on each layer.
+    const lenOf = (e) => {
+      const ex = extent(e);
+      return Math.min(ex.b, Math.max(now, ex.a + DAY)) - ex.a;
+    };
+    const layersWithTime = S.data.layers
+      .filter((l) => !l.hidden)
+      .map((l) => ({ l, ps: S.data.events.filter((e) => e.layerId === l.id && e.start && isPeriod(e)).sort((a, b) => lenOf(b) - lenOf(a)) }))
+      .filter((x) => x.ps.length);
+    const maxLen = Math.max(DAY, ...layersWithTime.flatMap((x) => x.ps.map(lenOf)));
+    const timeHtml = layersWithTime
+      .map(({ l, ps }) => {
+        const rows = ps
+          .slice(0, 5)
+          .map((e) => `<div class="st-row" data-ev="${e.id}"><span class="st-name">${esc(e.title)}</span><span class="st-track"><i style="width:${Math.max(1.5, (lenOf(e) / maxLen) * 100).toFixed(2)}%;background:${evColor(e)}"></i></span><span class="st-val">${esc(lengthText(lenOf(e)))}${e.ongoing ? ' so far' : ''}</span></div>`)
+          .join('');
+        const more = ps.length > 5 ? `<div class="st-more">and ${plural(ps.length - 5, 'other', 'others')}</div>` : '';
+        return `<div class="st-layer"><h4>${layerMark(l, 'lmark sm')}${esc(l.name)}</h4>${rows}${more}</div>`;
+      })
+      .join('');
+
+    // Highlights.
+    const hi = [];
+    const longest = placed.filter(isPeriod).sort((a, b) => lenOf(b) - lenOf(a))[0];
+    if (longest) hi.push(['Longest stretch', longest.title, `${lengthText(lenOf(longest))} · ${whenText(longest)}`, longest.id]);
+    const top = people.sort((a, b) => pc.get(b.id) - pc.get(a.id))[0];
+    if (top) {
+      const sp = personSpan(top.id);
+      hi.push(['In the most memories', top.name, `${plural(pc.get(top.id), 'memory', 'memories')}${sp ? ` · ${sp.text}` : ''}`]);
+    }
+    const byYear = new Map();
+    for (const e of placed) {
+      const y = parseD(e.start).y;
+      byYear.set(y, (byYear.get(y) || 0) + 1);
+    }
+    const busiest = [...byYear.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0];
+    const birthY = bm != null ? parseD(S.data.settings.birth).y : null;
+    const yearAgeText = (y) => (birthY == null ? '' : y < birthY ? ' · before you were born' : y === birthY ? ' · the year you were born' : ` · age ${y - birthY}`);
+    if (busiest && busiest[1] > 1) hi.push(['Busiest year', String(busiest[0]), `${plural(busiest[1], 'memory', 'memories')} began then${yearAgeText(busiest[0])}`]);
+    const lc = [...S.data.chapters].sort((a, b) => chapterExtent(b).b - chapterExtent(b).a - (chapterExtent(a).b - chapterExtent(a).a))[0];
+    if (lc) hi.push(['Longest chapter', lc.name, `${lengthText(chapterExtent(lc).b - chapterExtent(lc).a)} · ${chapterYears(lc)}`]);
+    const recent = [...placed].sort((a, b) => extent(b).a - extent(a).a).find((e) => extent(e).a <= now);
+    if (recent) hi.push(['Most recent', recent.title, whenText(recent), recent.id]);
+
+    // Memories by decade (one series: no legend; the busiest decade is labeled, the rest are in the tooltip and table).
+    const decades = [];
+    if (placed.length) {
+      const d0 = Math.floor(Math.min(...placed.map((e) => parseD(e.start).y), bm != null ? new Date(bm).getUTCFullYear() : 9999) / 10) * 10;
+      const d1 = Math.floor(Math.max(new Date(now).getUTCFullYear(), ...placed.map((e) => parseD(e.start).y)) / 10) * 10;
+      for (let d = d0; d <= d1; d += 10) decades.push({ d, n: placed.filter((e) => Math.floor(parseD(e.start).y / 10) * 10 === d).length });
+    }
+    const dMax = Math.max(1, ...decades.map((x) => x.n));
+    const peak = decades.reduce((a, b) => (b.n > a.n ? b : a), decades[0] || { n: 0 });
+    const ageOfDecade = (d) => {
+      if (bm == null) return '';
+      const a1 = Math.max(0, ageAt(Date.UTC(d, 0, 1)));
+      const a2 = ageAt(Date.UTC(d + 9, 11, 31));
+      return a2 < 0 ? 'before you were born' : `age ${a1}–${a2}`;
+    };
+    const decHtml = decades
+      .map((x) => `<div class="st-col" data-tip="${esc(`${x.d}s · ${plural(x.n, 'memory', 'memories')}${ageOfDecade(x.d) ? ` · ${ageOfDecade(x.d)}` : ''}`)}"><span class="st-cap">${x === peak && x.n ? x.n : ''}</span><i style="height:calc((100% - 22px) * ${(x.n / dMax).toFixed(3)})"></i><b>${x.d}s</b><small>${esc(ageOfDecade(x.d).replace('before you were born', '—'))}</small></div>`)
+      .join('');
+    const decTable = `<table class="sr-only"><caption>Memories by decade</caption><tr><th>Decade</th><th>Memories</th></tr>${decades.map((x) => `<tr><td>${x.d}s</td><td>${x.n}</td></tr>`).join('')}</table>`;
+
+    const weekLayers = S.data.layers.filter((l) => !l.hidden && S.data.events.some((e) => e.layerId === l.id && e.start && isPeriod(e)));
+    const by = S.data.chapters.length ? 'chapters' : (weekLayers[0] && weekLayers[0].id) || 'chapters';
+    openModal(
+      `<div class="stats">
+        <div class="snap-head"><h2>Your life in numbers</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <div class="st-tiles">${tiles.map(([k, v, s]) => `<div class="st-tile"><span>${esc(k)}</span><b>${esc(v)}</b><small>${esc(s)}</small></div>`).join('')}</div>
+        ${hi.length ? `<div class="st-hi">${hi.map(([k, v, s, id]) => `<div class="st-hl"${id ? ` data-ev="${id}" role="button" tabindex="0"` : ''}><span>${esc(k)}</span><b>${esc(v)}</b><small>${esc(s)}</small></div>`).join('')}</div>` : ''}
+        <section class="st-sec"><h3>Your life in weeks</h3>
+          ${bm == null ? '<p class="hint">Add your birthday in <b>Settings</b> to see every week of your life as a little square.</p><button type="button" class="btn small" data-settings>Open Settings</button>' : `<p class="hint">Every square is one week, and every column one year of your life. Filled squares are the weeks you’ve lived; hover one to see what was going on.</p>
+          <div class="st-weeks-head"><label class="field inline"><span>Color the weeks by</span><select data-weeks-by>${S.data.chapters.length ? `<option value="chapters"${by === 'chapters' ? ' selected' : ''}>Chapters</option>` : ''}${weekLayers.map((l) => `<option value="${l.id}"${by === l.id ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label></div>
+          <div class="st-weeks"></div><div class="st-legend"></div>`}
+        </section>
+        ${timeHtml ? `<section class="st-sec"><h3>Where the time went</h3><div class="st-time">${timeHtml}</div></section>` : ''}
+        ${decades.length ? `<section class="st-sec"><h3>Memories by decade</h3><div class="st-decades">${decHtml}</div>${decTable}</section>` : ''}
+      </div>`,
+      { wide: true }
+    );
+    const root = $('.stats', modalCard);
+    const sb = $('[data-settings]', root);
+    if (sb) sb.addEventListener('click', () => openSettings());
+    root.addEventListener('click', (e) => {
+      const r = e.target.closest('[data-ev]');
+      if (r) {
+        closeModal();
+        focusEvent(r.dataset.ev);
+      }
+    });
+    root.addEventListener('pointermove', (e) => {
+      const c = e.target.closest('[data-tip]');
+      const r = e.target.closest('.st-row');
+      if (c) tipText(c.dataset.tip, e);
+      else if (r) {
+        const ev = eventById(r.dataset.ev);
+        if (ev) tipText(`${ev.title} · ${whenText(ev)} · ${lengthText(lenOf(ev))} · click to see it`, e);
+      } else if (!e.target.closest('.st-weeks svg')) hideTooltip();
+    });
+    root.addEventListener('pointerleave', hideTooltip);
+    if (bm != null) {
+      const draw = (key) => drawWeeks($('.st-weeks', root), $('.st-legend', root), key);
+      draw(by);
+      $('[data-weeks-by]', root).addEventListener('change', (e) => draw(e.target.value));
+    }
+  }
+  // A plain text tooltip for charts.
+  function tipText(text, e) {
+    if (tip.dataset.id !== `t:${text}`) {
+      tip.innerHTML = text.split(' · ').map((s, i) => (i ? `<span>${esc(s)}</span>` : `<b>${esc(s)}</b>`)).join('');
+      tip.classList.remove('has-img');
+      tip.dataset.id = `t:${text}`;
+    }
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = `${clamp(e.clientX + 14, 8, innerWidth - r.width - 8)}px`;
+    tip.style.top = `${clamp(e.clientY + 18, 8, innerHeight - r.height - 8)}px`;
+  }
+
+  // Your life in weeks: one column per year of your life, 52 squares each.
+  function drawWeeks(box, legendEl, key) {
+    const bm = birthMs();
+    const now = Date.now();
+    const age = ageAt(now);
+    const years = Math.max(80, Math.ceil((age + 8) / 10) * 10);
+    const C = 9;
+    const G = 2;
+    const L = 26;
+    const T = 16;
+    const W = L + years * (C + G);
+    const H = T + 52 * (C + G);
+    const spans =
+      key === 'chapters'
+        ? S.data.chapters.map((c) => ({ ...chapterExtent(c), color: c.color, name: c.name }))
+        : S.data.events
+            .filter((e) => e.layerId === key && e.start && isPeriod(e))
+            .map((e) => ({ ...extent(e), color: evColor(e), name: e.title, id: e.id }));
+    spans.sort((a, b) => a.a - b.a);
+    // Give each memory its own colour, so three countries in one blue layer stay tellable apart.
+    const taken = new Set();
+    for (const sp of spans) {
+      let c = sp.color;
+      if (key !== 'chapters' && taken.has(c.toLowerCase())) c = SWATCHES.find((h) => !taken.has(h.toLowerCase())) || c;
+      taken.add(c.toLowerCase());
+      sp.shade = c;
+    }
+    const weekStart = (y, w) => {
+      const p = parseD(S.data.settings.birth);
+      return Date.UTC(p.y + y, (p.m || 1) - 1, (p.d || 1) + w * 7);
+    };
+    const used = new Map();
+    const cells = [];
+    for (let y = 0; y < years; y++) {
+      for (let w = 0; w < 52; w++) {
+        const t = weekStart(y, w);
+        const mid = t + 3.5 * DAY;
+        const x = L + y * (C + G);
+        const yy = T + w * (C + G);
+        if (t > now) {
+          cells.push(`<rect x="${x}" y="${yy}" width="${C}" height="${C}" rx="2" class="wk-future"/>`);
+          continue;
+        }
+        let s = null;
+        for (const sp of spans) if (sp.a <= mid && sp.b > mid) s = sp; // the latest one to start wins
+        if (s) used.set(s.name + s.shade, s);
+        const cur = mid > now - 7 * DAY;
+        const cls = [s ? '' : 'wk-past', cur ? 'wk-now' : ''].filter(Boolean).join(' ');
+        cells.push(`<rect x="${x}" y="${yy}" width="${C}" height="${C}" rx="2"${s ? ` fill="${s.shade}"` : ''}${cls ? ` class="${cls}"` : ''}/>`);
+      }
+    }
+    const labels = [];
+    for (let y = 0; y < years; y += 10) labels.push(`<text x="${L + y * (C + G)}" y="10" class="wk-lbl">${y}</text>`);
+    labels.push(`<text x="0" y="${T + 7}" class="wk-lbl">wk 1</text><text x="0" y="${T + 51 * (C + G) + 7}" class="wk-lbl">52</text>`);
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Your life in weeks">${labels.join('')}${cells.join('')}</svg>`;
+    const items = [...used.values()].sort((a, b) => a.a - b.a);
+    legendEl.innerHTML = items.length
+      ? items.map((s) => `<span><i style="background:${s.shade}"></i>${esc(s.name)}</span>`).join('') + '<span><i class="wk-past-key"></i>Nothing recorded</span><span><i class="wk-future-key"></i>Still to come</span>'
+      : '<span class="hint">Nothing to color by yet — add periods of time to this layer.</span>';
+    const svg = $('svg', box);
+    svg.addEventListener('pointermove', (e) => {
+      const r = svg.getBoundingClientRect();
+      const sx = ((e.clientX - r.left) / r.width) * W;
+      const sy = ((e.clientY - r.top) / r.height) * H;
+      const y = Math.floor((sx - L) / (C + G));
+      const w = Math.floor((sy - T) / (C + G));
+      if (y < 0 || y >= years || w < 0 || w >= 52) return hideTooltip();
+      const t = weekStart(y, w);
+      const mid = t + 3.5 * DAY;
+      const going = S.data.events
+        .filter((ev) => ev.start && extent(ev).a < t + 7 * DAY && extent(ev).b > t)
+        .sort((a, b) => Number(isPeriod(a)) - Number(isPeriod(b)))
+        .slice(0, 4)
+        .map((ev) => ev.title);
+      const ch = S.data.chapters.filter((c) => chapterExtent(c).a <= mid && chapterExtent(c).b > mid).map((c) => c.name);
+      const parts = [`Week of ${fmtD(msToD(t, 'd'))}`, `age ${y}, week ${w + 1}`];
+      if (t > now) parts.push('still to come');
+      else {
+        if (ch.length) parts.push(ch.join(', '));
+        parts.push(...(going.length ? going : ['no memories here yet']));
+      }
+      tipText(parts.join(' · '), e);
+    });
+    svg.addEventListener('pointerleave', hideTooltip);
+  }
+
+  // ═══════════════════════════════════════════════════════════ chapters
+  function zoomToChapter(c) {
+    const { a, b } = chapterExtent(c);
+    const pad = (b - a) * 0.06 + 20 * DAY;
+    animateTo({ start: a - pad, end: b + pad });
+  }
+  function addChapterAt(t, anchor) {
+    openChapterForm(null, { t }, anchor);
+  }
+  function deleteChapter(c) {
+    closePopover();
+    S.data.chapters = S.data.chapters.filter((x) => x.id !== c.id);
+    commit(`Delete chapter “${shortName(c.name)}”`);
+    toast(`Deleted the chapter “${shortName(c.name)}” — its memories are untouched`, { label: 'Undo', fn: undo });
+  }
+  function showChapterTip(c, e) {
+    if (tip.dataset.id !== `ch:${c.id}`) {
+      const r = chapterExtent(c);
+      const pseudo = { start: c.start, end: c.end || (c.ongoing ? '' : c.start), ongoing: c.ongoing };
+      const bits = [durationText(pseudo), ageText(pseudo)].filter(Boolean).join(' · ');
+      tip.innerHTML = `<b>${esc(c.name)}</b><span>${esc(chapterWhen(c))}</span>${bits ? `<span>${esc(bits)}</span>` : ''}<span>${plural(eventsIn(r).length, 'memory', 'memories')}</span><span class="tip-hint">Click to zoom in · double-click to edit</span>`;
+      tip.classList.remove('has-img');
+      tip.dataset.id = `ch:${c.id}`;
+    }
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = `${clamp(e.clientX + 14, 8, innerWidth - r.width - 8)}px`;
+    tip.style.top = `${clamp(e.clientY + 18, 8, innerHeight - r.height - 8)}px`;
+  }
+
+  function openChapterForm(c, preset = {}, anchor = null) {
+    const isNew = !c;
+    let target = c || null;
+    const used = new Set(S.data.chapters.map((x) => x.color));
+    const color = c ? c.color : SWATCHES.find((x) => !used.has(x)) || SWATCHES[0];
+    const start = c ? parseD(c.start) : preset.t != null ? parseD(msToD(preset.t, clickPrecision() === 'd' ? 'm' : clickPrecision())) : null;
+    const end = c && c.end ? parseD(c.end) : null;
+    const histGroup = `chapter:${uid()}`;
+    const html = `<form class="chapter-form" autocomplete="off" novalidate>
+      <div class="pop-head"><h3>${isNew ? 'New chapter' : 'Edit chapter'}</h3><span class="autosave-note">Saves as you type</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <input class="title-in" name="name" type="text" maxlength="80" placeholder="e.g. Growing up in Beirut, University, Canada" value="${esc(c ? c.name : '')}" aria-label="Chapter name">
+      <div class="field"><span>From</span><div class="date-row">${dateInputs('s', start)}</div></div>
+      <div class="field"><span>Until</span><div class="date-row">${dateInputs('e', end)}</div>
+        <label class="check"><input type="checkbox" name="ongoing"${c && c.ongoing ? ' checked' : ''}> Still going on</label></div>
+      <div class="field"><span>Color</span>${swatchPicker(color)}</div>
+      <label class="field"><span>Notes <em>(optional)</em></span><textarea name="notes" rows="2" placeholder="What was this time of your life about?">${esc(c ? c.notes : '')}</textarea></label>
+      <p class="form-err" hidden></p>
+      <div class="pop-actions">
+        <button type="button" class="btn ghost danger" data-del>${isNew ? 'Discard' : 'Delete'}</button>
+        <span class="sp"></span>
+        ${isNew ? '' : '<button type="button" class="btn" data-zoom>Zoom in</button>'}
+        <button type="submit" class="btn primary">Done</button>
+      </div>
+    </form>`;
+    openPopover(html, anchor, 'pop-form', () => apply());
+    const form = $('form', pop);
+    const field = (n) => $(`[name="${n}"]`, form);
+    wireDateRow(form, 's');
+    wireDateRow(form, 'e');
+    let timer = 0;
+    function apply() {
+      clearTimeout(timer);
+      const name = field('name').value.trim();
+      if (!name) return showFormErr(form, target ? 'A chapter needs a name.' : ''), false;
+      const s = readDate(form, 's');
+      if (s.err) return showFormErr(form, s.err), false;
+      if (!s.s) return showFormErr(form, 'When did this chapter start? The year is enough.'), false;
+      const ongoing = field('ongoing').checked;
+      let endS = '';
+      if (!ongoing) {
+        const en = readDate(form, 'e');
+        if (en.err) return showFormErr(form, en.err), false;
+        if (en.s && dEnd(en.s) <= dStart(s.s)) return showFormErr(form, 'The end is before the start.'), false;
+        endS = en.s || '';
+      }
+      showFormErr(form, '');
+      const rec = { name, start: s.s, end: endS, ongoing, color: field('color').value, notes: field('notes').value.trim() };
+      if (!target) {
+        target = { id: uid(), ...rec };
+        S.data.chapters.push(target);
+      } else if (Object.keys(rec).every((k) => target[k] === rec[k])) {
+        return true;
+      } else Object.assign(target, rec);
+      commit(`${isNew ? 'Add' : 'Edit'} chapter “${shortName(name)}”`, histGroup);
+      return true;
+    }
+    const ongoing = field('ongoing');
+    const syncOngoing = () => {
+      ['ey', 'em'].forEach((n) => (field(n).disabled = ongoing.checked));
+      field('ed').disabled = ongoing.checked || !field('em').value;
+    };
+    ongoing.addEventListener('change', syncOngoing);
+    syncOngoing();
+    form.addEventListener('input', (e) => {
+      clearTimeout(timer);
+      timer = setTimeout(apply, e.target.matches('.yr') ? 800 : 400);
+    });
+    form.addEventListener('change', apply);
+    wireSwatches(form, apply);
+    $$('[data-close]', form).forEach((b) => b.addEventListener('click', closePopover));
+    const z = $('[data-zoom]', form);
+    if (z) z.addEventListener('click', () => {
+      closePopover();
+      zoomToChapter(target);
+    });
+    $('[data-del]', form).addEventListener('click', () => {
+      S.popOnClose = null;
+      clearTimeout(timer);
+      if (isNew) {
+        if (target) {
+          S.data.chapters = S.data.chapters.filter((x) => x !== target);
+          commit('Discard a new chapter', histGroup);
+        }
+        closePopover();
+        return;
+      }
+      apply();
+      deleteChapter(target);
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!apply() && (target || field('name').value.trim())) return;
+      closePopover();
+    });
+    field('name').focus();
+  }
+
+  let lastChClick = {};
+  function handleChapterClick(e, d) {
+    const at = { x: e.clientX, y: e.clientY };
+    const chEl = d.target.closest && d.target.closest('[data-ch]');
+    if (chEl) {
+      const c = chapterById(chEl.dataset.ch);
+      if (!c) return;
+      const now = performance.now();
+      if (lastChClick.id === c.id && now - lastChClick.t < 450) {
+        lastChClick = {};
+        stopAnim();
+        openChapterForm(c, {}, at);
+        return;
+      }
+      lastChClick = { id: c.id, t: now };
+      zoomToChapter(c);
+      return;
+    }
+    if (d.popWasOpen) return;
+    const x = e.clientX - chaptersSvg.getBoundingClientRect().left;
+    if ((d.target.closest && d.target.closest('[data-ch-add]')) || x >= S.layout.g) openChapterForm(null, x >= S.layout.g ? { t: tAtX(x) } : {}, at);
+  }
+  chaptersWrap.addEventListener('pointermove', (e) => {
+    if (drag || e.pointerType === 'touch') return;
+    const chEl = e.target.closest && e.target.closest('[data-ch]');
+    const c = chEl && chapterById(chEl.dataset.ch);
+    if (c && pop.hidden) showChapterTip(c, e);
+    else hideTooltip();
+  });
+  chaptersWrap.addEventListener('pointerleave', () => hideTooltip());
+  chaptersWrap.addEventListener('contextmenu', (e) => {
+    if (!S.layout) return;
+    e.preventDefault();
+    const at = { x: e.clientX, y: e.clientY };
+    const chEl = e.target.closest('[data-ch]');
+    const c = chEl && chapterById(chEl.dataset.ch);
+    if (c) {
+      const items = [
+        { label: 'Zoom in', fn: () => zoomToChapter(c) },
+        { label: 'Edit', key: 'double-click', fn: () => openChapterForm(c, {}, at) },
+      ];
+      if (typeof playLife === 'function') items.push({ label: 'Play this chapter', fn: () => playLife({ chapter: c.id }) });
+      items.push({ sep: true }, { label: 'Delete chapter', danger: true, fn: () => deleteChapter(c) });
+      openCtx(items, at);
+    } else {
+      const x = e.clientX - chaptersSvg.getBoundingClientRect().left;
+      openCtx([{ label: 'Start a chapter here', fn: () => openChapterForm(null, x >= S.layout.g ? { t: tAtX(x) } : {}, at) }], at);
+    }
+  });
+
+  function toggleFold(l) {
+    if (!l) return;
+    l.folded = !l.folded;
+    commit(`${l.folded ? 'Fold' : 'Unfold'} the “${l.name}” layer`);
+  }
+
+  // ═══════════════════════════════════════════════════════════ layer editor (saves as you change it)
+  function openLayerEditor(id, anchor) {
+    const isNew = !id;
+    let target = isNew ? null : layerById(id);
+    if (!isNew && !target) return;
+    const used = new Set(S.data.layers.map((l) => l.color));
+    const init = target || { name: '', icon: '', glyph: '', color: SWATCHES.find((c) => !used.has(c)) || SWATCHES[0], kind: 'moment', size: SIZE_DEFAULT };
+    let glyph = init.glyph || '';
+    let kind = init.kind === 'period' ? 'period' : 'moment';
+    let size = init.size || SIZE_DEFAULT;
+    const count = isNew ? 0 : S.data.events.filter((e) => e.layerId === id).length;
+    const histGroup = `layer:${uid()}`;
+    const html = `<form class="layer-form" autocomplete="off" novalidate>
+      <div class="pop-head"><h3>${isNew ? 'New layer' : 'Edit layer'}</h3><span class="autosave-note">Saves as you change it</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <label class="field"><span>Name</span><input name="name" type="text" value="${esc(init.name)}" maxlength="40" placeholder="e.g. Work, Travel, Pets"></label>
+      <div class="field"><span>Icon</span>
+        <div class="glyph-grid" role="radiogroup" aria-label="Icon" style="color:${init.color}">${Object.entries(GLYPHS)
+          .map(([id, g]) => `<button type="button" role="radio" aria-checked="${glyph === id}" class="${glyph === id ? 'on' : ''}" data-glyph="${id}" title="${esc(g.label)}" aria-label="${esc(g.label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${g.d}"/></svg></button>`)
+          .join('')}</div>
+        <label class="emoji-alt">Or an emoji <input name="icon" type="text" value="${glyph ? '' : esc(init.icon)}" maxlength="8" placeholder="✨" aria-label="Emoji instead of an icon"></label>
+      </div>
+      <div class="field"><span>Color</span>${swatchPicker(init.color)}</div>
+      <div class="field"><span>New memories here are usually</span>
+        <div class="seg" data-kind-seg><button type="button" data-kind="moment" class="${kind === 'period' ? '' : 'on'}">Moments</button><button type="button" data-kind="period" class="${kind === 'period' ? 'on' : ''}">Periods of time</button></div>
+      </div>
+      <div class="field"><span>Size <em>— bigger layers show bigger photos and the dates under each title</em></span>
+        <div class="size-row">
+          <input type="range" min="${SIZE_MIN}" max="${SIZE_MAX}" step="2" value="${size}" data-size aria-label="Layer size">
+          <div class="seg" data-size-seg>${SIZE_PRESETS.map(([n, v]) => `<button type="button" data-v="${v}" class="${v === size ? 'on' : ''}">${n}</button>`).join('')}</div>
+        </div>
+        ${S.data.layers.length > 1 ? '<button type="button" class="link-btn small size-all" data-size-all>Use this size for every layer</button>' : ''}
+      </div>
+      ${isNew ? '' : `<div class="layer-tools">
+        <button type="button" class="btn small" data-move="-1">↑ Move up</button>
+        <button type="button" class="btn small" data-move="1">↓ Move down</button>
+        <button type="button" class="btn small" data-fold-btn>${init.folded ? 'Unfold' : 'Fold to a strip'}</button>
+        <button type="button" class="btn small" data-hide>${init.hidden ? 'Show layer' : 'Hide layer'}</button>
+      </div>`}
+      <p class="form-err" hidden></p>
+      <div class="pop-actions">
+        <button type="button" class="btn ghost danger" data-del>${isNew ? 'Discard' : 'Delete layer'}</button>
+        <span class="sp"></span>
+        <button type="submit" class="btn primary">Done</button>
+      </div>
+    </form>`;
+    openPopover(html, anchor, 'pop-form', () => finalize());
+    const form = $('form', pop);
+    const field = (n) => $(`[name="${n}"]`, form);
+
+    function apply() {
+      const name = field('name').value.trim();
+      if (!name) {
+        showFormErr(form, target ? 'A layer needs a name.' : '');
+        return false;
+      }
+      showFormErr(form, '');
+      // A line icon also stores its emoji, so older builds and plain-text lists still show something.
+      const rec = { name, icon: glyph ? GLYPHS[glyph].emoji : field('icon').value.trim(), glyph, color: field('color').value, kind, size };
+      if (!target) {
+        target = { id: uid(), hidden: false, ...rec };
+        S.data.layers.push(target);
+        requestAnimationFrame(() => (lanesWrap.scrollTop = lanesWrap.scrollHeight));
+      } else if (Object.keys(rec).every((k) => target[k] === rec[k])) {
+        return true;
+      } else {
+        Object.assign(target, rec);
+      }
+      commit(`${isNew ? 'Add' : 'Edit'} the “${name}” layer`, histGroup);
+      return true;
+    }
+    function finalize() {
+      apply();
+      if (isNew && target) toast(`Added the “${target.name}” layer`);
+    }
+
+    const grid = $('.glyph-grid', form);
+    const markGlyph = () =>
+      $$('[data-glyph]', grid).forEach((b) => {
+        b.classList.toggle('on', b.dataset.glyph === glyph);
+        b.setAttribute('aria-checked', String(b.dataset.glyph === glyph));
+      });
+    form.addEventListener('input', (e) => {
+      if (e.target.matches('[name="icon"]')) {
+        glyph = '';
+        markGlyph();
+      }
+      if (e.target.matches('[name="name"], [name="icon"]')) apply();
+    });
+    wireSwatches(form, () => {
+      grid.style.color = field('color').value;
+      return apply();
+    });
+    grid.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-glyph]');
+      if (!b) return;
+      glyph = glyph === b.dataset.glyph ? '' : b.dataset.glyph;
+      field('icon').value = '';
+      markGlyph();
+      apply();
+    });
+    $$('[data-kind-seg] [data-kind]', form).forEach((b) =>
+      b.addEventListener('click', () => {
+        kind = b.dataset.kind;
+        $$('[data-kind-seg] button', form).forEach((x) => x.classList.toggle('on', x === b));
+        apply();
+      })
+    );
+    const slider = $('[data-size]', form);
+    const setSize = (v) => {
+      size = clamp(Number(v) || SIZE_DEFAULT, SIZE_MIN, SIZE_MAX);
+      slider.value = size;
+      $$('[data-size-seg] button', form).forEach((x) => x.classList.toggle('on', Number(x.dataset.v) === size));
+      apply();
+    };
+    slider.addEventListener('input', () => setSize(slider.value));
+    $$('[data-size-seg] [data-v]', form).forEach((b) => b.addEventListener('click', () => setSize(b.dataset.v)));
+    const all = $('[data-size-all]', form);
+    if (all) {
+      all.addEventListener('click', () => {
+        if (!apply() && !target) return;
+        S.data.layers.forEach((l) => (l.size = size));
+        commit('Resize every layer');
+        toast('Every layer now uses this size');
+      });
+    }
+
+    $$('[data-move]', form).forEach((b) =>
+      b.addEventListener('click', () => {
+        const arr = S.data.layers;
+        const i = arr.indexOf(target);
+        const j = i + Number(b.dataset.move);
+        if (i < 0 || j < 0 || j >= arr.length) return;
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+        commit(`Move the “${target.name}” layer`, histGroup);
+      })
+    );
+    const foldBtn = $('[data-fold-btn]', form);
+    if (foldBtn) {
+      foldBtn.addEventListener('click', () => {
+        closePopover();
+        toggleFold(target);
+      });
+    }
+    const hideBtn = $('[data-hide]', form);
+    if (hideBtn) {
+      hideBtn.addEventListener('click', () => {
+        target.hidden = !target.hidden;
+        closePopover();
+        commit(`${target.hidden ? 'Hide' : 'Show'} the “${target.name}” layer`);
+      });
+    }
+    $$('[data-close]', form).forEach((b) => b.addEventListener('click', closePopover));
+    $('[data-del]', form).addEventListener('click', async () => {
+      S.popOnClose = null;
+      if (isNew) {
+        if (target) {
+          const gone = target;
+          S.data.layers = S.data.layers.filter((l) => l !== gone);
+          commit('Discard a new layer', histGroup);
+        }
+        closePopover();
+        return;
+      }
+      apply();
+      const ok = await confirmBox(
+        `Delete the “${target.name}” layer?`,
+        count ? `This also deletes the ${plural(count, 'memory', 'memories')} on it. You can undo right after.` : 'This layer has no memories on it.'
+      );
+      if (!ok) return;
+      const gone = target;
+      S.data.layers = S.data.layers.filter((x) => x.id !== gone.id);
+      S.data.events = S.data.events.filter((e) => e.layerId !== gone.id);
+      commit(`Delete the “${gone.name}” layer`);
+      toast(`Deleted the “${gone.name}” layer`, { label: 'Undo', fn: undo });
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!apply() && field('name').value.trim() === '' && (target || field('icon').value)) {
+        showFormErr(form, 'Give the layer a name.');
+        return;
+      }
+      closePopover();
+    });
+    field('name').focus();
+  }
+
+  // ═══════════════════════════════════════════════════════════ color code editor (saves as you change it)
+  function openColorEditor(id, anchor) {
+    const isNew = !id;
+    let target = isNew ? null : colorById(id);
+    if (!isNew && !target) return;
+    const used = new Set(S.data.colors.map((c) => c.hex));
+    const init = target || { name: '', hex: SWATCHES.find((x) => !used.has(x)) || SWATCHES[0] };
+    const count = isNew ? 0 : S.data.events.filter((e) => e.colorId === id).length;
+    const histGroup = `color:${uid()}`;
+    const html = `<form class="color-form" autocomplete="off" novalidate>
+      <div class="pop-head"><h3>${isNew ? 'New color code' : 'Edit color code'}</h3><span class="autosave-note">Saves as you change it</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <label class="field"><span>What does this color mean?</span><input name="name" type="text" value="${esc(init.name)}" maxlength="40" placeholder="e.g. Adventure, Lesson learned, Proud"></label>
+      <div class="field"><span>Color</span>${swatchPicker(init.hex)}</div>
+      <p class="form-err" hidden></p>
+      <div class="pop-actions">
+        <button type="button" class="btn ghost danger" data-del>${isNew ? 'Discard' : 'Delete'}</button>
+        <span class="sp"></span>
+        <button type="submit" class="btn primary">Done</button>
+      </div>
+    </form>`;
+    openPopover(html, anchor, 'pop-form', () => apply());
+    const form = $('form', pop);
+    const field = (n) => $(`[name="${n}"]`, form);
+    function apply() {
+      const name = field('name').value.trim();
+      if (!name) {
+        showFormErr(form, target ? 'Say what this color stands for.' : '');
+        return false;
+      }
+      showFormErr(form, '');
+      const rec = { name, hex: field('color').value };
+      if (!target) {
+        target = { id: uid(), ...rec };
+        S.data.colors.push(target);
+      } else if (target.name === rec.name && target.hex === rec.hex) {
+        return true;
+      } else {
+        Object.assign(target, rec);
+      }
+      commit(`${isNew ? 'Add' : 'Edit'} color code “${name}”`, histGroup);
+      return true;
+    }
+    field('name').addEventListener('input', apply);
+    wireSwatches(form, apply);
+    $$('[data-close]', form).forEach((b) => b.addEventListener('click', closePopover));
+    $('[data-del]', form).addEventListener('click', () => {
+      S.popOnClose = null;
+      if (!target) {
+        closePopover();
+        return;
+      }
+      if (isNew) {
+        const gone = target;
+        S.data.colors = S.data.colors.filter((x) => x !== gone);
+        closePopover();
+        commit('Discard a new color code', histGroup);
+        return;
+      }
+      const gone = target;
+      S.data.colors = S.data.colors.filter((x) => x.id !== gone.id);
+      for (const ev of S.data.events) if (ev.colorId === gone.id) ev.colorId = null;
+      if (S.filter && S.filter.type === 'color' && S.filter.id === gone.id) S.filter = null;
+      closePopover();
+      commit(`Delete color code “${gone.name}”`);
+      toast(count ? `Deleted “${gone.name}” — its ${plural(count, 'memory now uses', 'memories now use')} the layer color` : `Deleted “${gone.name}”`, { label: 'Undo', fn: undo });
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!apply() && target) return;
+      closePopover();
+    });
+    field('name').focus();
+  }
+
+  // ═══════════════════════════════════════════════════════════ welcome, settings, help
+  // Keeps an "I was born" memory in step with the birthday in Settings.
+  function syncBornEvent(oldBirth) {
+    const st = S.data.settings;
+    if (!st.birth) return;
+    const existing = S.data.events.find((e) => e.title === 'I was born' && (!oldBirth || e.start === oldBirth));
+    if (existing) {
+      existing.start = st.birth;
+      return;
+    }
+    if (oldBirth) return; // they removed or renamed it on purpose
+    const layer = S.data.layers.find((l) => l.name.toLowerCase() === 'events') || S.data.layers[S.data.layers.length - 1];
+    const milestone = S.data.colors.find((c) => c.name.toLowerCase() === 'milestone');
+    if (!layer) return;
+    S.data.events.push({
+      id: uid(),
+      layerId: layer.id,
+      title: 'I was born',
+      start: st.birth,
+      end: '',
+      ongoing: false,
+      approx: false,
+      colorId: milestone ? milestone.id : null,
+      hex: null,
+      notes: '',
+      photos: [],
+      cover: null,
+      links: [],
+      people: [],
+      tags: [],
+      related: [],
+      place: null,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    });
+  }
+
+  function openWelcome() {
+    openModal(
+      `<div class="welcome">
+        ${$('.logo').outerHTML}
+        <h2>Welcome to LifeLine</h2>
+        <p class="lead">A layered map of your life. Add memories whenever they come back to you — through the day, in any order — and watch your whole story take shape.</p>
+        <div class="layers-preview">${S.data.layers.map((l) => `<span class="tag">${layerMark(l, 'lmark sm')}${esc(l.name)}</span>`).join('')}</div>
+        <form autocomplete="off" novalidate>
+          <label class="field"><span>Your first name <em>(optional)</em></span><input name="name" type="text" maxlength="40" placeholder="e.g. Sam"></label>
+          <div class="field"><span>When were you born? <em>(the year is enough)</em></span><div class="date-row">${dateInputs('b', null)}</div></div>
+          <p class="hint">Your birthday lets LifeLine show how old you were at every point on the timeline. You can change all of this later in Settings.</p>
+          <p class="form-err" hidden></p>
+          <div class="modal-actions"><button type="button" class="btn ghost" data-skip>Skip for now</button><span class="sp"></span><button type="submit" class="btn primary">Start my timeline</button></div>
+        </form>
+      </div>`,
+      { onClose: () => Store.schedule() }
+    );
+    const form = $('form', modalCard);
+    wireDateRow(form, 'b');
+    $('[data-skip]', modalCard).addEventListener('click', () => closeModal());
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const b = readDate(form, 'b');
+      if (b.err) {
+        showFormErr(form, b.err);
+        return;
+      }
+      S.data.settings.name = $('[name="name"]', form).value.trim();
+      S.data.settings.birth = b.s;
+      syncBornEvent('');
+      closeModal(true);
+      commit('Set up your timeline');
+      fitLife(false);
+    });
+    $('[name="name"]', form).focus();
+  }
+
+  function storageNote() {
+    return Store.mode === 'server'
+      ? 'Everything is saved on this computer as you go, and LifeLine keeps a backup for each of the last 30 days. Nothing is sent anywhere.'
+      : '<b>You opened LifeLine straight from its file, so memories are saved in this browser only, and photos can’t be added.</b> To keep everything safely in files, start LifeLine with <code>Start LifeLine.cmd</code> — and use <b>Export backup</b> now and then.';
+  }
+
+  function openSettings() {
+    const st = S.data.settings;
+    const autoFirst = new Date(lifeRange(true).first).getUTCFullYear();
+    openModal(`<div class="snap-head"><h2>Settings</h2><span class="autosave-note">Changes are saved as you make them</span><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <form autocomplete="off" novalidate>
+        <label class="field"><span>Your name</span><input name="name" type="text" maxlength="40" value="${esc(st.name)}" placeholder="Shown on your timeline and snapshots"></label>
+        <div class="field"><span>Birthday <em>(used to show your age)</em></span><div class="date-row">${dateInputs('b', parseD(st.birth))}</div></div>
+        <div class="row2">
+          <label class="field grow"><span>Timeline starts in</span><input name="startYear" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Automatic (${autoFirst})" value="${st.startYear || ''}"></label>
+          <label class="field grow"><span>Timeline ends in</span><input name="endYear" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Automatic (today)" value="${st.endYear || ''}"></label>
+        </div>
+        <p class="hint field-hint">Limits how far back and forward the timeline goes, including Whole life and Snapshot. Leave them empty to fit your memories automatically.</p>
+        <div class="field"><span>Appearance</span><div class="seg" data-theme-seg>${['auto', 'light', 'dark']
+          .map((v) => `<button type="button" data-v="${v}" class="${(st.theme || 'auto') === v ? 'on' : ''}">${v === 'auto' ? 'Match system' : v === 'light' ? 'Light' : 'Dark'}</button>`)
+          .join('')}</div></div>
+        <div class="storage-note">${storageNote()}</div>
+        <p class="app-version" data-version hidden></p>
+        <p class="form-err" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost danger" data-erase>Start over…</button>
+          <span class="sp"></span>
+          <button type="submit" class="btn primary">Done</button>
+        </div>
+      </form>`);
+    const verEl = $('[data-version]', modalCard);
+    if (Store.mode === 'server') fetch('api/version').then((r) => r.json()).then((v) => { if (v && v.version) { verEl.textContent = `LifeLine ${v.version}`; verEl.hidden = false; } }).catch(() => {});
+    const form = $('form', modalCard);
+    const field = (n) => $(`[name="${n}"]`, form);
+    let theme = st.theme || 'auto';
+    let timer = 0;
+    const histGroup = `settings:${uid()}`;
+    wireDateRow(form, 'b');
+
+    function apply() {
+      clearTimeout(timer);
+      const b = readDate(form, 'b');
+      if (b.err) return showFormErr(form, b.err), false;
+      const rawStart = field('startYear').value.trim();
+      const rawEnd = field('endYear').value.trim();
+      const sy = yearOrNull(rawStart);
+      const ey = yearOrNull(rawEnd);
+      if ((rawStart && !sy) || (rawEnd && !ey)) return showFormErr(form, 'Timeline years need to be between 1800 and 2200.'), false;
+      if (sy && ey && ey < sy) return showFormErr(form, 'The timeline can’t end before it starts.'), false;
+      showFormErr(form, '');
+      const name = field('name').value.trim();
+      if (name === st.name && b.s === st.birth && theme === st.theme && sy === st.startYear && ey === st.endYear) return true;
+      const oldBirth = st.birth;
+      const limitsChanged = sy !== st.startYear || ey !== st.endYear;
+      const themeChanged = theme !== st.theme;
+      Object.assign(st, { name, birth: b.s, theme, startYear: sy, endYear: ey });
+      if (b.s !== oldBirth) syncBornEvent(oldBirth);
+      if (themeChanged) applyTheme();
+      commit('Change settings', histGroup);
+      if (limitsChanged) fitLife();
+      return true;
+    }
+    form.addEventListener('input', (e) => {
+      clearTimeout(timer);
+      timer = setTimeout(apply, e.target.type === 'number' ? 800 : 400);
+    });
+    form.addEventListener('change', apply);
+    $$('[data-theme-seg] [data-v]', form).forEach((btn) =>
+      btn.addEventListener('click', () => {
+        theme = btn.dataset.v;
+        $$('[data-theme-seg] button', form).forEach((x) => x.classList.toggle('on', x === btn));
+        apply();
+      })
+    );
+    modalOnClose = () => apply();
+    $('[data-erase]', form).addEventListener('click', async () => {
+      apply();
+      const ok = await confirmErase();
+      if (!ok) return;
+      S.data = freshData(S.data.settings);
+      syncBornEvent('');
+      commit('Start over');
+      fitLife(false);
+      toast('Your timeline is empty again', { label: 'Undo', fn: undo });
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (apply()) closeModal(true);
+    });
+  }
+
+  // Start over: a clear warning, with a backup saved first (ticked by default). Resolves true once it's safe to erase.
+  function confirmErase() {
+    const n = S.data.events.length;
+    const extra = S.data.chapters.length ? ', your chapters' : '';
+    return new Promise((resolve) => {
+      openModal(
+        `<h2>Start over with an empty timeline?</h2>
+        <p class="erase-warn"><b>Everything on your timeline will be deleted:</b> ${n ? `all ${plural(n, 'memory', 'memories')}` : 'your layers'}${extra}, and your layers and color codes go back to the starting set. Only your name, birthday and timeline years are kept.</p>
+        ${n ? `<label class="check erase-backup"><input type="checkbox" data-backup checked><span>Save a backup file first <em>(recommended)</em><small>You can bring everything back later with ⋯ → Restore from backup.</small></span></label>` : ''}
+        <div class="modal-actions"><span class="sp"></span>
+          <button type="button" class="btn" data-no>Cancel</button>
+          <button type="button" class="btn danger" data-yes>${n ? 'Back up and erase' : 'Erase everything'}</button>
+        </div>`,
+        { onClose: () => resolve(false) }
+      );
+      const box = $('[data-backup]', modalCard);
+      const yes = $('[data-yes]', modalCard);
+      if (box) box.addEventListener('change', () => (yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything'));
+      $('[data-no]', modalCard).addEventListener('click', () => closeModal());
+      yes.addEventListener('click', async () => {
+        if (box && box.checked) {
+          yes.disabled = true;
+          yes.textContent = 'Saving backup…';
+          const saved = await exportData({ wait: true });
+          if (!saved) {
+            // No backup, no erase: the person decides again.
+            yes.disabled = false;
+            yes.textContent = 'Back up and erase';
+            return;
+          }
+        }
+        closeModal(true);
+        resolve(true);
+      });
+      $('[data-no]', modalCard).focus();
+    });
+  }
+
+  const REPO_URL = 'https://github.com/alistotleLB/LifeLine';
+  function openAbout() {
+    const local = Store.mode === 'server';
+    openModal(`<div class="about">
+        <button type="button" class="x about-x" data-close aria-label="Close">×</button>
+        <img class="about-icon" src="icon.svg" alt="" width="64" height="64">
+        <h2>LifeLine</h2>
+        <p class="about-version" data-about-version>${local ? 'Version …' : 'Version not available when opened straight from its file'}</p>
+        <p class="about-tag">Your life, layer by layer.</p>
+        <p class="about-credit">Created by Ali Chehade Farhat</p>
+        <p class="about-link"><a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">LifeLine on GitHub</a></p>
+        <p class="about-note">${local ? 'Your memories and photos stay on this computer. Nothing is sent anywhere.' : 'Start LifeLine with <code>Start LifeLine.cmd</code> to keep your memories safely in files.'}</p>
+        <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>Done</button><span class="sp"></span></div>
+      </div>`);
+    if (local) {
+      const el = $('[data-about-version]', modalCard);
+      fetch('api/version').then((r) => r.json()).then((v) => { el.textContent = `Version ${v.version}`; }).catch(() => { el.textContent = 'Version unknown'; });
+    }
+  }
+
+  function openHelp() {
+    openModal(`<div class="snap-head"><h2>Tips &amp; shortcuts</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <h3 class="help-h">Add memories</h3>
+      <ul class="help-tips">
+        <li><b>Click anywhere on a layer</b> to add a memory at that point in time. Everything you type is saved as you go — there’s no Save button to forget.</li>
+        <li><b>Can’t remember when?</b> Leave the year empty and the memory waits in <b>Unplaced</b>. Only know the year? That’s enough — month and day are optional, and you can mark dates as approximate.</li>
+        <li><b>Photos:</b> drop a whole batch on the timeline (or ⋯ → Add photos) and each lands on the day it was taken — with its place, if your phone recorded it. Photos taken close together become one memory.</li>
+        <li><b>Chapters</b> are the big stretches of your life (“University”, “Canada”). Add them in the strip under the dates, or right-click the timeline; click one to zoom to it.</li>
+        <li><b>People and tags:</b> add them in a memory’s form. Click a person or a tag (on a memory or in the bar under the timeline) to light up everything with them.</li>
+        <li><b>Places:</b> give a memory a town or country, or pick a spot on the map. <b>⋯ → Your map</b> shows everywhere your life has been — it works without the internet.</li>
+      </ul>
+      <h3 class="help-h">Change memories</h3>
+      <ul class="help-tips">
+        <li><b>Double-click a memory</b> to edit it. <b>Right-click</b> it to change its color or layer, tag it, duplicate it or delete it.</li>
+        <li><b>Drag a memory</b> to move it to another time or layer. <b>Drag either end of a bar</b> to change when it started or ended. It moves a year at a time when you’re zoomed out, and a month or a day at a time as you zoom in. Press Esc mid-drag to put it back.</li>
+        <li><b>Pick several</b> with <b>Shift + click</b>, or <b>Shift + drag</b> a box around them. Then change them all from the bar at the bottom, or drag one to move them all.</li>
+        <li><b>Undo anything</b> with Ctrl + Z — many steps back. Ctrl + Y puts it back again.</li>
+      </ul>
+      <h3 class="help-h">Move around</h3>
+      <ul class="help-tips">
+        <li><b>Scroll</b> to travel through time (or drag an empty spot). Hold <b>Alt</b> while scrolling to zoom. Scroll over the layer names, or hold <b>Shift</b>, to move between layers. The arrow by a layer’s name folds it into a thin strip.</li>
+        <li><b>Search</b> for words, people and places, or for a time: “2011”, “1990s”, “June 2011”, “age 15”, or a chapter’s name.</li>
+      </ul>
+      <h3 class="help-h">See and keep your story</h3>
+      <ul class="help-tips">
+        <li><b>Play</b> shows your life as a slideshow — all of it, a chapter, a layer, or the times with one person. <b>⋯ → Your life in numbers</b> has your life in weeks and where the time went.</li>
+        <li><b>⋯ → Back up everything</b> saves your timeline and all your photos in one file. <b>Restore from backup</b> puts it all back.</li>
+      </ul>
+      <h3 class="help-h">Keyboard shortcuts</h3>
+      <div class="help-grid">
+        <kbd>N</kbd><span>New memory</span>
+        <kbd>F</kbd><span>Whole life</span>
+        <kbd>+</kbd><span>Zoom in</span>
+        <kbd>−</kbd><span>Zoom out</span>
+        <kbd>Alt + scroll</kbd><span>Zoom in and out</span>
+        <kbd>Shift + scroll</kbd><span>Move between layers</span>
+        <kbd>← →</kbd><span>Move through time (or between photos)</span>
+        <kbd>/</kbd><span>Search</span>
+        <kbd>Ctrl Z</kbd><span>Undo</span>
+        <kbd>Ctrl Y</kbd><span>Redo</span>
+        <kbd>Shift + click</kbd><span>Pick several memories</span>
+        <kbd>Delete</kbd><span>Delete the picked memories</span>
+        <kbd>Space</kbd><span>Pause or play (in Play)</span>
+        <kbd>Esc</kbd><span>Close, or clear what’s picked or lit up</span>
+      </div>`);
+  }
+
+  // ═══════════════════════════════════════════════════════════ snapshot (whole-life picture)
+  let snapUrl = null;
+  async function buildSnapshot() {
+    const W = 1800;
+    const SCALE = 2;
+    const g = 210;
+    const t = themeColors();
+    const range = lifeRange();
+    const L = computeLayout(range, W, { g, noDim: true, snapshot: true });
+
+    // Pictures inside an exported image must be embedded, so fetch the thumbnails first.
+    const names = new Set();
+    for (const ln of L.lanes) for (const it of ln.items) if (it.cover && (it.th || it.s)) names.add(it.cover.thumb);
+    const embedded = new Map();
+    await Promise.all(
+      Array.from(names).map(async (n) => {
+        try {
+          const r = await fetch(photoUrl(n));
+          if (r.ok) embedded.set(n, await blobToDataUrl(await r.blob()));
+        } catch {
+          /* leave a placeholder */
+        }
+      })
+    );
+
+    const HEAD = 116;
+    const FOOT = 50;
+    const CH = L.ch.rows ? L.ch.h : 0;
+    const H = HEAD + AXIS_H + CH + Math.max(L.height, 40) + FOOT;
+    const st = S.data.settings;
+    const title = st.name ? `${st.name}’s life` : 'My life';
+    const placed = S.data.events.filter((e) => e.start);
+    const sub = `${new Date(range.first).getUTCFullYear()} – ${range.limitedEnd ? st.endYear : 'today'}   ·   ${plural(placed.length, 'memory', 'memories')}   ·   ${plural(L.lanes.length, 'layer', 'layers')}`;
+    const legend = [];
+    let lx = W - 32;
+    const usedColors = new Set(placed.filter((e) => !e.hex && e.colorId && L.lanes.some((ln) => ln.layer.id === e.layerId)).map((e) => e.colorId));
+    for (const c of [...S.data.colors].filter((c) => usedColors.has(c.id)).reverse()) {
+      const w = textW(c.name, `500 13px ${FONT}`) + 22;
+      lx -= w;
+      legend.push(`<circle cx="${r1(lx + 6)}" cy="84" r="6" fill="${c.hex}"/><text x="${r1(lx + 17)}" y="88.5" font-size="13" font-weight="500" fill="${t.muted}">${esc(c.name)}</text>`);
+      lx -= 14;
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W * SCALE}" height="${H * SCALE}" viewBox="0 0 ${W} ${H}" font-family='${FONT}'>
+      <rect width="${W}" height="${H}" fill="${t.bg}"/>
+      <text x="32" y="58" font-size="30" font-weight="700" fill="${t.text}">${esc(title)}</text>
+      <text x="32" y="89" font-size="15" font-weight="500" fill="${t.muted}">${esc(sub)}</text>
+      ${legend.join('')}
+      <g transform="translate(0 ${HEAD})">${axisMarkup(L, t, true)}</g>
+      ${CH ? `<g transform="translate(0 ${HEAD + AXIS_H})">${chaptersMarkup(L, t, true)}</g>` : ''}
+      <g transform="translate(0 ${HEAD + AXIS_H + CH})">${lanesMarkup(L, t, { snapshot: true, img: (n) => embedded.get(n) || null })}</g>
+      <text x="32" y="${H - 20}" font-size="12" fill="${t.faint}">LifeLine · snapshot taken ${esc(todayLabel())}</text>
+    </svg>`;
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error('the picture could not be drawn'));
+      img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = W * SCALE;
+    canvas.height = H * SCALE;
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('the picture could not be saved'))), 'image/png')
+    );
+  }
+
+  async function openSnapshot() {
+    openModal(
+      `<div class="snap-head"><h2>Snapshot of your life</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <div class="snap-body"><div class="snap-loading">Developing your snapshot…</div></div>
+      <div class="modal-actions">
+        <span class="hint">Every visible layer, with photo thumbnails.</span><span class="sp"></span>
+        <button type="button" class="btn" data-copy disabled>Copy image</button>
+        <button type="button" class="btn primary" data-dl disabled>Download PNG</button>
+      </div>`,
+      {
+        wide: true,
+        onClose: () => {
+          if (snapUrl) URL.revokeObjectURL(snapUrl);
+          snapUrl = null;
+        },
+      }
+    );
+    const card = modalCard;
+    try {
+      const blob = await buildSnapshot();
+      if (modal.hidden || !$('.snap-body', card)) return;
+      if (snapUrl) URL.revokeObjectURL(snapUrl);
+      snapUrl = URL.createObjectURL(blob);
+      $('.snap-body', card).innerHTML = `<img src="${snapUrl}" alt="A picture of your whole LifeLine">`;
+      const dl = $('[data-dl]', card);
+      const cp = $('[data-copy]', card);
+      dl.disabled = false;
+      cp.disabled = false;
+      dl.addEventListener('click', () => download(blob, `LifeLine snapshot ${todayFileStamp()}.png`));
+      cp.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          toast('Snapshot copied — paste it anywhere');
+        } catch {
+          toast('Copying isn’t available here — use Download instead');
+        }
+      });
+    } catch (err) {
+      const body = $('.snap-body', card);
+      if (body) body.innerHTML = `<p class="form-err">Couldn’t make the snapshot: ${esc(err.message)}</p>`;
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════ export / import
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  // One file with everything: the timeline and every photo (made by the server as a .zip).
+  // opts.wait: download the whole backup before returning (Start over erases right after).
+  // Returns true when the backup file was handed to the browser.
+  async function exportData(opts = {}) {
+    if (Store.mode !== 'server') {
+      download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${todayFileStamp()}.json`);
+      toast('Backup downloaded');
+      return true;
+    }
+    await Store.flush();
+    let info;
+    try {
+      const r = await fetch('api/backup.zip?check=1', { cache: 'no-store' });
+      if (r.status === 404) throw new Error('LifeLine’s black window needs a restart to make backups — close it and start LifeLine again');
+      if (!r.ok) throw new Error(`the server answered ${r.status}`);
+      info = await r.json();
+    } catch (err) {
+      toast(`Couldn’t make a backup: ${err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message}`);
+      return false;
+    }
+    if (!info.ok && opts.wait) {
+      toast('Your photos are too big for one backup file. Copy the LifeLine\\data folder to another drive first, then untick the backup to start over.');
+      return false;
+    }
+    if (!info.ok) {
+      openModal(`<h2>Too big for one file</h2><p>Your photos add up to more than one backup file can hold. To back up everything, copy the whole <code>LifeLine\\data</code> folder to another drive instead.</p><div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`);
+      return false;
+    }
+    const mb = info.bytes / 1048576;
+    const what = `your timeline${info.photos ? ` and ${plural(info.photos, 'photo', 'photos')}` : ''}`;
+    if (opts.wait) {
+      try {
+        const r = await fetch(`api/backup.zip?t=${Date.now()}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error(`the server answered ${r.status}`);
+        download(await r.blob(), `LifeLine backup ${todayFileStamp()}.zip`);
+      } catch (err) {
+        toast(`Couldn’t make a backup: ${err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message}`);
+        return false;
+      }
+      toast(`Backup saved: ${what} in one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB), in your Downloads folder`);
+      return true;
+    }
+    const a = document.createElement('a');
+    a.href = `api/backup.zip?t=${Date.now()}`;
+    a.download = `LifeLine backup ${todayFileStamp()}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(`Backing up ${what} into one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB)`);
+    return true;
+  }
+
+  // Reading a backup .zip in the browser, one piece at a time (no need to load it all).
+  async function readZip(file) {
+    const tailLen = Math.min(file.size, 65557);
+    const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) {
+      if (tail.getUint32(i, true) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error('it isn’t a zip file');
+    const count = tail.getUint16(eocd + 10, true);
+    const cdSize = tail.getUint32(eocd + 12, true);
+    const cdOff = tail.getUint32(eocd + 16, true);
+    const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+    const dec = new TextDecoder();
+    const entries = [];
+    let p = 0;
+    for (let i = 0; i < count && p + 46 <= cd.byteLength; i++) {
+      if (cd.getUint32(p, true) !== 0x02014b50) throw new Error('the zip file is damaged');
+      const nlen = cd.getUint16(p + 28, true);
+      entries.push({
+        method: cd.getUint16(p + 10, true),
+        csize: cd.getUint32(p + 20, true),
+        lho: cd.getUint32(p + 42, true),
+        name: dec.decode(new Uint8Array(cd.buffer, p + 46, nlen)).split('\\').join('/'),
+      });
+      p += 46 + nlen + cd.getUint16(p + 30, true) + cd.getUint16(p + 32, true);
+    }
+    const blobOf = async (e, type = '') => {
+      const h = new DataView(await file.slice(e.lho, e.lho + 30).arrayBuffer());
+      const at = e.lho + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+      const raw = file.slice(at, at + e.csize);
+      if (e.method === 0) return raw.slice(0, raw.size, type);
+      if (e.method === 8) return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob().then((b) => b.slice(0, b.size, type));
+      throw new Error('it uses a kind of compression LifeLine can’t read');
+    };
+    return { entries, blobOf };
+  }
+  const MIME_OF = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp' };
+
+  $('#importFile').addEventListener('change', async (e) => {
+    const input = e.target;
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    let data;
+    let zip = null;
+    let photoEntries = [];
+    try {
+      if (/\.zip$/i.test(file.name) || /zip/.test(file.type)) {
+        zip = await readZip(file);
+        const je = zip.entries.find((x) => /(^|\/)lifeline\.json$/i.test(x.name) && !/(^|\/)backups\//i.test(x.name));
+        if (!je) throw new Error('there’s no lifeline.json inside it');
+        data = normalize(JSON.parse(await (await zip.blobOf(je)).text()));
+        photoEntries = zip.entries.filter((x) => {
+          const m = /(?:^|\/)photos\/([^/]+)$/.exec(x.name);
+          return m && PHOTO_NAME.test(m[1]);
+        });
+      } else data = normalize(JSON.parse(await file.text()));
+    } catch (err) {
+      toast(`That file couldn’t be restored: ${err.message}`);
+      return;
+    }
+    const nPhotos = photoEntries.filter((x) => !x.name.includes('.thumb.')).length;
+    const ok = await confirmBox(
+      'Replace your timeline with this backup?',
+      `Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${nPhotos ? ` and ${plural(nPhotos, 'photo', 'photos')}` : ''}. You can undo right after.`,
+      'Replace',
+      false
+    );
+    if (!ok) return;
+    if (photoEntries.length) {
+      if (Store.mode !== 'server') toast('The photos in this backup need LifeLine started with “Start LifeLine.cmd” — only the timeline was restored.');
+      else {
+        openModal('<h2>Restoring your backup</h2><p data-prog>Putting your photos back…</p>', { locked: true });
+        const prog = $('[data-prog]', modalCard);
+        let failed = 0;
+        for (const [i, x] of photoEntries.entries()) {
+          const name = x.name.split('/').pop();
+          prog.textContent = `Putting your photos back… ${i + 1} of ${photoEntries.length}`;
+          try {
+            const have = await fetch(photoUrl(name), { method: 'HEAD' });
+            if (have.ok) continue; // already here
+            const type = MIME_OF[name.split('.').pop().toLowerCase()] || 'image/jpeg';
+            await putPhoto(name, await zip.blobOf(x, type), type);
+          } catch {
+            failed++;
+          }
+        }
+        closeModal(true);
+        if (failed) toast(`${plural(failed, 'photo', 'photos')} couldn’t be restored`);
+      }
+    }
+    S.data = data;
+    S.filter = null;
+    Store.blocked = false; // a good backup is the way out of a "couldn't read your file" state
+    applyTheme();
+    commit('Restore a backup');
+    fitLife(false);
+    toast(`Backup restored${nPhotos ? ` with ${plural(nPhotos, 'photo', 'photos')}` : ''}`, { label: 'Undo', fn: undo });
+  });
+
+  // ═══════════════════════════════════════════════════════════ search
+  function renderSearchResults() {
+    const q = S.search.trim().toLowerCase();
+    if (!q) {
+      searchResults.hidden = true;
+      return;
+    }
+    const tq = S.tq;
+    const all = S.data.events
+      .filter((ev) => searchHit(ev, q))
+      .sort((a, b) => (a.start ? dStart(a.start) : Infinity) - (b.start ? dStart(b.start) : Infinity));
+    const res = all.slice(0, 40);
+    let head = '';
+    if (tq && tq.needBirth) {
+      head = `<div class="none">Add your birthday in <b>Settings</b> to search by age.</div>`;
+    } else if (tq) {
+      const ages = ageAt(tq.a) != null && ageAt(tq.a) >= 0 && !/^age/.test(tq.label) ? ageRange(tq.a, tq.b) : '';
+      const sub = [plural(all.filter((ev) => overlaps(ev, tq)).length, 'memory', 'memories'), ages, /^age/.test(tq.label) ? yearRangeText(tq.a, tq.b) : ''].filter(Boolean).join(' · ');
+      head = `<button type="button" class="go" data-go><span class="go-ico">↦</span><span class="t">Go to ${esc(tq.label)}</span><span class="w">${esc(sub)}</span></button>`;
+    }
+    searchResults.innerHTML =
+      head +
+      (res.length
+        ? res
+            .map((ev) => {
+              const cov = coverOf(ev);
+              const mark = cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : `<i style="background:${evColor(ev)}"></i>`;
+              return `<button type="button" data-id="${ev.id}">${mark}<span class="t">${esc(ev.title)}</span><span class="w">${esc(whenText(ev))}</span></button>`;
+            })
+            .join('')
+        : tq ? '' : `<div class="none">No memories match “${esc(S.search.trim())}”.</div>`);
+    searchResults.hidden = false;
+  }
+  function ageRange(a, b) {
+    const a1 = ageAt(a);
+    const a2 = ageAt(b - DAY);
+    return a1 === a2 ? `age ${a1}` : `age ${Math.max(0, a1)}–${a2}`;
+  }
+  function yearRangeText(a, b) {
+    const y1 = new Date(a).getUTCFullYear();
+    const y2 = new Date(b - DAY).getUTCFullYear();
+    return y1 === y2 ? String(y1) : `${y1}–${y2}`;
+  }
+  // Show the time you searched for, with a little room on both sides.
+  function goToTime(tq) {
+    if (!tq || tq.a == null) return;
+    searchResults.hidden = true;
+    searchIn.blur();
+    const pad = (tq.b - tq.a) * 0.12 + 10 * DAY;
+    animateTo({ start: tq.a - pad, end: tq.b + pad });
+  }
+  // Typing a chapter's name searches its time, too.
+  function chapterQuery(q) {
+    if (q.length < 2) return null;
+    const c = sortedChapters().find((x) => x.name.toLowerCase().includes(q));
+    if (!c) return null;
+    const { a, b } = chapterExtent(c);
+    return { a, b, label: `“${c.name}”`, chapter: c.id };
+  }
+  searchIn.addEventListener('input', () => {
+    S.search = searchIn.value;
+    const q = S.search.trim().toLowerCase();
+    S.tq = timeQuery(q) || chapterQuery(q);
+    renderSearchResults();
+    requestRender();
+  });
+  searchIn.addEventListener('focus', () => {
+    if (S.search.trim()) renderSearchResults();
+  });
+  searchIn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      if (S.tq && S.tq.a != null) return goToTime(S.tq);
+      const first = $('button[data-id]', searchResults);
+      if (first) focusEvent(first.dataset.id);
+    } else if (e.key === 'ArrowDown') {
+      const first = $('button[data-id], button[data-go]', searchResults);
+      if (first) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+  searchResults.addEventListener('click', (e) => {
+    if (e.target.closest('[data-go]')) return goToTime(S.tq);
+    const b = e.target.closest('[data-id]');
+    if (b) focusEvent(b.dataset.id);
+  });
+  searchResults.addEventListener('keydown', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (e.key === 'ArrowDown' && b.nextElementSibling) {
+      e.preventDefault();
+      b.nextElementSibling.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      (b.previousElementSibling || searchIn).focus();
+    }
+  });
+
+  // ═══════════════════════════════════════════════════════════ pointer & keyboard
+  let drag = null;
+  let ovDrag = null;
+  let resize = null;
+
+  // Close floating things when clicking elsewhere.
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      S.popJustClosed = false;
+      if (
+        !pop.hidden &&
+        !pop.contains(e.target) &&
+        !e.target.closest('.modal, .lightbox') &&
+        performance.now() - S.popOpenedAt > 300
+      ) {
+        closePopover();
+        S.popJustClosed = true;
+      }
+      if (!menu.hidden && !e.target.closest('.menu-wrap')) menu.hidden = true;
+      if (!ctxEl.hidden && !ctxEl.contains(e.target)) hideCtx();
+      if (!searchResults.hidden && !e.target.closest('.search')) searchResults.hidden = true;
+    },
+    true
+  );
+
+  function onDragStart(e) {
+    if (!S.layout || e.button !== 0 || e.target.closest('button')) return;
+    stopAnim();
+    const rz = e.target.closest('[data-resize]');
+    if (rz) {
+      const lane = S.layout.lanes.find((l) => l.layer.id === rz.dataset.resize);
+      if (lane) {
+        resize = { layer: lane.layer, y: e.clientY, size: lane.folded ? lane.layer.size || SIZE_DEFAULT : lane.M.rowH, rows: lane.rows };
+        document.body.classList.add('resizing');
+        hideTooltip();
+        e.preventDefault();
+        return;
+      }
+    }
+    // Pressing on a memory (with a mouse or pen) starts moving it once the pointer travels a little;
+    // pressing on the end of a bar changes when it starts or ends. Fingers still scroll the timeline.
+    const evEl = e.pointerType !== 'touch' && e.currentTarget === lanesWrap ? e.target.closest('[data-ev]') : null;
+    const edgeEl = evEl && e.target.closest('[data-edge]');
+    drag = {
+      x: e.clientX,
+      y: e.clientY,
+      cx: e.clientX,
+      cy: e.clientY,
+      view: { ...S.view },
+      scroll: lanesWrap.scrollTop,
+      moved: false,
+      target: e.target,
+      popWasOpen: S.popJustClosed,
+      src: e.currentTarget,
+      ev: evEl ? evEl.dataset.ev : null,
+      edge: edgeEl ? edgeEl.dataset.edge : null,
+      mode: null,
+    };
+    // Shift + drag on an empty spot draws a box that picks every memory it touches.
+    if (!evEl && e.shiftKey && e.currentTarget === lanesWrap && localX(e) >= S.layout.g) drag.box = true;
+    if (evEl || drag.box) e.preventDefault(); // no text selection while dragging
+  }
+
+  function updateSelBox() {
+    const d = drag;
+    const x0 = Math.min(d.x, d.cx);
+    const y0 = Math.min(d.y, d.cy);
+    Object.assign(selBox.style, { left: `${x0}px`, top: `${y0}px`, width: `${Math.abs(d.cx - d.x)}px`, height: `${Math.abs(d.cy - d.y)}px` });
+    selBox.hidden = false;
+  }
+  function endSelBox(d) {
+    selBox.hidden = true;
+    const r = { l: Math.min(d.x, d.cx), r: Math.max(d.x, d.cx), t: Math.min(d.y, d.cy), b: Math.max(d.y, d.cy) };
+    if (r.r - r.l < 4 && r.b - r.t < 4) return;
+    const ids = new Set(S.multi);
+    for (const el of $$('#lanes [data-ev]:not(.dragging)')) {
+      const s = $('.shape', el);
+      if (!s) continue;
+      const b = s.getBoundingClientRect();
+      if (b.right >= r.l && b.left <= r.r && b.bottom >= r.t && b.top <= r.b) ids.add(el.dataset.ev);
+    }
+    closePopover();
+    setMulti(ids);
+  }
+
+  // ── Moving a memory, or changing how long it lasted
+  const timeAtPx = (px) => S.view.start + ((px - S.layout.g) / S.layout.plotW) * (S.view.end - S.view.start);
+  const inYears = (s) => {
+    const p = parseD(s);
+    return !!p && p.y >= 1800 && p.y < 2200;
+  };
+  // The biggest step between 0 and k (same sign) that still gives a valid date.
+  function bestStep(k, ok) {
+    for (let j = k; j !== 0; j -= Math.sign(j)) if (ok(j)) return j;
+    return 0;
+  }
+  function laneAtY(py) {
+    const lanes = S.layout.lanes;
+    if (!lanes.length) return null;
+    return lanes.find((ln) => py < ln.y + ln.h) || lanes[lanes.length - 1];
+  }
+
+  function startEvDrag() {
+    const d = drag;
+    const ev = eventById(d.ev);
+    if (!ev || !ev.start) {
+      d.ev = null; // nothing to move: scroll the timeline instead
+      return false;
+    }
+    if (d.edge && !isPeriod(ev)) d.edge = null;
+    d.mode = d.edge ? 'edge' : 'move';
+    d.orig = { ...ev };
+    // Dragging one of several picked memories moves them all (in time; they keep their layers).
+    d.group = d.mode === 'move' && S.multi.size > 1 && S.multi.has(ev.id)
+      ? selectedEvents().filter((x) => x.start && x.id !== ev.id).map((x) => ({ ev: x, orig: { ...x } }))
+      : null;
+    d.t0 = timeAtPx(d.x - lanesSvg.getBoundingClientRect().left);
+    d.b0 = extent(ev).b;
+    S.evDrag = { id: ev.id, orig: d.orig, row: 0 };
+    S.sel = ev.id;
+    S.cursorX = null;
+    updateCursor();
+    hideTooltip();
+    document.body.classList.add(d.mode === 'edge' ? 'edging' : 'moving');
+    d.raf = requestAnimationFrame(evDragTick);
+    return true;
+  }
+
+  function updateEvDrag() {
+    const d = drag;
+    const ev = d && eventById(d.ev);
+    if (!ev || !S.layout) return;
+    const o = d.orig;
+    const L = S.layout;
+    const box = lanesSvg.getBoundingClientRect();
+    const dt = timeAtPx(clamp(d.cx - box.left, L.g, L.width)) - d.t0;
+    // The zoom decides the step: years when zoomed out, then months, then days.
+    const u = clickPrecision();
+    const k = Math.round(dt / UNIT_MS[u]);
+    const before = `${ev.start}|${ev.end}|${ev.ongoing}|${ev.layerId}|${S.evDrag.row}`;
+
+    if (d.mode === 'move') {
+      const sideOf = (x) => (isPeriod(x) ? 'start' : 'mid');
+      const okFor = (x, n) => inYears(stepD(x.start, n, u, sideOf(x))) && (!x.end || inYears(stepD(x.end, n, u, 'end')));
+      const j = bestStep(k, (n) => okFor(o, n) && (!d.group || d.group.every((m) => okFor(m.orig, n))));
+      ev.start = stepD(o.start, j, u, sideOf(o));
+      ev.end = o.end ? stepD(o.end, j, u, 'end') : '';
+      if (d.group) {
+        for (const m of d.group) {
+          m.ev.start = stepD(m.orig.start, j, u, sideOf(m.orig));
+          m.ev.end = m.orig.end ? stepD(m.orig.end, j, u, 'end') : '';
+        }
+      }
+      const py = d.cy - box.top;
+      const ln = d.group ? null : laneAtY(py);
+      if (ln) {
+        ev.layerId = ln.layer.id;
+        S.evDrag.row = ln.layer.id === o.layerId ? 0 : clamp(Math.floor((py - ln.y - LANE_PAD) / (ln.stride || ln.M.rowH)), 0, ln.rows - 1);
+      }
+    } else if (d.edge === 'start') {
+      const endMs = o.end ? dEnd(o.end) : Infinity;
+      ev.start = stepD(o.start, bestStep(k, (n) => {
+        const s = stepD(o.start, n, u, 'start');
+        return inYears(s) && dStart(s) < endMs;
+      }), u, 'start');
+    } else if (o.end) {
+      const startMs = dStart(o.start);
+      const end = stepD(o.end, bestStep(k, (n) => {
+        const s = stepD(o.end, n, u, 'end');
+        return inYears(s) && dEnd(s) > startMs;
+      }), u, 'end');
+      // Something that had ended, dragged up to today, becomes "still ongoing".
+      // (A period that already ends in the future keeps its planned end.)
+      const now = Date.now();
+      const toNow = dEnd(o.end) <= now && dEnd(end) > now;
+      ev.ongoing = toNow;
+      ev.end = toNow ? '' : end;
+    } else {
+      // "Still ongoing": drag the end back into the past to say when it ended.
+      const B = nearestBoundary(d.b0 + dt, u);
+      if (B > Date.now()) {
+        ev.ongoing = true;
+        ev.end = '';
+      } else {
+        ev.ongoing = false;
+        ev.end = msToD(Math.max(B - 1, dStart(o.start)), u);
+      }
+    }
+
+    if (`${ev.start}|${ev.end}|${ev.ongoing}|${ev.layerId}|${S.evDrag.row}` !== before) requestRender();
+    showDragTip(ev, d);
+  }
+
+  function showDragTip(ev, d) {
+    const layer = layerById(ev.layerId);
+    const lines = [whenText(ev), [durationText(ev), ageText(ev)].filter(Boolean).join(' · ')];
+    if (d.mode === 'move' && ev.layerId !== d.orig.layerId && layer) lines.push(`→ ${layer.icon ? `${layer.icon} ` : ''}${layer.name}`);
+    if (d.group) lines.push(`Moving ${d.group.length + 1} memories together`);
+    const step = { y: 'a year', m: 'a month', d: 'a day' }[clickPrecision()];
+    tip.innerHTML =
+      `<b>${esc(ev.title)}</b>${lines.filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join('')}` +
+      `<span class="tip-hint">Moves ${step} at a time · Alt + scroll to zoom</span>`;
+    tip.classList.remove('has-img');
+    tip.dataset.id = '';
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = `${clamp(d.cx + 16, 8, innerWidth - r.width - 8)}px`;
+    tip.style.top = `${clamp(d.cy + 18, 8, innerHeight - r.height - 8)}px`;
+  }
+
+  // Near the edges, the timeline scrolls by itself so you can drag a memory further.
+  function evDragTick() {
+    const d = drag;
+    if (!d || !d.mode) return;
+    d.raf = requestAnimationFrame(evDragTick);
+    const L = S.layout;
+    const box = lanesWrap.getBoundingClientRect();
+    const x = d.cx - box.left;
+    const y = d.cy - box.top;
+    const Z = 36;
+    let vx = 0;
+    if (x < L.g + Z && d.cx < d.x - 8) vx = -Math.min(1, (L.g + Z - x) / Z);
+    else if (x > L.width - Z && d.cx > d.x + 8) vx = Math.min(1, (x - (L.width - Z)) / Z);
+    if (vx) {
+      const span = S.view.end - S.view.start;
+      const step = Math.sign(vx) * vx * vx * span * 0.012;
+      setView(S.view.start + step, S.view.end + step);
+    }
+    if (d.mode === 'move') {
+      let vy = 0;
+      if (y < 28 && d.cy < d.y) vy = -Math.min(1, (28 - y) / 28);
+      else if (y > box.height - 28 && d.cy > d.y) vy = Math.min(1, (y - box.height + 28) / 28);
+      if (vy) lanesWrap.scrollTop += vy * 14;
+    }
+    updateEvDrag(); // also follows zooming with the wheel mid-drag
+  }
+
+  function endEvDrag(cancel) {
+    const d = drag;
+    drag = null;
+    cancelAnimationFrame(d.raf);
+    document.body.classList.remove('moving', 'edging');
+    S.evDrag = null;
+    hideTooltip();
+    const ev = eventById(d.ev);
+    const o = d.orig;
+    const changed = ev && (ev.start !== o.start || ev.end !== o.end || ev.ongoing !== o.ongoing || ev.layerId !== o.layerId);
+    if (!changed || cancel) {
+      if (ev) Object.assign(ev, { start: o.start, end: o.end, ongoing: o.ongoing, layerId: o.layerId });
+      for (const m of d.group || []) Object.assign(m.ev, { start: m.orig.start, end: m.orig.end });
+      requestRender();
+      return;
+    }
+    ev.updatedAt = nowIso();
+    if (d.group) {
+      for (const m of d.group) m.ev.updatedAt = nowIso();
+      commit(`Move ${d.group.length + 1} memories`);
+      toast(`Moved ${d.group.length + 1} memories`, { label: 'Undo', fn: undo });
+      return;
+    }
+    // Moving "I was born" moves your birthday too, so ages stay right.
+    if (ev.title === 'I was born' && S.data.settings.birth === o.start) S.data.settings.birth = ev.start;
+    commit(d.mode === 'move' ? `Move “${shortName(ev.title)}”` : `Change when “${shortName(ev.title)}” ${d.edge === 'start' ? 'started' : 'ended'}`);
+    const name = ev.title.length > 40 ? `${ev.title.slice(0, 39)}…` : ev.title;
+    const layer = ev.layerId !== o.layerId ? layerById(ev.layerId) : null;
+    const msg =
+      d.mode === 'move'
+        ? `Moved “${name}” to ${whenText(ev)}${layer ? ` on ${layer.name}` : ''}`
+        : `“${name}” is now ${whenText(ev)}`;
+    toast(msg, { label: 'Undo', fn: undo });
+  }
+  lanesWrap.addEventListener('pointerdown', onDragStart);
+  axisWrap.addEventListener('pointerdown', onDragStart);
+  chaptersWrap.addEventListener('pointerdown', onDragStart);
+
+  overviewWrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !S.ovRange) return;
+    const L = S.layout;
+    const x = e.clientX - overviewSvg.getBoundingClientRect().left;
+    if (x < L.g) {
+      fitLife();
+      return;
+    }
+    stopAnim();
+    const R = S.ovRange;
+    const tAt = (px) => R.start + ((px - L.g) / (L.width - L.g)) * (R.end - R.start);
+    const t = tAt(x);
+    const span = S.view.end - S.view.start;
+    const offset = t >= S.view.start && t <= S.view.end ? t - S.view.start : span / 2;
+    ovDrag = { offset, span, tAt };
+    setView(t - offset, t - offset + span);
+    e.preventDefault();
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (resize) {
+      const size = clamp(Math.round((resize.size + (e.clientY - resize.y) / resize.rows) / 2) * 2, SIZE_MIN, SIZE_MAX);
+      if (size !== resize.layer.size) {
+        resize.layer.size = size;
+        requestRender();
+      }
+      tip.innerHTML = `<b>${esc(resize.layer.name)}</b><span>Size ${size}</span>`;
+      tip.classList.remove('has-img');
+      tip.dataset.id = '';
+      tip.hidden = false;
+      tip.style.left = `${e.clientX + 14}px`;
+      tip.style.top = `${e.clientY + 14}px`;
+      return;
+    }
+    if (ovDrag) {
+      const t = ovDrag.tAt(e.clientX - overviewSvg.getBoundingClientRect().left);
+      setView(t - ovDrag.offset, t - ovDrag.offset + ovDrag.span);
+      return;
+    }
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (drag.box) {
+      drag.cx = e.clientX;
+      drag.cy = e.clientY;
+      drag.moved = true;
+      updateSelBox();
+      return;
+    }
+    if (drag.ev) {
+      drag.cx = e.clientX;
+      drag.cy = e.clientY;
+      if (drag.mode) {
+        updateEvDrag();
+        return;
+      }
+      if (Math.hypot(dx, dy) <= 4) return;
+      if (startEvDrag()) {
+        updateEvDrag();
+        return;
+      }
+    }
+    if (!drag.moved && Math.hypot(dx, dy) > 4) {
+      drag.moved = true;
+      document.body.classList.add('panning');
+      hideTooltip();
+      S.cursorX = null;
+    }
+    if (drag.moved) {
+      const dt = (-dx / S.layout.plotW) * (drag.view.end - drag.view.start);
+      setView(drag.view.start + dt, drag.view.end + dt);
+      if (drag.src === lanesWrap) lanesWrap.scrollTop = drag.scroll - dy;
+    }
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (resize) {
+      const rl = resize.layer;
+      resize = null;
+      document.body.classList.remove('resizing');
+      hideTooltip();
+      commit(`Resize the “${rl.name}” layer`);
+      return;
+    }
+    if (ovDrag) {
+      ovDrag = null;
+      return;
+    }
+    if (!drag) return;
+    if (drag.mode) {
+      endEvDrag(false);
+      return;
+    }
+    const d = drag;
+    drag = null;
+    document.body.classList.remove('panning');
+    if (d.box) {
+      if (d.moved) endSelBox(d);
+      return;
+    }
+    if (d.moved) return;
+    if (d.src === axisWrap) {
+      if (d.target.closest && d.target.closest('[data-act="settings"]')) openSettings();
+      else if (d.target.closest && d.target.closest('[data-layer-add]')) openLayerEditor(null, { x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (d.src === chaptersWrap) {
+      handleChapterClick(e, d);
+      return;
+    }
+    handleLaneClick(e, d);
+  });
+  window.addEventListener('pointercancel', () => {
+    if (resize) commit(`Resize the “${resize.layer.name}” layer`);
+    if (drag && drag.mode) endEvDrag(true);
+    drag = null;
+    ovDrag = null;
+    resize = null;
+    selBox.hidden = true;
+    document.body.classList.remove('panning', 'resizing');
+  });
+
+  let lastEvClick = {};
+  function handleLaneClick(e, d) {
+    const target = d.target;
+    if (!target.closest) return;
+    const hideEl = target.closest('[data-hide]');
+    if (hideEl) {
+      const l = layerById(hideEl.dataset.hide);
+      if (l) {
+        l.hidden = true;
+        commit(`Hide the “${l.name}” layer`);
+        toast(`Hid “${l.name}”. Show it again from under the timeline.`);
+      }
+      return;
+    }
+    const foldEl = target.closest('[data-fold]');
+    if (foldEl) {
+      toggleFold(layerById(foldEl.dataset.fold));
+      return;
+    }
+    const evEl = target.closest('[data-ev]');
+    if (evEl) {
+      const id = evEl.dataset.ev;
+      const at = { x: e.clientX, y: e.clientY };
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        toggleMulti(id);
+        return;
+      }
+      if (S.multi.size) setMulti([]);
+      // A second click on the same memory, quickly: straight to editing it.
+      const now = performance.now();
+      if (lastEvClick.id === id && now - lastEvClick.t < 450) {
+        lastEvClick = {};
+        const ev = eventById(id);
+        if (ev) openEventForm(ev, {}, at);
+        return;
+      }
+      lastEvClick = { id, t: now };
+      openEventCard(id, at);
+      return;
+    }
+    if (S.multi.size) {
+      setMulti([]); // clicking an empty spot clears the selection first
+      return;
+    }
+    if (d.popWasOpen) return;
+    const lbl = target.closest('[data-layer-label]');
+    if (lbl) {
+      openLayerEditor(lbl.dataset.layerLabel, { x: e.clientX, y: e.clientY });
+      return;
+    }
+    const lane = target.closest('[data-lane]');
+    if (lane) {
+      const x = localX(e);
+      if (x < S.layout.g) return;
+      const lay = layerById(lane.dataset.lane);
+      if (lay && lay.folded) {
+        toggleFold(lay); // clicking a folded layer opens it back up
+        return;
+      }
+      openEventForm(null, { layerId: lane.dataset.lane, t: tAtX(x) }, { x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (S.sel) {
+      S.sel = null;
+      requestRender();
+    }
+  }
+
+  lanesWrap.addEventListener('pointermove', (e) => {
+    if (drag || ovDrag || resize || e.pointerType === 'touch') return;
+    S.cursorX = localX(e);
+    S.cursorY = e.clientY - lanesSvg.getBoundingClientRect().top;
+    const evEl = e.target.closest && e.target.closest('[data-ev]');
+    S.cursorOnEv = !!evEl || !!(e.target.closest && e.target.closest('.lane-resize, .lane-label'));
+    updateCursor();
+    if (evEl && pop.hidden) {
+      const edge = e.target.closest('[data-edge]');
+      const hint = edge
+        ? `↔ Drag to change when it ${edge.dataset.edge === 'start' ? 'started' : 'ended'}`
+        : 'Click to open · double-click to edit · drag to move';
+      showTooltip(evEl.dataset.ev, e, e.pointerType === 'mouse' ? hint : '');
+    } else hideTooltip();
+  });
+  lanesWrap.addEventListener('pointerleave', () => {
+    if (drag || resize) return;
+    S.cursorX = null;
+    updateCursor();
+    hideTooltip();
+  });
+
+  // Scroll wheel: travel through time (down = later). Alt + scroll zooms (so do Ctrl + scroll and
+  // pinching on a touchpad). Shift + scroll, or scrolling over the layer names, moves between layers.
+  let altWheelUsed = false;
+  timelineEl.addEventListener(
+    'wheel',
+    (e) => {
+      if (!S.layout) return;
+      const L = S.layout;
+      const x = e.clientX - lanesSvg.getBoundingClientRect().left;
+      const zoom = e.altKey || e.ctrlKey;
+      if (!zoom && lanesWrap.contains(e.target) && x < L.g) return; // the browser scrolls through layers
+      e.preventDefault();
+      stopAnim();
+      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
+      const dx = e.deltaX * unit;
+      const dy = e.deltaY * unit;
+      const main = Math.abs(dx) > Math.abs(dy) ? dx : dy; // some systems turn Alt/Shift + wheel sideways
+      if (zoom) {
+        if (e.altKey) altWheelUsed = true;
+        const centered = overviewWrap.contains(e.target) || x < L.g;
+        const t = centered ? (S.view.start + S.view.end) / 2 : tAtX(clamp(x, L.g, L.width));
+        if (main) zoomAt(Math.exp(clamp(main, -240, 240) * 0.0018), t);
+      } else if (e.shiftKey) {
+        lanesWrap.scrollTop += main;
+      } else if (main) {
+        const dt = (main / L.plotW) * (S.view.end - S.view.start);
+        setView(S.view.start + dt, S.view.end + dt);
+      }
+      hideTooltip();
+    },
+    { passive: false }
+  );
+  // Letting go of Alt after zooming shouldn't jump to the browser's menu.
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Alt') altWheelUsed = false;
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'Alt' && altWheelUsed) e.preventDefault();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (!playerEl.hidden) {
+      if (e.target.matches && e.target.matches('select')) return;
+      const k = e.key;
+      if (k === 'Escape') closePlayer();
+      else if (k === ' ' || k === 'k') togglePlay();
+      else if (k === 'ArrowRight') showSlide(PL.i + 1);
+      else if (k === 'ArrowLeft') showSlide(PL.photo ? PL.i : PL.i - 1);
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (!ctxEl.hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hideCtx();
+      }
+      return;
+    }
+    if (drag && drag.mode) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        endEvDrag(true); // put it back where it was
+      }
+      return;
+    }
+    if (!lb.hidden) {
+      if (e.key === 'Escape') closeLightbox();
+      else if (e.key === 'ArrowLeft') stepLightbox(-1);
+      else if (e.key === 'ArrowRight') stepLightbox(1);
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (!modal.hidden) {
+        if (!modal.dataset.locked) closeModal();
+        return;
+      }
+      if (!pop.hidden) {
+        closePopover();
+        return;
+      }
+      if (!menu.hidden) {
+        menu.hidden = true;
+        return;
+      }
+      if (document.activeElement === searchIn || !searchResults.hidden) {
+        searchIn.value = '';
+        S.search = '';
+        S.tq = null;
+        searchResults.hidden = true;
+        searchIn.blur();
+        requestRender();
+        return;
+      }
+      if (S.multi.size) {
+        setMulti([]);
+        return;
+      }
+      if (S.filter) {
+        setFilter(null);
+        return;
+      }
+      return;
+    }
+    const typing = e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]');
+    if (typing || !modal.hidden) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && S.multi.size && pop.hidden) {
+      e.preventDefault();
+      deleteMany(selectedEvents());
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[zy]$/i.test(e.key)) {
+      e.preventDefault();
+      if (e.key.toLowerCase() === 'y' || e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    switch (e.key) {
+      case 'n':
+      case 'N':
+        e.preventDefault();
+        openEventForm(null, {}, null);
+        break;
+      case 'f':
+      case 'F':
+        fitLife();
+        break;
+      case '+':
+      case '=':
+        zoomBy(0.6);
+        break;
+      case '-':
+      case '_':
+        zoomBy(1 / 0.6);
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        panBy(-0.2);
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        panBy(0.2);
+        break;
+      case '/':
+        e.preventDefault();
+        searchIn.focus();
+        searchIn.select();
+        break;
+      case '?':
+        openHelp();
+        break;
+      default:
+    }
+  });
+
+  // ═══════════════════════════════════════════════════════════ toolbar wiring
+  const anchorOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.right - 6, y: r.top - 6 };
+  };
+  $('#addBtn').addEventListener('click', () => openEventForm(null, {}, null));
+  $('#zoomIn').addEventListener('click', () => zoomBy(0.6));
+  $('#zoomOut').addEventListener('click', () => zoomBy(1 / 0.6));
+  $('#fitBtn').addEventListener('click', () => fitLife());
+  $('#snapBtn').addEventListener('click', openSnapshot);
+  $('#playBtn').addEventListener('click', () => playLife({}));
+  $('#savePill').addEventListener('click', () => {
+    toast($('#savePill').title);
+    if (Store.failed && !Store.blocked) Store.flush();
+  });
+  $('#menuBtn').addEventListener('click', () => (menu.hidden = !menu.hidden));
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    menu.hidden = true;
+    const act = b.dataset.act;
+    if (act === 'settings') openSettings();
+    else if (act === 'export') exportData();
+    else if (act === 'import') $('#importFile').click();
+    else if (act === 'help') openHelp();
+    else if (act === 'about') openAbout();
+    else if (act === 'photos') $('#photoImportFile').click();
+    else if (act === 'stats') openStats();
+    else if (act === 'map') openMap({});
+  });
+  $('#photoImportFile').addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length) openPhotoImport(files, null);
+  });
+
+  $('#addLayerRow').addEventListener('click', (e) => openLayerEditor(null, anchorOf(e.currentTarget)));
+  $('#hiddenRow').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-show]');
+    const l = b && layerById(b.dataset.show);
+    if (!l) return;
+    l.hidden = false;
+    commit(`Show the “${l.name}” layer`);
+  });
+  wireLensBar();
+
+  modal.addEventListener('pointerdown', (e) => {
+    if (e.target === modal && !modal.dataset.locked) closeModal();
+  });
+
+  new ResizeObserver(() => {
+    requestRender();
+    positionPopover();
+  }).observe(lanesWrap);
+  window.addEventListener('resize', positionPopover);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    themeCache = null;
+    requestRender();
+  });
+
+  // Desktop app: called before the window closes. Saves an open form and waits until
+  // the last change is on disk. Returns false when it couldn't be saved.
+  window.__lifelinePrepareToClose = async () => {
+    if (S.popOnClose) closePopover();
+    for (let i = 0; i < 40 && (Store.dirty || Store.saving) && !Store.blocked; i++) {
+      if (!Store.saving) await Store.flush();
+      else await new Promise((r) => setTimeout(r, 100));
+      if (Store.failed) break;
+    }
+    const ok = !Store.dirty && !Store.saving;
+    if (!ok) toast('Your last change isn’t saved yet. Close LifeLine again to quit anyway.');
+    return ok;
+  };
+
+  window.addEventListener('beforeunload', (e) => {
+    if (S.popOnClose) closePopover(); // save a form that's still open
+    if (Store.dirty || Store.saving) {
+      Store.flush();
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (S.popOnClose) closePopover();
+    Store.flushOnExit();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') Store.flush();
+    else Store.refresh();
+  });
+
+  // ═══════════════════════════════════════════════════════════ start
+  async function init() {
+    let raw = null;
+    let loadErr = null;
+    try {
+      raw = await Store.load();
+    } catch (err) {
+      loadErr = err;
+    }
+    if (raw) {
+      try {
+        S.data = normalize(raw);
+        Store.base = raw.updatedAt || '';
+      } catch (err) {
+        loadErr = err;
+      }
+    }
+    if (loadErr) {
+      // Never overwrite a file we couldn't read.
+      Store.blocked = true;
+      S.data = freshData();
+    }
+    const first = !raw && !loadErr;
+    if (first) S.data = freshData();
+    histReset();
+    applyTheme();
+    const v = loadView() || lifeRange();
+    S.view = { start: v.start, end: v.end };
+    setView(v.start, v.end);
+    renderLensBar();
+    renderHeader();
+    render();
+    if (loadErr) {
+      setSaveStatus('error', 'saving is paused to protect your data');
+      openModal(
+        `<h2>Your saved memories couldn’t be opened</h2>
+        <p>${esc(loadErr.message)} LifeLine won’t save anything until this is sorted out, so nothing gets overwritten.</p>
+        <p>${Store.mode === 'server' ? 'Daily backups are kept in <code>LifeLine\\data\\backups</code>. Use <b>Import backup</b> (in the ⋯ menu) to load the most recent one.' : 'If you have an exported backup file, use <b>Import backup</b> in the ⋯ menu.'}</p>
+        <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`,
+        { locked: true }
+      );
+    } else {
+      setSaveStatus('saved');
+      if (first) openWelcome();
+      else placeCountries();
+    }
+  }
+
+  // Countries added before the Country layer had its country box ("UAE", "Lebanon") get their place on the map.
+  function placeCountries() {
+    const todo = () => S.data.events.filter((e) => isCountryLayer(layerById(e.layerId)) && !(e.place && e.place.name));
+    if (!todo().length) return;
+    loadMap().then(() => {
+      const found = todo().map((e) => [e, countryByName(e.title)]).filter((x) => x[1]);
+      if (!found.length) return;
+      for (const [e, p] of found) {
+        e.place = { ...p };
+        e.updatedAt = nowIso();
+      }
+      commit(`Add ${plural(found.length, 'country', 'countries')} to the map`);
+      toast(`${plural(found.length, 'country', 'countries')} added to Your map`, { label: 'Undo', fn: undo });
+    }, () => {});
+  }
+
+  init();
+})();

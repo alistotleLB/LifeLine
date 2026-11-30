@@ -1,0 +1,34 @@
+# What's new in LifeLine
+
+Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last number, new features raise the middle one, and a big change, such as a new saved-file layout that older versions can't open, raises the first. 1.0.0 is the first Windows app published on GitHub.
+
+## 1.0.0 (30 November 2026)
+
+- Its own app: LifeLine opens in its own window from the Start menu. No browser and no black window needed.
+- Stays up to date: new versions download quietly, and LifeLine offers to restart when one is ready.
+- Private by design: your memories and photos stay on your computer, in `%APPDATA%\LifeLine\data`.
+- Links open in your browser: links in your memories and the About box open in your usual browser.
+
+## 0.11.0 (30 November 2026)
+
+- More room for your life: the sidebar is gone, and the timeline uses the full width of the window.
+- One bar under the timeline: click a color code to highlight it, and open People, Tags or Unplaced memories from there.
+- Layer icons: pick from 31 line icons in your layer's color (an emoji still works too). Your layers get matching icons automatically.
+- Color codes are dots: a memory's color is always its layer's, and a color code shows as a small dot on it, so the two never get mixed up.
+- Layers on the timeline: "Layers +" adds one, the eye on a layer's name hides it, and hidden layers wait under the timeline until you show them again.
+
+## 0.10.0 (30 November 2026)
+
+- Easier to read: a short period's name sits in a caption under its bar, and each age sits right under its year.
+- Quieter empty layers: one hint instead of many, and hovering shows what a click will add, such as "+ Home · 2005".
+- Countries are places: click the Country layer and pick a country ("UAE" works too). It goes straight onto Your map.
+- Safer Start over: it warns that everything will be deleted and saves a backup file first, unless you untick it.
+- "Add memory" and About LifeLine: the main button says what it does, and ⋯ → About LifeLine shows your version.
+
+## 0.9.0 (30 November 2026)
+
+- Easier to read: clearer text in light and dark mode, and a "Today" label on the ruler.
+- Small windows: works at 125% and 150% Windows scaling, with a slide-out sidebar.
+- Shorter memory form: the basics first, and the rest under "More details".
+- Save warning: a plain-language bar appears if your changes ever stop saving.
+- Version number: shown at the bottom of Settings.

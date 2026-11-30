@@ -1,0 +1,84 @@
+{
+  "name": "lifeline",
+  "productName": "LifeLine",
+  "version": "1.0.0",
+  "description": "A layered timeline of your life.",
+  "author": "Ali Chehade Farhat",
+  "license": "MIT",
+  "homepage": "https://github.com/alistotleLB/LifeLine",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alistotleLB/LifeLine.git"
+  },
+  "private": true,
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js",
+    "app": "electron .",
+    "test": "node tests/run.cjs",
+    "dist:win": "electron-builder --win",
+    "publish": "node scripts/publish.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "build": {
+    "appId": "com.alichehadefarhat.lifeline",
+    "productName": "LifeLine",
+    "copyright": "Copyright © 2026 Ali Chehade Farhat",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "package.json",
+      "server.js",
+      "electron/**",
+      "public/**",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "LifeLine-Setup-${version}.exe",
+      "shortcutName": "LifeLine",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "LifeLine-${version}-portable.exe"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "alistotleLB",
+        "repo": "LifeLine",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  }
+}

@@ -1,0 +1,24 @@
+# Your memories live here — keep them out of version control.
+data/
+
+# Installed packages and build output
+node_modules/
+dist/
+out/
+release/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Personal Claude settings
+.claude/settings.local.json
+
+# Windows and editor clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+
+# Before/after screenshots from the UI audit (they show personal timeline data)
+ui-audit-screens/

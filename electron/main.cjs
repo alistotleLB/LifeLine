@@ -1,0 +1,260 @@
+'use strict';
+/*
+ * LifeLine desktop app.
+ * Starts the same local server the browser version uses (server.js) inside the app,
+ * then shows it in a window. Memories live in %APPDATA%\LifeLine\data.
+ */
+const { app, BrowserWindow, Menu, shell, ipcMain, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const quiet = require('./quiet.cjs');
+
+const TEST_REPORT = !app.isPackaged ? process.env.LIFELINE_TEST_REPORT : null;
+const DESKTOP_PORT = 4767; // the browser version uses 4747, so both can run at once
+
+// Where memories are saved. Tests point this at a temp folder.
+if (process.env.LIFELINE_DATA_DIR) process.env.LIFELINE_TEST_DATA_DIR_SET = '1';
+else {
+  process.env.LIFELINE_DATA_DIR = path.join(app.getPath('userData'), 'data');
+}
+const server = require('../server.js');
+
+let win = null;
+let closeChecked = false; // the page confirmed its last change is saved
+let closeTries = 0;
+let readyToQuit = false;
+let installUpdate = null; // set when the user chose "Restart now"
+let appUrl = null;
+const opened = []; // links the page asked to open (recorded for tests)
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) quiet.focusWindow(win);
+  });
+  app.whenReady().then(boot);
+}
+
+// ---- window size and place, remembered between runs ----
+const STATE_FILE = path.join(app.getPath('userData'), 'window.json');
+function loadBounds() {
+  try {
+    const b = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    const area = screen.getDisplayMatching(b).workArea;
+    const visible = b.x < area.x + area.width - 100 && b.x + b.width > area.x + 100 && b.y >= area.y - 10 && b.y < area.y + area.height - 100;
+    return visible ? b : { width: b.width, height: b.height, maximized: b.maximized };
+  } catch {
+    return { width: 1400, height: 900 };
+  }
+}
+function saveBounds() {
+  if (!win || quiet.QUIET) return;
+  try {
+    fs.writeFileSync(STATE_FILE, JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
+  } catch {}
+}
+
+async function boot() {
+  Menu.setApplicationMenu(null);
+
+  let port;
+  try {
+    port = await server.start(DESKTOP_PORT);
+  } catch (err) {
+    port = null;
+    console.error(err);
+  }
+
+  const b = loadBounds();
+  win = new BrowserWindow(
+    quiet.windowOptions({
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height,
+      minWidth: 640,
+      minHeight: 480,
+      show: false,
+      title: 'LifeLine',
+      icon: path.join(__dirname, '..', 'build', 'icon.png'),
+      backgroundColor: '#f6f6f8',
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        spellcheck: true,
+      },
+    }),
+  );
+  if (b.maximized && !quiet.QUIET) win.maximize();
+
+  // Links (GitHub, a memory's links) open in the normal browser, never inside LifeLine.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url);
+    return { action: 'deny' };
+  });
+  appUrl = port ? `http://127.0.0.1:${port}/` : null;
+  const guard = (e, url) => {
+    if (!appUrl || !url.startsWith(appUrl)) {
+      e.preventDefault();
+      openOutside(url);
+    }
+  };
+  win.webContents.on('will-navigate', guard);
+  win.webContents.on('will-redirect', guard);
+  // The page's "leave site?" prompt: the app has already waited for the save (see 'close').
+  win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
+
+  win.once('ready-to-show', () => quiet.showWindow(win));
+  win.on('close', (e) => {
+    saveBounds();
+    if (closeChecked || !appUrl) return;
+    e.preventDefault();
+    closeTries++;
+    askPageToSave().then((ok) => {
+      // Saved, or the user closed a second time after being told it isn't saved.
+      if (ok || closeTries > 1) {
+        closeChecked = true;
+        if (win) win.close();
+      }
+    });
+  });
+  win.on('closed', () => (win = null));
+
+  if (appUrl) {
+    win.loadURL(appUrl);
+  } else {
+    win.loadURL(
+      'data:text/html;charset=utf-8,' +
+        encodeURIComponent(
+          '<body style="font:15px system-ui;padding:40px;color:#222"><h2>LifeLine couldn’t start</h2>' +
+            '<p>Another program is using the ports LifeLine needs (4767 to 4776). Close it, or restart your computer, then open LifeLine again.</p></body>',
+        ),
+    );
+  }
+
+  if (TEST_REPORT) runSelfTest(port);
+  else if (app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE) checkForUpdates();
+}
+
+// Ask the page to save an open form and wait for the last change to reach the disk.
+function askPageToSave() {
+  if (!win || win.webContents.isCrashed()) return Promise.resolve(true);
+  const ask = win.webContents
+    .executeJavaScript('window.__lifelinePrepareToClose ? window.__lifelinePrepareToClose() : true', true)
+    .then((ok) => ok !== false)
+    .catch(() => true);
+  const timeout = new Promise((r) => setTimeout(() => r(false), 8000));
+  return Promise.race([ask, timeout]);
+}
+
+function openOutside(url) {
+  if (!/^https?:\/\//i.test(url)) return;
+  opened.push(url);
+  if (TEST_REPORT) return;
+  shell.openExternal(url);
+}
+
+// ---- updates from GitHub Releases ----
+function checkForUpdates() {
+  let autoUpdater;
+  try {
+    ({ autoUpdater } = require('electron-updater'));
+  } catch {
+    return;
+  }
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-downloaded', (info) => {
+    if (win) win.webContents.send('update-ready', info.version);
+  });
+  autoUpdater.on('error', () => {}); // offline or no release yet: try again next start
+  autoUpdater
+    .checkForUpdates()
+    .then((r) => r && r.downloadPromise && r.downloadPromise.catch(() => {}))
+    .catch(() => {});
+  ipcMain.on('restart-to-update', (e) => {
+    if (!win || e.sender !== win.webContents) return;
+    installUpdate = () => autoUpdater.quitAndInstall(true, true);
+    win.close(); // saves first, then quits and installs (see before-quit)
+  });
+}
+
+// ---- quitting: let the last save reach the disk first ----
+let shuttingDown = false;
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', (e) => {
+  if (readyToQuit) return;
+  e.preventDefault();
+  if (shuttingDown) return; // one shutdown at a time
+  shuttingDown = true;
+  const finish = async () => {
+    if (win && !closeChecked) {
+      const ok = await askPageToSave();
+      if (!ok && win) {
+        shuttingDown = false; // the page says the last change isn't saved: stay open
+        return;
+      }
+      closeChecked = true;
+    }
+    await new Promise((r) => setTimeout(r, 200)); // a last save sent while closing
+    await server.whenIdle();
+    readyToQuit = true;
+    if (installUpdate) installUpdate();
+    else app.quit();
+  };
+  finish();
+});
+
+// ---- self-test (dev runs only, used by tests/run.cjs) ----
+function runSelfTest(port) {
+  const report = { checks: {}, error: null };
+  if (!process.env.LIFELINE_TEST_DATA_DIR_SET) {
+    report.error = 'Self-test needs its own LIFELINE_DATA_DIR';
+    fs.writeFileSync(TEST_REPORT, JSON.stringify(report));
+    readyToQuit = true;
+    return app.quit();
+  }
+  const done = () => {
+    try {
+      fs.writeFileSync(TEST_REPORT, JSON.stringify(report, null, 2));
+    } catch {}
+    if (win) win.close();
+  };
+  const timer = setTimeout(() => {
+    report.error = 'Timed out after 30 s';
+    done();
+  }, 30000);
+  win.webContents.once('did-finish-load', async () => {
+    try {
+      const js = (code) => win.webContents.executeJavaScript(code, true);
+      await new Promise((r) => setTimeout(r, 1500));
+      report.checks.serverPort = port;
+      report.checks.quiet = { quietMode: quiet.QUIET, focusable: win.isFocusable(), opacity: win.getOpacity(), focused: win.isFocused() };
+      report.checks.page = await js(`({
+        title: document.title,
+        hasTimeline: !!document.querySelector('#lensBar'),
+        storeMode: typeof fetch === 'function',
+        desktopBridge: typeof window.lifelineDesktop === 'object' && typeof window.lifelineDesktop.onUpdateReady === 'function',
+        safeClose: typeof window.__lifelinePrepareToClose === 'function',
+      })`);
+      report.checks.version = await js(`fetch('api/version').then(r => r.json())`);
+      report.checks.save = await js(`(async () => {
+        const body = { version: 1, updatedAt: 'selftest-' + Date.now(), events: [], layers: [] };
+        const put = await fetch('api/data', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-lifeline-force': '1' }, body: JSON.stringify(body) });
+        const after = await fetch('api/data', { cache: 'no-store' }).then(r => r.json());
+        return { putStatus: put.status, savedBack: after.updatedAt === body.updatedAt };
+      })()`);
+      await js(`window.open('https://github.com/alistotleLB/LifeLine'); 1`);
+      report.checks.linksOpenOutside = opened.slice();
+      report.checks.dataDir = server.DATA_DIR;
+    } catch (err) {
+      report.error = String((err && err.stack) || err);
+    }
+    clearTimeout(timer);
+    done();
+  });
+}

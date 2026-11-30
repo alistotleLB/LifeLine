@@ -1,0 +1,63 @@
+# LifeLine: where things stand
+
+*Updated 30 November 2026*
+
+## Now
+
+- **Version 1.0.0**, the first public Windows release, published on GitHub (alistotleLB/LifeLine). The number lives in `package.json` only; ⋯ → About LifeLine and the bottom of Settings show it. `CHANGELOG.md` lists what each version changed.
+- **Desktop app:** an Electron shell (`electron/`) runs the same server inside the app on port 4767. Memories are saved in `%APPDATA%\LifeLine\data`. The installer (NSIS, per-user) updates itself from GitHub Releases; the portable .exe doesn't. See `docs/ARCHITECTURE.md`.
+- The browser version still works (`Start LifeLine.cmd`, port 4747, `./data`).
+- **Tests:** `npm test` runs the syntax, server and quiet desktop checks; `--only <name>` runs one, and `--built` runs on the built app. Release with the `desktop-release` skill (`npm run publish`).
+- **Your own memories** are still in the browser version's `data/` folder. To move them into the app: ⋯ → Back up everything in the browser version, then ⋯ → Restore from backup… in the app.
+- **Public history:** GitHub has one fresh starting commit (UI-AUDIT.md was reworded so it holds no personal details). The full earlier history is kept only on this computer, in the branch `backup/full-history`. Never push that branch.
+- The UI audit is done and all its findings are applied (see `UI-AUDIT.md`), except #13. Before/after screenshots are in `ui-audit-screens/index.html`, local only.
+
+## Log
+
+- 30 Nov 2026, 1.0.0: Electron 45.5, electron-builder 26.18, electron-updater 6.8. Installer 122 MB, portable 111 MB. Tests: 3/3 passed on the source and on the built app.asar, and the window never came to the front. Codex reviewed the shell; its fixes were applied (save before close, one shutdown path, 127.0.0.1 only, redirect guard, no framing, portable skips updates). Not checked: an older installed copy offering an update (1.0.0 is the first), and Windows logoff with a change not yet saved.
+
+## Version 0.11.0 (30 Nov 2026): no sidebar, layer icons, color codes as dots
+
+- **No sidebar** (Ali's design, plus tweaks). The timeline shows life's structure; the bar under it is for finding and highlighting. Layers and Chapters had no list of their own because the timeline already does all of it (the chapter strip adds, zooms, and edits on double-click or right-click).
+  - **Layers:** "Layers +" sits in the axis's left column when it's 150 px or wider (YEAR/AGE move to its right edge; snapshots keep the old look). Pointing at a layer name shows an eye in place of its count; clicking hides the layer with a toast. Hidden layers are listed as chips beside "+ Add a layer" (`#hiddenRow`); click one to show it.
+  - **The bar under the timeline** (`#lensBar`, `renderLensBar`/`wireLensBar` in app.js): "Color codes ▾" opens the full list (highlight, edit, add); chips highlight a code and right-click edits it; chips that don't fit go behind "+N more"; + adds one. Then People ▾, Tags ▾ (hidden without tags) and Unplaced ▾ with a count (hidden when there are none). Their pop-ups open above the button (`anchor.above` in `positionPopover`). Below 900 px the chips fold into the Color codes menu.
+  - **One kind of highlight:** a color code is now a filter like a person or a tag (`S.filter = { type: 'color', id }`, replacing `S.colorFilter`), so it shows in the filter bar at the top, works with "Play these" and Esc, and only one thing is highlighted at a time.
+  - Search hint: "Search memories, a year or an age". The ☰ slide-out panel for small windows is gone with the sidebar.
+- **Layer icons:** 31 built-in line icons (`GLYPHS` in app.js, drawn in the layer's color). Layers gain a `glyph` field; `icon` still holds a matching emoji so older builds and plain-text lists (dropdowns) still show something. Files without `glyph` get one matched from their emoji, then their name; an emoji with no match stays an emoji. Typing an emoji in the layer form clears the icon.
+- **Two color languages:** a memory's fill is its layer's color (or its own custom fill color); a color code is a small round badge on the memory's top-right corner, in the timeline and in Snapshot. Everywhere else, a round dot means a color code. The memory form's field is now "Color code", with "None" and "Own fill color".
+
+## What the UI audit changed (30 Nov 2026)
+
+- **Readability:** fainter text is now readable in light and dark mode, the interface uses three main text sizes, and red buttons are readable in dark mode.
+- **Small windows and Windows scaling:** button labels turn into icons below 1200 px (the slide-out sidebar this added was removed in 0.11.0). The search box never shrinks below 220 px.
+- **Save warning:** if saving fails for 5 seconds, a red bar explains it in plain words. It goes away with an "All changes saved" message once saving works again.
+- **Memory form:** shows title, layer, dates, notes and photos first. Color, place, people, tags and links sit under "More details", which opens on its own when a memory already uses them. The header and the Discard/Done buttons always stay in view.
+- **Timeline:**
+  - Periods that follow each other share a row; a label cut short shows in full in the tooltip.
+  - Layers on their default size grow into empty space, up to twice as tall.
+  - The ruler has a "Today" label, and no year is cut in half.
+  - Memories can be reached with Tab: Enter opens one, and the menu key gives its right-click menu.
+- **Dialogs:** keyboard focus stays inside an open dialog and returns to where it was afterwards.
+- **Wording:** plain-language Settings text, "Snapshot of your life", no negative ages, an empty map that says how to start, Tips split into sections, and the Snapshot legend lists only colors that are used.
+- **Map:** the thin lines across the oceans are gone (shapes crossing the 180° line are now drawn correctly).
+- **Not changed:** #13, a faded card behind the right-click menu. I couldn't reproduce it in a clean test, so I left it alone.
+
+## Version 0.10.0 (30 Nov 2026): timeline readability
+
+- A period whose name doesn't fit beside it gets a caption (name and dates) under its bar. A layer only gets the extra height when it has a caption.
+- At year zoom, the age you turn that year sits right under each year label. In-between gridlines are fainter.
+- Empty layers no longer grow into spare space, and there is one shared hint instead of one per layer (the layer-specific prompts still show when everything is empty). Hovering a layer shows "+ Layer · year".
+- The main button now says "Add memory".
+- **Countries are places.** The Country layer has `places: "country"` (older files get it for a layer named Country/Countries). Clicking it opens "New country" with a country box instead of the title (picking sets the title and the place). Add memory never offers the Country layer. The place search knows short names (UAE, USA, UK, KSA…). On start-up, country memories without a place get one when their title is exactly a country name, with an Undo toast.
+- Settings → Start over now warns that everything will be deleted and offers "Save a backup file first" (ticked by default). The backup .zip is fully downloaded before anything is erased; if the backup fails, nothing is erased. Undo still works right after.
+- New ⋯ → About LifeLine dialog: icon, version (read from the server), a one-line privacy note, "Created by Ali Chehade Farhat" and a link to https://github.com/alistotleLB/LifeLine (REPO_URL in app.js; the repo doesn't exist until we publish, and the desktop app will need to open the link in the normal browser).
+- Note: the Home layer is tall because its height was set by hand (saved as 110); dragging its bottom edge resets it.
+
+## How to test quietly
+
+`npm test` (desktop window unfocusable and see-through, temp data folder). For the browser version, run test copies with `LIFELINE_PORT=4748 LIFELINE_DATA_DIR=<a temp folder> node server.js` (never `--open`). Look at them in the in-app browser pane, or take screenshots with headless Edge driven over the DevTools protocol. Nothing should open on screen, and your real `data/` folder is never touched.
+
+## Known follow-ups
+
+- `tests/run.cjs` checks the server and the desktop shell, not the UI flows. The UI checks used for the audit (adding a memory, dragging, undo, the save warning, keyboard use, dialog focus) could be added to it.
+- The app isn't code-signed, so Windows SmartScreen warns on first install.
