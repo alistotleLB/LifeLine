@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+/*
+ * README screenshots, taken with headless Edge (nothing opens on screen).
+ *   node tools/screenshots.cjs            all shots into docs/img/
+ *   node tools/screenshots.cjs --only map one shot
+ * Uses the fictional demo life in demo/demo-timeline.json, never your own data.
+ */
+'use strict';
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const OUT = path.join(ROOT, 'docs', 'img');
+const PORT = 4795;
+const DEBUG_PORT = 9335;
+const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const W = 1600;
+const H = 960;
+const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Each shot: a name, optional dark mode, and the steps that set the screen up.
+const SHOTS = require('./screenshot-shots.cjs');
+
+async function main() {
+  fs.mkdirSync(OUT, { recursive: true });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-shots-'));
+  const server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+    env: { ...process.env, LIFELINE_PORT: String(PORT), LIFELINE_DATA_DIR: dataDir },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-edge-'));
+  const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio', '--no-first-run', `--user-data-dir=${profile}`, `--remote-debugging-port=${DEBUG_PORT}`, `--window-size=${W},${H}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  try {
+    await sleep(1500);
+    let target;
+    for (let i = 0; i < 20 && !target; i++) {
+      try {
+        target = (await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`)).json()).find((t) => t.type === 'page');
+      } catch {
+        await sleep(300);
+      }
+    }
+    const cdp = await connect(target.webSocketDebuggerUrl);
+    await cdp('Page.enable');
+    await cdp('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
+    const ev = async (expression) => {
+      const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error(`${expression.slice(0, 80)}: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+      return r.result.value;
+    };
+    const click = async (selector, opts = {}) => {
+      const box = await ev(`(() => { const el = ${typeof selector === 'string' ? `document.querySelector(${JSON.stringify(selector)})` : selector.js}; if (!el) return null; el.scrollIntoView?.({block:'nearest'}); const r = el.getBoundingClientRect(); return { x: r.x + r.width * ${opts.fx ?? 0.5}, y: r.y + r.height / 2 }; })()`);
+      if (!box) throw new Error(`not found: ${selector.js || selector}`);
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+        await cdp('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: opts.double ? 2 : 1 });
+      }
+      await sleep(opts.wait ?? 400);
+    };
+    const key = async (k) => {
+      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: k, text: k.length === 1 ? k : undefined });
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: k });
+      await sleep(400);
+    };
+    const tools = { ev, click, key, sleep, cdp };
+
+    for (const shot of SHOTS) {
+      if (only && only !== shot.name) continue;
+      // Fresh copy of the demo life for every shot.
+      await fetch(`http://127.0.0.1:${PORT}/api/data`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Host: `localhost:${PORT}`, 'x-lifeline-force': '1' },
+        body: fs.readFileSync(path.join(ROOT, 'demo', 'demo-timeline.json')),
+      });
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: shot.dark ? 'dark' : 'light' }] });
+      await cdp('Page.navigate', { url: `http://localhost:${PORT}/` });
+      await sleep(2000);
+      await ev(`localStorage.clear(); 1`);
+      await cdp('Page.navigate', { url: `http://localhost:${PORT}/` });
+      await sleep(2200);
+      await shot.steps(tools);
+      await sleep(shot.settle ?? 700);
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(OUT, `${shot.name}.png`), Buffer.from(data, 'base64'));
+      console.log(`  ✓ ${shot.name}`);
+    }
+  } finally {
+    edge.kill();
+    server.kill();
+  }
+}
+
+function connect(url) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    let id = 0;
+    const pending = new Map();
+    ws.onmessage = (m) => {
+      const msg = JSON.parse(m.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { res, rej } = pending.get(msg.id);
+        pending.delete(msg.id);
+        msg.error ? rej(new Error(msg.error.message)) : res(msg.result);
+      }
+    };
+    ws.onerror = reject;
+    ws.onopen = () =>
+      resolve((method, params = {}) => new Promise((res, rej) => {
+        const n = ++id;
+        pending.set(n, { res, rej });
+        ws.send(JSON.stringify({ id: n, method, params }));
+      }));
+  });
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

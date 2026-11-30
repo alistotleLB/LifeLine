@@ -1,95 +1,114 @@
-# LifeLine
+<p align="center">
+  <img src="docs/img/icon.png" width="110" alt="LifeLine icon">
+</p>
 
-A layered timeline of your life. Add memories whenever they come back to you, color-code them, attach photos, people, places and links, and zoom out to see your whole story at once.
+<h1 align="center">LifeLine</h1>
 
-## Get it
+<p align="center"><b>Your whole life, on one timeline.</b></p>
 
-**Windows:** download `LifeLine-Setup-<version>.exe` from the [latest release](https://github.com/alistotleLB/LifeLine/releases/latest) and open it. LifeLine installs in a few seconds, adds itself to the Start menu and keeps itself up to date. Windows may warn you because the app isn't signed yet: choose **More info**, then **Run anyway**.
+<p align="center">
+  A layered timeline of your life: where you lived, who you loved, what you did and where you went, all side by side.<br>
+  Add memories as they come back to you, then zoom out and see your story whole.<br>
+  Free. Private. Works offline.
+</p>
 
-There is also a portable `.exe` that runs without installing (it doesn't update itself).
+<p align="center">
+  <a href="https://github.com/alistotleLB/LifeLine/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alistotleLB/LifeLine?color=4657d6&label=release"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-4657d6"></a>
+  <img alt="Windows, or any browser" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20any%20browser-444">
+  <img alt="No account, no cloud" src="https://img.shields.io/badge/data-stays%20on%20your%20computer-2e9d6a">
+</p>
 
-### Run it from the source code (any system)
+<p align="center">
+  <a href="https://github.com/alistotleLB/LifeLine/releases/latest"><b>⬇ Download for Windows</b></a> ·
+  <a href="docs/GUIDE.md">User guide</a> ·
+  <a href="#quick-start">Quick start</a>
+</p>
 
-You need [Node.js](https://nodejs.org) 18 or newer. Double-click **`Start LifeLine.cmd`**, or run `npm start` in this folder. The app opens in your browser at <http://localhost:4747>; keep the small black window open while you use it. The browser version needs nothing from the internet, and the world map comes with it.
+<p align="center">
+  <img src="docs/img/01-whole-life.png" alt="LifeLine showing a whole life from 1990 to today: chapters across the top, then layers for countries, homes, education, work and relationships">
+</p>
 
-To run the desktop app from source: `npm install`, then `npm run app`. To build the Windows installer: `npm run dist:win`.
+<p align="center"><sub>Every screenshot shows Maya, a made-up person. Your own timeline never leaves your computer.</sub></p>
 
-## Saving is automatic
+## Why LifeLine
 
-There is no Save button. Every change — each word you type, each photo, each color — is saved to disk within a fraction of a second. The **Saved ✓** badge at the top shows it; if something goes wrong it turns red and keeps retrying.
+You don't remember your life as a list. You remember it in layers. The flat you lived in when you started that job. Who you were dating the summer you moved countries. The year everything changed at once.
 
-Every change can be undone: **Ctrl + Z** goes back step by step, **Ctrl + Y** goes forward again.
+LifeLine puts those layers side by side, like tracks in an editing timeline, so you can finally see what was happening at the same time. Start with whatever comes back first, whether it's a single afternoon or ten years in one city. Dates can be as fuzzy as your memory. Over a few evenings, the story takes shape.
 
-## Where your memories are saved
+It was made by a TV producer who spends his days on edit timelines and wanted one for the thing that matters most.
 
-In the Windows app, everything is in `%APPDATA%\LifeLine\data` (paste that into File Explorer's address bar). The browser version uses the `data` folder next to `server.js`. In both:
+## What you can do
 
-- `data/lifeline.json` — your whole timeline.
-- `data/photos/` — your photos (the originals, plus small thumbnails).
-- `data/backups/` — a copy of the timeline for each day you use LifeLine (the last 30 days).
+- **See your life in layers.** Home, Countries, Education, Work, Relationships, Travel, or any layer you invent, each on its own track and lined up in time.
+- **Keep the details.** A memory can be a moment or a stretch of years, with photos, people, places, tags, notes and links. A year on its own is enough.
+- **Name your chapters.** "Childhood in Lagos", "The London years". Click a chapter to zoom straight to it.
+- **Zoom from a lifetime to a single day.** Scroll, drag, or type `2011`, `age 15` or `June 2011` in the search box.
+- **Follow the people.** Click a person and everything you shared lights up.
+- **See where life took you.** Your map pins every place you've added, from home towns to weekend trips.
+- **Feel the scale of it.** Life in numbers shows your life in weeks, where the time went, and your busiest years.
+- **Take a picture of your whole life.** Snapshot makes one image you can print, frame or send to someone.
+- **Watch it back.** Play turns your life, a chapter or a friendship into a slideshow.
+- **Never lose a thing.** Every change saves instantly, undo goes back step by step, and a daily backup is kept automatically.
 
-Everything stays on this computer. The server only accepts connections from this machine.
+## Screenshots
 
-**To back up everything, use ⋯ → Back up everything.** It downloads one `.zip` file with your timeline and all your photos. **⋯ → Restore from backup…** puts it all back (on this computer or a new one). Copying the whole `data` folder works too.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/02-memory-card.png" alt="A memory card for Grandma's 80th, with people, place, a note and a linked memory"><br><sub><b>Every memory tells its story.</b> People, place, notes, photos and linked memories.</sub></td>
+    <td width="50%"><img src="docs/img/03-your-map.png" alt="Your map: a world map with pins for 23 places"><br><sub><b>Your map.</b> Every place your life has been.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/04-life-in-numbers.png" alt="Your life in numbers: days and weeks lived, busiest year, and a grid of weeks colored by chapter"><br><sub><b>Your life in weeks.</b> Every square is one week, colored by chapter.</sub></td>
+    <td width="50%"><img src="docs/img/05-snapshot.png" alt="Snapshot of your life: the whole timeline as one image"><br><sub><b>Snapshot.</b> Your whole life as one picture, ready to download or copy.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/img/06-dark-mode.png" alt="The timeline in dark mode"><br><sub><b>Dark mode.</b> It follows your Windows setting.</sub></td>
+  </tr>
+</table>
 
-> If you open `public/index.html` directly instead of using `Start LifeLine.cmd`, memories are saved inside that browser only, and photos and the map can’t be used.
+## Download
 
-## How to use it
+Get the latest version from the **[Releases page](https://github.com/alistotleLB/LifeLine/releases/latest)**.
 
-| To… | Do this |
-| --- | --- |
-| Add a memory at a point in time | Click anywhere on a layer |
-| Add a memory quickly | **Add memory** button, or press **N** |
-| See a memory | Click it |
-| Edit a memory | Double-click it (or click it, then **Edit**) |
-| Change color, layer, tags, or duplicate / delete | Right-click the memory |
-| Move a memory to another time or layer | Drag it (Esc while dragging puts it back) |
-| Change when something started or ended | Drag either end of its bar. Drag the end up to today to make it "still ongoing" |
-| Pick several memories | **Shift + click** them, or **Shift + drag** a box around them. Change them together from the bar at the bottom, or drag one to move them all |
-| Undo / redo | **Ctrl + Z** / **Ctrl + Y** — any change, many steps back |
-| Add photos to a memory | In its form: **+ Add photos**, drag pictures onto the form, or paste one. If the memory has no date yet, LifeLine offers the day the photo was taken |
-| Add a batch of photos to the timeline | Drop them on the timeline, or **⋯ → Add photos to the timeline…**. Each lands on the day it was taken; photos taken close together become one memory, named after the place if the phone recorded it |
-| Choose a memory's thumbnail | Click ★ on one of its photos |
-| Say who was there | **People** in a memory's form. Click a person (on a memory, or under **People** in the bar under the timeline) to light up everything you shared |
-| Tag memories | **Tags** in a memory's form, or right-click several at once |
-| Link memories that belong together | **Linked memories** in a memory's form — the link shows on both |
-| Say where it happened | **Place** in a memory's form: type a town or country, or pick a spot on the map |
-| See everywhere your life has been | **⋯ → Your map** |
-| Name the big stretches of your life | **Chapters**: click the strip under the dates, right-click the timeline, or right-click the timeline. Click a chapter to zoom to it; double-click to edit it |
-| Add a link (album, video, article…) | In a memory's form, under **Links** |
-| Make a layer bigger or smaller | Drag the bottom edge of the layer's name, or use **Size** in the layer's settings |
-| Fold a layer into a thin strip | The arrow next to the layer's name (click the strip to open it again) |
-| Move through time | Scroll the mouse wheel over the timeline, drag an empty spot, or **← / →** |
-| Zoom | Hold **Alt** and scroll, or **+ / −** (pinching on a touchpad works too) |
-| Move between layers | Scroll over the layer names, or hold **Shift** and scroll |
-| Find something | Type in the search box: words, people, places, tags — or a time: `2011`, `1990s`, `June 2011`, `age 15`, a chapter's name |
-| See your whole life | **Whole life** button, or **F** |
-| Watch your life as a slideshow | **Play** — all of it, one chapter, one layer, or the times with one person |
-| See your life in numbers | **⋯ → Your life in numbers**: your life in weeks, where the time went, memories by decade |
-| Limit the timeline to certain years | **⋯ → Settings → Timeline starts in / ends in** |
-| Get a picture of your whole life | **Snapshot** → Download PNG or Copy image |
-| Add, rename, recolor, reorder or hide a layer | **Layers +** above the layer names adds one. Click a layer's name to edit it; point at it and click the eye to hide it. Hidden layers wait under the timeline |
-| Mark memories with a meaning | **Color codes** in the bar under the timeline: a code shows as a small dot on the memory. Click one to highlight only those memories; right-click to edit it |
-| Save something you can't date yet | Leave the year empty — it waits in **Unplaced** |
+| You want | Download | Notes |
+|---|---|---|
+| The Windows app (recommended) | `LifeLine-Setup-<version>.exe` | Installs in seconds, adds a Start menu entry and keeps itself up to date |
+| The Windows app with no install | `LifeLine-<version>-portable.exe` | Run it from anywhere, such as a USB stick. It doesn't update itself |
+| Mac, Linux or any browser | The source code | Install [Node.js](https://nodejs.org), then run `npm start` in the folder. See [Developing](docs/DEVELOPING.md) |
 
-Dates can be as fuzzy as your memory: a year alone is fine, month and day are optional, and you can mark dates as approximate. Memories are either **moments** (a dot, or the photo) or **periods of time** (a bar, which can be "still ongoing").
+> **Windows says "Windows protected your PC".** LifeLine isn't code-signed yet, so SmartScreen warns about it like any new app. Click **More info**, then **Run anyway**. All the source code is in this repository.
 
-When you drag, the zoom decides the step: a year at a time when you're zoomed out, then a month, then a day as you zoom in. The label next to your mouse says which. Dragging a year-only memory while zoomed in gives it a month (or day). Hold a memory near the edge of the timeline to scroll further.
+## Quick start
 
-Bigger layers show bigger photo thumbnails and the dates under each title. Labels that would run off the right edge move to the left of their memory.
+1. **Open LifeLine** and add your birthday in **⋯ → Settings**, so every year shows how old you were.
+2. **Start with the big pieces.** Click the Country layer and pick the countries you've lived in. Then add your homes, schools and jobs as periods.
+3. **Click anywhere on a layer** to add a memory at that moment. Or press `N`.
+4. **Name your chapters** on the strip under the years, such as "School years" or "First job".
+5. **Add the details** whenever they come back: photos, people, places, a few lines of notes.
+6. **Step back.** Press `F` to see your whole life, then try Your map, Life in numbers and Play from the `⋯` menu.
 
-Add your birthday in **⋯ → Settings** to see how old you were at every point on the timeline, and to see your life in weeks.
+The full list of everything you can do, with shortcuts, is in the **[user guide](docs/GUIDE.md)**.
 
-## Files
+## Your memories are yours
 
-```
-Start LifeLine.cmd   double-click to run
-server.js            tiny local server that saves to data/
-public/              the app (index.html, app.js, styles.css)
-public/map/          the world map and list of towns (from Natural Earth, public domain)
-data/                your memories and photos (created on first save)
-```
+- **Nothing leaves your computer.** No account, no cloud and no tracking. LifeLine only goes online to check for a new version.
+- **Plain files you own.** Your timeline is one JSON file, and your photos sit in a folder next to it, in `%APPDATA%\LifeLine\data`.
+- **Backups built in.** A copy is kept for each of the last 30 days you used LifeLine. **⋯ → Back up everything** makes one `.zip` with all your memories and photos.
 
-## Licence
+## FAQ
 
-MIT. See [LICENSE](LICENSE). Made by Ali Chehade Farhat.
+**Is it really free?** Yes. It's open source under the MIT license.
+
+**Do I need an account or the internet?** Neither. Everything works offline, the world map included.
+
+**How do I move to a new computer?** Choose **⋯ → Back up everything** for one `.zip` file, then **⋯ → Restore from backup…** on the new computer.
+
+**What if I don't remember the exact date?** Put in what you know. A year alone is fine, and you can mark dates as approximate. Memories you can't date yet wait under **Unplaced**.
+
+**Can I use it on a Mac or Linux?** Yes. Run the browser version from the source code (see [Download](#download)). The Windows app is the easiest way on Windows.
+
+---
+
+<p align="center"><sub>Made by Ali Chehade Farhat · <a href="LICENSE">MIT license</a> · <a href="CHANGELOG.md">What's new</a> · <a href="docs/DEVELOPING.md">Developing</a></sub></p>
