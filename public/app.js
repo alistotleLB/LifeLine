@@ -366,6 +366,8 @@
       endYear: yearOrNull(st.endYear),
     };
     if (out.settings.startYear && out.settings.endYear && out.settings.endYear < out.settings.startYear) out.settings.endYear = null;
+    // The first-run tour: false = it was started but not finished (it starts again). Missing = never auto-start.
+    if (typeof st.tourDone === 'boolean') out.settings.tourDone = st.tourDone;
     if (Array.isArray(d.layers)) {
       out.layers = d.layers
         .filter((l) => l && typeof l === 'object')
@@ -950,7 +952,9 @@
   const canUndo = () => Hist.past.length > 0;
   const canRedo = () => Hist.future.length > 0;
   function restoreState(json) {
+    const tourDone = S.data.settings.tourDone; // Undo never brings the tour back
     S.data = JSON.parse(json);
+    if (tourDone !== undefined) S.data.settings.tourDone = tourDone;
     if (S.filter && S.filter.type === 'color' && !colorById(S.filter.id)) S.filter = null;
     S.multi = new Set([...S.multi].filter((id) => eventById(id)));
     S.data.updatedAt = nowIso();
@@ -1808,6 +1812,7 @@
     const box = $('#colorChips');
     const chips = $$('[data-code]', box);
     const more = $('[data-more]', box);
+    if (!more) return; // the bar isn't drawn yet (the resize watcher fires once at start-up)
     chips.forEach((c) => (c.hidden = false));
     more.hidden = true;
     if (!chips.length || box.scrollWidth <= box.clientWidth + 1) return;
@@ -3360,6 +3365,14 @@
       toast('Add a layer first.');
       return;
     }
+    // During the tour's first step a new memory opens on the Events layer as a moment.
+    if (isNew && tourWantsForm(preset)) {
+      const tl = tourLayer();
+      if (tl) {
+        preset = { ...preset, layerId: tl.id, kind: 'moment' };
+        if (!anchor) anchor = tourAnchor();
+      }
+    }
     let layerId = (ev && ev.layerId) || preset.layerId || S.lastLayerId;
     if (!layerById(layerId)) layerId = (visibleLayers()[0] || S.data.layers[0]).id;
     // Countries are added by clicking the Country layer itself, not with Add memory.
@@ -3369,7 +3382,7 @@
     const countryMode = isCountryLayer(layer);
     const start = ev ? parseD(ev.start) : preset.t != null ? parseD(msToD(preset.t, clickPrecision())) : null;
     const end = ev && ev.end ? parseD(ev.end) : null;
-    const period = ev ? isPeriod(ev) : layer.kind === 'period';
+    const period = ev ? isPeriod(ev) : preset.kind ? preset.kind === 'period' : layer.kind === 'period';
     const sel = ev && ev.hex ? `x:${ev.hex}` : ev && ev.colorId && colorById(ev.colorId) ? `c:${ev.colorId}` : 'layer';
     const customHex = ev && ev.hex ? ev.hex : '#7d8796';
     const serverMode = Store.mode === 'server';
@@ -3444,7 +3457,7 @@
       requestRender();
     }
     form.dataset.kind = period ? 'period' : 'moment';
-    let kindTouched = false;
+    let kindTouched = !!preset.kind;
     wireDateRow(form, 's');
     wireDateRow(form, 'e');
 
@@ -3571,6 +3584,7 @@
       if (!ok && lastErr) toast(`Your last change wasn’t saved — ${lastErr}`);
       else if (isNew && target) {
         const added = target;
+        if (T.on) return; // the tour's own card says where it went
         if (!added.start) toast(`“${added.title}” is waiting in Unplaced`);
         else {
           const ex = extent(added);
@@ -3973,6 +3987,7 @@
     const ti = countryInput || (countryMode ? null : field('title'));
     if (ti) ti.focus();
     if (!isNew) ti.setSelectionRange(ti.value.length, ti.value.length);
+    if (isNew && !countryMode) tourFormOpened(form, () => target);
   }
 
   // ═══════════════════════════════════════════════════════════ memory card
@@ -5490,7 +5505,12 @@
           <div class="modal-actions"><button type="button" class="btn ghost" data-skip>Skip for now</button><span class="sp"></span><button type="submit" class="btn primary">Start my timeline</button></div>
         </form>
       </div>`,
-      { onClose: () => Store.schedule() }
+      {
+        onClose: () => {
+          setTourDone(false);
+          tourStartSoon();
+        },
+      }
     );
     const form = $('form', modalCard);
     wireDateRow(form, 'b');
@@ -5505,9 +5525,11 @@
       S.data.settings.name = $('[name="name"]', form).value.trim();
       S.data.settings.birth = b.s;
       syncBornEvent('');
+      S.data.settings.tourDone = false;
       closeModal(true);
       commit('Set up your timeline');
       fitLife(false);
+      tourStartSoon();
     });
     $('[name="name"]', form).focus();
   }
@@ -6756,6 +6778,7 @@
     else if (act === 'export') exportData();
     else if (act === 'import') $('#importFile').click();
     else if (act === 'help') openHelp();
+    else if (act === 'tour') tourStart();
     else if (act === 'about') openAbout();
     else if (act === 'photos') $('#photoImportFile').click();
     else if (act === 'stats') openStats();
@@ -6822,6 +6845,409 @@
     else Store.refresh();
   });
 
+  // ═══════════════════════════════════════════════════════════ tour (first-run coaching)
+  // A calm, learn-by-doing walk through adding a first memory. A ring spotlights one real control and a
+  // small card says what to do; a step finishes when she does it (or presses Next). Esc or "Skip tour"
+  // ends it at once. Clicks outside what the step needs do nothing, so she can't get lost.
+  // Saved as settings.tourDone: false = started but not finished (starts again at start-up), true = done.
+  // Tests: window.__lifelineTour, and #tour[data-step] (the DOM contract is in tests/).
+  const tourEl = $('#tour');
+  const tourDim = $('#tourDim');
+  const tourRing = $('#tourRing');
+  const tourCard = $('#tourCard');
+  const TOUR_STEPS = ['add', 'title', 'year', 'done', 'memory', 'whole', 'finish'];
+  const TOUR_FORM_STEPS = ['title', 'year', 'done'];
+  const T = { on: false, step: null, form: null, getTarget: null, evId: null, unplaced: false, wait: false, raf: 0, key: '', entry: 0 };
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+  function setTourDone(v) {
+    if (!S.data || S.data.settings.tourDone === v) return;
+    S.data.settings.tourDone = v;
+    S.data.updatedAt = nowIso();
+    if (Hist.cur != null) Hist.cur = stateOf(); // not an Undo step
+    Store.schedule();
+  }
+  // The layer a tour memory goes on: Events, else the first visible layer that isn't Country.
+  function tourLayer() {
+    const ok = S.data.layers.filter((l) => !isCountryLayer(l));
+    const vis = ok.filter((l) => !l.hidden);
+    return vis.find((l) => /^\s*events?\s*$/i.test(l.name)) || vis[0] || ok[0] || null;
+  }
+  const tourWantsForm = (preset) => T.on && T.step === 'add' && !(preset && preset.layerId);
+  // In a narrow window the form opens at the left so the card fits beside it.
+  const tourAnchor = () => (innerWidth >= 1180 ? null : { x: 0, y: 0 });
+
+  function tourCopy(step) {
+    const ev = T.evId ? eventById(T.evId) : null;
+    const name = ev ? ev.title : '';
+    switch (step) {
+      case 'add':
+        return { title: 'Start a memory', body: 'Think of a day you’d like to remember. Then click Add memory.' };
+      case 'title':
+        return { title: 'What do you remember?', body: 'Type a short name for it, like “Sunday lunch with Mum”. A few words are enough.', next: 'Next' };
+      case 'year':
+        return { title: 'About what year?', body: 'Type the year it happened. Your best guess is fine.', next: 'Next', alt: true };
+      case 'done':
+        return T.form && !$('[name="sy"]', T.form).value.trim()
+          ? { title: 'Almost there', body: 'Your words are already saved. Click Done to close this form. Your memory will wait in Unplaced.' }
+          : { title: 'Almost there', body: 'Your words are already saved. Click Done to close this form and see your timeline.' };
+      case 'memory':
+        return T.unplaced
+          ? { title: 'Kept safe for later', body: `“${name}” is waiting in Unplaced. You can give it a year whenever you remember.`, next: 'Next' }
+          : { title: 'There it is', body: `“${name}” is now on your timeline. Later, you can click it to read it or change it.`, next: 'Next' };
+      case 'whole':
+        return { title: 'Never get lost', body: 'Whole life always brings you back to your full timeline. Click Whole life now.' };
+      default:
+        return {
+          title: 'You’re all set',
+          body: 'Add memories whenever they come back to you, in any order. To see this tour again, open the ⋯ menu and choose “Show me around”.',
+          next: 'Finish',
+        };
+    }
+  }
+
+  function tourTarget(step) {
+    const f = T.form && T.form.isConnected ? T.form : null;
+    switch (step) {
+      case 'add': return $('#addBtn');
+      case 'title': return f && $('.title-in', f);
+      case 'year': return f && $('[name="sy"]', f);
+      case 'done': return f && $('button[type="submit"]', f);
+      case 'memory': return T.unplaced ? $('#unplacedBtn') : T.evId ? lanesSvg.querySelector(`[data-ev="${CSS.escape(T.evId)}"]`) : null;
+      case 'whole': return $('#fitBtn');
+      default: return null;
+    }
+  }
+  const tourShown = (el) => !!el && el.isConnected && !el.closest('[hidden]') && el.getClientRects().length > 0;
+  function tourNote(msg) {
+    const p = $('.tour-note', tourCard);
+    p.textContent = msg || '';
+    p.hidden = !msg;
+  }
+  const tourTitleVal = () => (T.form ? $('.title-in', T.form).value.trim() : '');
+
+  function tourStart() {
+    if (!S.data) return;
+    menu.hidden = true;
+    hideTooltip();
+    T.on = true;
+    T.form = null;
+    T.getTarget = null;
+    T.evId = null;
+    T.key = '';
+    if (!pop.hidden) closePopover(); // saves an open form
+    if (!T.raf) T.raf = requestAnimationFrame(tourFrame);
+    tourGo('add');
+  }
+  // After the Welcome dialog (or at start-up), once the current click or start-up has finished.
+  function tourStartSoon() {
+    setTimeout(() => {
+      if (!T.on && S.data && S.data.settings.tourDone === false) tourStart();
+    }, 0);
+  }
+  function tourEnd(how) {
+    if (!T.on) return;
+    T.on = false;
+    T.step = null;
+    T.form = null;
+    T.getTarget = null;
+    T.wait = false;
+    T.entry++;
+    cancelAnimationFrame(T.raf);
+    T.raf = 0;
+    const hadFocus = tourCard.contains(document.activeElement);
+    tourEl.hidden = true;
+    delete tourEl.dataset.step;
+    if (hadFocus) document.activeElement.blur();
+    setTourDone(true);
+    if (how === 'skip') toast('Tour closed. You can find it again in the ⋯ menu.');
+  }
+
+  async function tourGo(step) {
+    if (!T.on) return;
+    const n = ++T.entry;
+    T.step = step;
+    tourEl.dataset.step = step;
+    T.key = '';
+    tourNote('');
+    if (step === 'add') {
+      T.evId = null;
+      T.unplaced = false;
+      const l = tourLayer();
+      if (!l) {
+        // Nowhere to put a memory.
+        tourEnd('quiet');
+        return toast('Add a layer first. Then choose “Show me around” in the ⋯ menu.');
+      }
+      if (l.hidden) {
+        l.hidden = false; // her memory must land somewhere she can see
+        commit(`Show the “${l.name}” layer`);
+      }
+    }
+    if (step === 'memory') {
+      const ev = T.evId ? eventById(T.evId) : null;
+      T.unplaced = !!ev && !ev.start;
+      T.wait = true; // hidden while her memory comes into view
+      try {
+        if (ev && ev.start) await tourReveal(ev);
+        await nextFrame();
+        await nextFrame();
+      } finally {
+        if (n === T.entry) T.wait = false;
+      }
+      if (n !== T.entry || !T.on) return;
+    }
+    const target = step === 'finish' ? null : tourTarget(step);
+    if (step !== 'finish' && !tourShown(target)) {
+      // A missing or hidden control: move on rather than hang.
+      if (step === 'add') return tourEnd('quiet');
+      return tourGo(TOUR_STEPS[TOUR_STEPS.indexOf(step) + 1]);
+    }
+    const c = tourCopy(step);
+    $('.tour-progress', tourCard).textContent = `Step ${TOUR_STEPS.indexOf(step) + 1} of ${TOUR_STEPS.length}`;
+    $('.tour-title', tourCard).textContent = c.title;
+    $('.tour-body', tourCard).textContent = c.body;
+    const next = $('[data-tour="next"]', tourCard);
+    next.hidden = !c.next;
+    next.textContent = c.next || 'Next';
+    $('[data-tour="alt"]', tourCard).hidden = !c.alt;
+    $('[data-tour="skip"]', tourCard).hidden = step === 'finish';
+    if (TOUR_FORM_STEPS.includes(step)) target.scrollIntoView({ block: 'nearest' });
+    // Move focus only when she is on the card (she just pressed Next) or it was lost — never out of a field.
+    const a = document.activeElement;
+    const inCard = tourCard.contains(a);
+    const lost = !a || a === document.body || !a.isConnected;
+    tourLayout(); // show the card first, so it can take focus
+    if ((step === 'year' || step === 'done') && inCard) target.focus({ preventScroll: true });
+    else if (step === 'whole' && (inCard || lost)) target.focus({ preventScroll: true });
+    else if (['memory', 'finish'].includes(step) && (inCard || lost)) next.focus({ preventScroll: true });
+    tourLayout();
+  }
+
+  // Brings her new memory into view without opening anything.
+  async function tourReveal(ev) {
+    const ex = extent(ev);
+    const span = S.view.end - S.view.start;
+    const m = span * 0.08;
+    if (ex.a < S.view.start + m || ex.b > S.view.end - m) {
+      let target;
+      if (ex.b - ex.a < span * 0.7) {
+        const c = (ex.a + ex.b) / 2;
+        target = { start: c - span / 2, end: c + span / 2 };
+      } else {
+        const pad = (ex.b - ex.a) * 0.2;
+        target = { start: ex.a - pad, end: ex.b + pad };
+      }
+      await animateTo(target);
+    }
+    render();
+    const el = lanesSvg.querySelector(`[data-ev="${CSS.escape(ev.id)}"]`);
+    if (!el) return;
+    const wr = lanesWrap.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < wr.top || r.bottom > wr.bottom) lanesWrap.scrollTop += r.top - wr.top - wr.height / 3;
+  }
+
+  // Keeps the ring and card on their target as things move (resize, scrolling, the form moving).
+  function tourFrame() {
+    T.raf = T.on ? requestAnimationFrame(tourFrame) : 0;
+    tourLayout();
+  }
+  function tourLayout() {
+    if (!T.on) return;
+    const paused = !modal.hidden || T.wait; // a dialog is open: step aside until it closes
+    if (paused) {
+      if (!tourEl.hidden) tourEl.hidden = true;
+      T.key = '';
+      return;
+    }
+    if (tourEl.hidden) {
+      tourEl.classList.add('snap'); // appear in place, no glide from the old spot
+      tourEl.hidden = false;
+      requestAnimationFrame(() => requestAnimationFrame(() => tourEl.classList.remove('snap')));
+    }
+    const target = T.step === 'finish' ? null : tourTarget(T.step);
+    const r = tourShown(target) ? target.getBoundingClientRect() : null;
+    const formStep = TOUR_FORM_STEPS.includes(T.step);
+    const pr = formStep && !pop.hidden ? pop.getBoundingClientRect() : null;
+    const box = (b) => (b ? [b.left, b.top, b.width, b.height].map(Math.round).join(',') : '-');
+    const key = `${T.step}|${innerWidth}x${innerHeight}|${box(r)}|${box(pr)}|${tourCard.offsetWidth}x${tourCard.offsetHeight}`;
+    if (key === T.key) return;
+    T.key = key;
+    const vw = innerWidth;
+    const vh = innerHeight;
+    // The ring: a few pixels around the control, kept on screen.
+    if (r) {
+      const pad = 5;
+      const L = clamp(r.left - pad, 2, vw - 6);
+      const Tp = clamp(r.top - pad, 2, vh - 6);
+      const R = clamp(r.right + pad, L + 4, vw - 2);
+      const B = clamp(r.bottom + pad, Tp + 4, vh - 2);
+      Object.assign(tourRing.style, { left: `${L}px`, top: `${Tp}px`, width: `${R - L}px`, height: `${B - Tp}px` });
+      tourRing.hidden = false;
+      // The dim has a hole over the control. The memory form sits above the dim, so it is never dimmed.
+      if (formStep) Object.assign(tourDim.style, { left: `${vw / 2}px`, top: `${vh / 2}px`, width: '0px', height: '0px' });
+      else Object.assign(tourDim.style, { left: `${L}px`, top: `${Tp}px`, width: `${R - L}px`, height: `${B - Tp}px` });
+    } else {
+      tourRing.hidden = true;
+      Object.assign(tourDim.style, { left: `${vw / 2}px`, top: `${vh / 2}px`, width: '0px', height: '0px' });
+    }
+    tourPlaceCard(r, pr);
+  }
+  // The card goes beside the form, or below / above / beside the control — never over it, never off screen.
+  function tourPlaceCard(r, pr) {
+    const vw = innerWidth;
+    const vh = innerHeight;
+    const m = 12;
+    const gap = 18;
+    const cw = tourCard.offsetWidth;
+    const ch = tourCard.offsetHeight;
+    const fit = (x, y) => ({ x: clamp(x, m, Math.max(m, vw - cw - m)), y: clamp(y, m, Math.max(m, vh - ch - m)) });
+    let best;
+    if (!r) best = fit((vw - cw) / 2, (vh - ch) / 2);
+    else {
+      const avoid = { l: r.left - 10, t: r.top - 10, r: r.right + 10, b: r.bottom + 10 };
+      const cands = [];
+      if (pr) {
+        const pb = { l: pr.left, t: pr.top, r: pr.right, b: pr.bottom };
+        cands.push({ ...fit(pr.right + gap, r.top - 24), not: pb }, { ...fit(pr.left - gap - cw, r.top - 24), not: pb });
+      }
+      const cx = r.left + r.width / 2 - cw / 2;
+      const cy = r.top + r.height / 2 - ch / 2;
+      cands.push(fit(cx, r.bottom + gap), fit(cx, r.top - gap - ch), fit(r.right + gap, cy), fit(r.left - gap - cw, cy));
+      const over = (p, b) => Math.max(0, Math.min(p.x + cw, b.r) - Math.max(p.x, b.l)) * Math.max(0, Math.min(p.y + ch, b.b) - Math.max(p.y, b.t));
+      let bestO = Infinity;
+      for (const p of cands) {
+        const o = over(p, avoid) * 4 + (p.not ? over(p, p.not) : 0);
+        if (o === 0) {
+          best = p;
+          break;
+        }
+        if (o < bestO) {
+          bestO = o;
+          best = p;
+        }
+      }
+    }
+    tourCard.style.left = `${Math.round(best.x)}px`;
+    tourCard.style.top = `${Math.round(best.y)}px`;
+  }
+
+  // The memory form tells the tour when it opens; the tour watches for it to close.
+  function tourFormOpened(form, getTarget) {
+    if (!T.on || T.step !== 'add') return;
+    T.form = form;
+    T.getTarget = getTarget;
+    form.addEventListener('input', (e) => {
+      if (T.form !== form) return;
+      if (T.step === 'title' && e.target.matches('.title-in') && tourTitleVal()) tourNote('');
+      if (T.step === 'year' && e.target.matches('[name="sy"]')) tourNote('');
+    });
+    // She moved on to the year by herself: follow her.
+    form.addEventListener('focusin', (e) => {
+      if (T.form === form && T.step === 'title' && e.target.matches('[name="sy"]') && tourTitleVal()) tourGo('year');
+    });
+    tourGo('title');
+  }
+  new MutationObserver(() => {
+    if (!T.on || !T.form || (!pop.hidden && pop.contains(T.form))) return;
+    const ev = T.getTarget ? T.getTarget() : null;
+    T.form = null;
+    T.getTarget = null;
+    if (!TOUR_FORM_STEPS.includes(T.step)) return;
+    if (ev && eventById(ev.id)) {
+      T.evId = ev.id;
+      tourGo('memory'); // saved (even if Done came early)
+    } else tourGo('add'); // closed with nothing saved: start again
+  }).observe(pop, { attributes: true, attributeFilter: ['hidden'], childList: true });
+  // A dialog opening or closing hides or shows the tour straight away (not only on the next frame).
+  new MutationObserver(() => tourLayout()).observe(modal, { attributes: true, attributeFilter: ['hidden'] });
+  window.addEventListener('resize', () => tourLayout());
+  // Year check for "Next" on the year step. Keeps what she typed and says what's wrong.
+  function tourYearProblem() {
+    const yi = $('[name="sy"]', T.form);
+    if (yi.validity && yi.validity.badInput) return 'That doesn’t look like a year. Try four numbers, like 1975.';
+    const v = yi.value.trim();
+    if (!v) return 'Type a year, or choose “I don’t remember”.';
+    const y = Number(v);
+    if (!Number.isInteger(y) || y < 1800 || y > 2200) return 'LifeLine needs a year between 1800 and 2200. Try four numbers, like 1975.';
+    return '';
+  }
+
+  tourCard.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tour]');
+    if (!b || !T.on) return;
+    const act = b.dataset.tour;
+    if (act === 'skip') return tourEnd('skip');
+    if (act === 'alt' && T.step === 'year' && T.form) {
+      // "I don't remember": no year. It waits in Unplaced.
+      ['sy', 'sm', 'sd'].forEach((n) => ($(`[name="${n}"]`, T.form).value = ''));
+      $('[name="sm"]', T.form).dispatchEvent(new Event('change', { bubbles: true }));
+      return tourGo('done');
+    }
+    if (act !== 'next') return;
+    if (T.step === 'title') {
+      if (!tourTitleVal()) return tourNote('Type a few words first.');
+      return tourGo(T.form && !tourYearProblem() ? 'done' : 'year'); // she already gave a year
+    }
+    if (T.step === 'year') {
+      const p = T.form ? tourYearProblem() : '';
+      if (p) return tourNote(p);
+      return tourGo('done');
+    }
+    if (T.step === 'memory') return tourGo('whole');
+    if (T.step === 'whole') return tourGo('finish');
+    if (T.step === 'finish') return tourEnd('finish');
+  });
+  // Whole life really works; using it finishes the step.
+  $('#fitBtn').addEventListener('click', () => {
+    if (T.on && T.step === 'whole' && modal.hidden) tourGo('finish');
+  });
+
+  // Clicks on the dimmed background do nothing. Only what the step needs can be used.
+  function tourAllowed(t) {
+    if (!(t instanceof Element)) return true;
+    if (t.closest('#tourCard, #toast, .modal, .lightbox, .player')) return true;
+    if (T.step === 'add') return !!t.closest('#addBtn');
+    if (TOUR_FORM_STEPS.includes(T.step)) return !!t.closest('#popover');
+    if (T.step === 'whole') return !!t.closest('#fitBtn');
+    return false;
+  }
+  function tourGuard(e) {
+    if (!T.on || !modal.hidden) return;
+    // Pressing the card must not count as a click outside the open form (which would close it).
+    if (e.type === 'pointerdown' && e.target instanceof Element && e.target.closest('#tourCard')) return e.stopPropagation();
+    if (tourAllowed(e.target)) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+  }
+  ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu'].forEach((t) => window.addEventListener(t, tourGuard, true));
+  window.addEventListener('wheel', tourGuard, { capture: true, passive: false });
+  // Esc ends the coaching at once and leaves an open form alone.
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!T.on || !modal.hidden || !lb.hidden || !playerEl.hidden) return;
+      if (e.key !== 'Escape') {
+        // The app's one-key shortcuts stay quiet during the tour; typing in the form and Tab still work.
+        if (e.key !== 'Tab' && !tourAllowed(e.target)) e.stopPropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      tourEnd('skip');
+    },
+    true
+  );
+
+  window.__lifelineTour = {
+    start: () => tourStart(),
+    stop: () => tourEnd('quiet'),
+    get step() {
+      return T.on ? T.step : null;
+    },
+  };
+
   // ═══════════════════════════════════════════════════════════ start
   async function init() {
     let raw = null;
@@ -6866,7 +7292,10 @@
     } else {
       setSaveStatus('saved');
       if (first) openWelcome();
-      else placeCountries();
+      else {
+        placeCountries();
+        if (S.data.settings.tourDone === false) tourStartSoon(); // she closed LifeLine mid-tour
+      }
     }
   }
 

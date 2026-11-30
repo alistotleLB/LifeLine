@@ -25,9 +25,18 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 - `quiet.cjs` is the test-only quiet mode: `LIFELINE_TEST_QUIET=1` in a dev run makes the window unfocusable, see-through and click-through. Packaged builds ignore it.
 - `LIFELINE_TEST_REPORT=<file>`, in dev runs only, makes the app check itself, write a JSON report and quit. `tests/run.cjs` uses this.
 
+## The first-run tour
+
+- Lives in the "tour" section near the end of `public/app.js`, with `#tour` (`#tourDim`, `#tourRing`, `#tourCard`) in `index.html` and a block at the end of `styles.css`.
+- Steps: `add, title, year, done, memory, whole, finish`, shown as `#tour[data-step]`. `tourGo(step)` enters a step and skips one whose control is missing; `tourLayout` keeps the ring and card on the control every frame.
+- It starts when the Welcome dialog closes, at start-up when the saved file has `settings.tourDone === false`, and from ⋯ → Show me around. Finishing or skipping sets `tourDone` to true. That change is not an Undo step.
+- While it runs, `tourGuard` (capture phase on `window`) swallows clicks and one-key shortcuts outside what the step needs. The memory form tells the tour it opened (`tourFormOpened`), and a watcher on `#popover` sees it close.
+- It hides while a dialog is open. The dim sits under the memory form (z 59), the ring and card above it (70/71), below dialogs and the toast.
+- `window.__lifelineTour` (`start`, `stop`, `step`) is for tests.
+
 ## Building and releasing
 
-- `npm test` runs the syntax, server and quiet desktop checks; `--only <name>` runs one, and `--built` runs the desktop check on the built `app.asar`.
+- `npm test` runs the syntax, server, tour (headless Edge, `tests/browser.cjs`) and quiet desktop checks; `--only <name>` runs one, and `--built` runs the desktop check on the built `app.asar`.
 - `npm run dist:win` builds `release/LifeLine-Setup-<v>.exe` (NSIS, per-user, auto-updating), `LifeLine-<v>-portable.exe` and `latest.yml`.
 - `npm run publish` (or `-- --draft`) refuses to run with uncommitted or unpushed work, then builds and uploads to GitHub Releases (alistotleLB/LifeLine).
 - `build/icon.png` is drawn from `public/icon.svg` (512 px, rendered with headless Edge).

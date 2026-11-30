@@ -7,10 +7,19 @@
 - **Version 1.0.0**, the first public Windows release, published on GitHub (alistotleLB/LifeLine). The number lives in `package.json` only; ⋯ → About LifeLine and the bottom of Settings show it. `CHANGELOG.md` lists what each version changed.
 - **Desktop app:** an Electron shell (`electron/`) runs the same server inside the app on port 4767. Memories are saved in `%APPDATA%\LifeLine\data`. The installer (NSIS, per-user) updates itself from GitHub Releases; the portable .exe doesn't. See `docs/ARCHITECTURE.md`.
 - The browser version still works (`Start LifeLine.cmd`, port 4747, `./data`).
-- **Tests:** `npm test` runs the syntax, server and quiet desktop checks; `--only <name>` runs one, and `--built` runs on the built app. Release with the `desktop-release` skill (`npm run publish`).
+- **Tests:** `npm test` runs the syntax, server, tour (headless Edge, `tests/browser.cjs`) and quiet desktop checks; `--only <name>` runs one, and `--built` runs on the built app. Release with the `desktop-release` skill (`npm run publish`).
 - **Your own memories** are still in the browser version's `data/` folder. To move them into the app: ⋯ → Back up everything in the browser version, then ⋯ → Restore from backup… in the app.
 - **Public history:** GitHub has one fresh starting commit (UI-AUDIT.md was reworded so it holds no personal details). The full earlier history is kept only on this computer, in the branch `backup/full-history`. Never push that branch.
 - The UI audit is done and all its findings are applied (see `UI-AUDIT.md`), except #13. Before/after screenshots are in `ui-audit-screens/index.html`, local only.
+
+## Version 1.2.0 (30 Nov 2026, committed, not released): the first-run tour
+
+- **What it is:** right after the Welcome dialog, a seven-step tour teaches by doing: click Add memory, name it, give a year (or "I don’t remember"), press Done, see it on the timeline, try Whole life, finish. A ring marks the one control to use and a card says what to do. Clicks anywhere else do nothing, so nobody gets lost. Esc or "Skip tour" ends it. ⋯ → Show me around replays it.
+- **Who made what:** Codex (Astra) designed the steps and wording and reviewed the result; an Opus helper built it; a Sonnet helper wrote the headless check.
+- **Saved file:** `settings.tourDone` (false = started, true = finished or skipped). Files without it never start the tour, so existing timelines are left alone.
+- **Tests:** new `tour` check (`npm test -- --only tour`, headless Edge, `--shots <folder>` saves a picture of each step). `tests/browser.cjs` is a reusable headless driver, so the other UI flows in "Known follow-ups" can be added the same way.
+- Also fixed: an error on every start-up in the color-code chips (`fitChips` ran before the bar was drawn).
+- Not checked: Windows display scaling above 100%, screen readers, and the tour inside the installed app (the desktop check only confirms the app still starts).
 
 ## Log
 

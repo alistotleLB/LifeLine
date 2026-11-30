@@ -3,7 +3,9 @@
  * LifeLine checks. Nothing opens on screen and your real data is never touched.
  *
  *   npm test                         every check
- *   npm test -- --only server        one check (syntax, server, desktop)
+ *   npm test -- --only server        one check (syntax, server, tour, desktop)
+ *   npm test -- --only tour --shots <folder>
+ *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
  *                                    (release/win-unpacked/resources/app.asar)
  */
@@ -18,6 +20,7 @@ const ROOT = path.join(__dirname, '..');
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const BUILT = args.includes('--built');
+const SHOTS = args.includes('--shots') ? path.resolve(args[args.indexOf('--shots') + 1]) : null;
 const VERSION = require('../package.json').version;
 
 const results = [];
@@ -30,7 +33,7 @@ function expect(cond, msg) {
 
 // ---------- syntax ----------
 async function syntax() {
-  for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'public/app.js', 'scripts/publish.cjs']) {
+  for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'public/app.js', 'scripts/publish.cjs', 'tests/browser.cjs']) {
     execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
   }
 }
@@ -134,8 +137,185 @@ async function desktop() {
   expect(!/electron|lifeline/i.test(front), `LifeLine came to the front (seen: ${front})`);
 }
 
+// ---------- tour (headless Edge, nothing opens on screen) ----------
+const STEPS = ['add', 'title', 'year', 'done', 'memory', 'whole', 'finish'];
+async function tour() {
+  const browser = require('./browser.cjs');
+  const TITLE = 'Our first flat';
+  const YEAR = '1999';
+  const readSaved = (dir) => {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, 'lifeline.json'), 'utf8')); } catch { return null; }
+  };
+  const waitSaved = async (dir, test, what, ms = 6000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const d = readSaved(dir);
+      if (d && test(d)) return d;
+      await browser.sleep(100);
+    }
+    throw new Error(`the saved file never showed: ${what}`);
+  };
+  const tourDone = (d) => d.settings && d.settings.tourDone;
+  const noErrors = (b, label) => expect(!b.errors.length, `${label}: the page reported errors: ${b.errors.join(' | ').slice(0, 400)}`);
+  const tourHidden = (b) => b.waitFor(`document.querySelector('#tour').hidden`, 4000).catch(() => { throw new Error('the tour did not close'); });
+  const visibleStep = (b, step, ms = 5000) =>
+    b.waitFor(`!document.querySelector('#tour').hidden && document.querySelector('#tour').dataset.step === ${JSON.stringify(step)}`, ms)
+      .catch(async () => { throw new Error(`the tour did not reach the "${step}" step (it is on "${await b.ev(`document.querySelector('#tour').hidden ? 'nothing' : document.querySelector('#tour').dataset.step`)}")`); });
+  // The card must sit fully on screen and stay clear of the spotlight ring.
+  const GEOM = `(() => {
+    const c = document.querySelector('#tourCard').getBoundingClientRect();
+    const ringEl = document.querySelector('#tourRing');
+    const r = ringEl.getBoundingClientRect();
+    const cs = getComputedStyle(ringEl);
+    const ringShown = r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+    const inside = c.left >= -0.5 && c.top >= -0.5 && c.right <= innerWidth + 0.5 && c.bottom <= innerHeight + 0.5 && c.width > 0;
+    const overlap = ringShown && c.left < r.right && c.right > r.left && c.top < r.bottom && c.bottom > r.top;
+    return { inside, overlap, card: [c.left, c.top, c.right, c.bottom].map(Math.round), ring: ringShown ? [r.left, r.top, r.right, r.bottom].map(Math.round) : null, vp: [innerWidth, innerHeight] };
+  })()`;
+  async function atStep(b, step, shotFile) {
+    await visibleStep(b, step);
+    const n = STEPS.indexOf(step) + 1;
+    expect(await b.ev(`document.querySelector('#tourCard .tour-progress').textContent.includes('Step ${n} of 7')`), `the "${step}" step does not say "Step ${n} of 7"`);
+    // The card may slide into place, so give its position a moment to settle.
+    let g;
+    for (let i = 0; i < 20; i++) {
+      g = await b.ev(GEOM);
+      if (g.inside && !g.overlap) break;
+      await browser.sleep(100);
+    }
+    expect(g.inside, `at the "${step}" step the tour card runs off the screen: ${JSON.stringify(g)}`);
+    expect(!g.overlap, `at the "${step}" step the tour card covers the highlighted spot: ${JSON.stringify(g)}`);
+    if (SHOTS && shotFile) await b.shot(path.join(SHOTS, `${shotFile}.png`));
+  }
+  async function startFresh(b) {
+    await b.waitFor(`document.querySelector('#modalCard [data-skip]')`, 8000).catch(() => { throw new Error('the Welcome box did not appear on a new data folder'); });
+    expect(await b.ev(`/Start my timeline/.test(document.querySelector('#modalCard button[type="submit"]')?.textContent || '')`), 'the Welcome box has no "Start my timeline" button');
+    await b.click('#modalCard [data-skip]');
+    await b.waitFor(`document.querySelector('#modal').hidden || !document.querySelector('#modalCard [data-skip]')`, 3000).catch(() => { throw new Error('"Skip for now" did not close the Welcome box'); });
+  }
+  const next = (b) => b.click('[data-tour="next"]');
+  async function openForm(b) {
+    await b.click('#addBtn');
+    await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('"Add" did not open the memory form'); });
+  }
+  async function toTitle(b) {
+    await startFresh(b);
+    await visibleStep(b, 'add');
+    await openForm(b);
+    await visibleStep(b, 'title');
+  }
+  async function typeTitle(b) {
+    await b.click('.ev-form [name="title"]');
+    await b.type(TITLE);
+  }
+
+  // ----- run 1: the full walk at 1400x900 -----
+  {
+    const b = await browser.open({ width: 1400, height: 900 });
+    try {
+      await startFresh(b);
+      await atStep(b, 'add', 'tour-1-add');
+      await waitSaved(b.dataDir, (d) => d.settings && d.settings.tourDone === false, 'tourDone false after Welcome closed');
+      await openForm(b);
+      await atStep(b, 'title', 'tour-2-title');
+
+      // Clicking the dimmed background must not close the form or move the tour on.
+      await b.click({ x: 6, y: 900 - 6 });
+      await browser.sleep(300);
+      expect(await b.ev(`!!document.querySelector('form.ev-form')`), 'clicking the dimmed background closed the memory form');
+      expect(await b.ev(`document.querySelector('#tour').dataset.step === 'title' && !document.querySelector('#tour').hidden`), 'clicking the dimmed background changed the tour step');
+
+      // A blank title is refused.
+      await next(b);
+      await browser.sleep(300);
+      expect(await b.ev(`document.querySelector('#tour').dataset.step === 'title'`), 'Next moved on although the title was blank');
+      expect(await b.ev(`(() => { const n = document.querySelector('#tourCard .tour-note'); return !!n && !n.hidden && getComputedStyle(n).display !== 'none' && n.textContent.trim().length > 0; })()`), 'a blank title gave no note');
+
+      await typeTitle(b);
+      await next(b);
+      await atStep(b, 'year', 'tour-3-year');
+      expect(await b.ev(`!!document.querySelector('#tourCard [data-tour="alt"]')`), 'the year step has no "I don’t remember" button');
+      await b.click('.ev-form .yr');
+      await b.type(YEAR);
+      await next(b);
+      await atStep(b, 'done', 'tour-4-done');
+      await b.click('.ev-form button[type="submit"]');
+      await b.waitFor(`!document.querySelector('form.ev-form')`, 4000).catch(() => { throw new Error('the memory form did not close after Done'); });
+      await atStep(b, 'memory', 'tour-5-memory');
+      expect(await b.ev(`document.querySelector('#tourCard .tour-body').textContent.includes(${JSON.stringify(TITLE)})`), 'the memory step does not show the title that was typed');
+      expect(await b.ev(`!!document.querySelector('#lanes [data-ev]')`), 'no memory appears on the timeline');
+      await next(b);
+      await atStep(b, 'whole', 'tour-6-whole');
+      await b.click('#fitBtn');
+      await atStep(b, 'finish', 'tour-7-finish');
+      expect(await b.ev(`/finish/i.test(document.querySelector('[data-tour="next"]').textContent)`), 'the last step button is not called Finish');
+      await next(b);
+      await tourHidden(b);
+
+      const d = await waitSaved(b.dataDir, (x) => tourDone(x) === true && (x.events || []).some((e) => e.title === TITLE), 'the memory and tourDone true');
+      const saved = d.events.find((e) => e.title === TITLE);
+      expect(JSON.stringify(saved).includes(YEAR), `the saved memory does not have the year ${YEAR}: ${JSON.stringify(saved).slice(0, 200)}`);
+
+      await b.reload();
+      await browser.sleep(1200);
+      expect(await b.ev(`document.querySelector('#tour').hidden`), 'the tour started again after it was finished');
+
+      // Replay from the menu, then skip.
+      await b.click('#menuBtn');
+      await b.waitFor(`document.querySelector('#menu [data-act="tour"]')`, 3000).catch(() => { throw new Error('the menu has no "Show me around" item'); });
+      await b.click('#menu [data-act="tour"]');
+      await atStep(b, 'add');
+      await b.click('[data-tour="skip"]');
+      await tourHidden(b);
+      expect(await b.ev(`(() => { const t = document.querySelector('#toast'); return !!t && !t.hidden && t.textContent.trim().length > 0; })()`), 'no message appeared after skipping the tour');
+      noErrors(b, 'full walk');
+    } finally {
+      await b.close();
+    }
+  }
+
+  // ----- run 2: a small window, Esc, reload -----
+  {
+    const b = await browser.open({ width: 800, height: 560 });
+    try {
+      await toTitle(b);
+      await atStep(b, 'title', 'tour-small-2-title');
+      const covers = await b.ev(`(() => { const c = document.querySelector('#tourCard').getBoundingClientRect(); const i = document.querySelector('.ev-form [name="title"]').getBoundingClientRect(); return c.left < i.right && c.right > i.left && c.top < i.bottom && c.bottom > i.top; })()`);
+      expect(!covers, 'in a small window the tour card covers the title box');
+      await b.key('Escape');
+      await tourHidden(b);
+      expect(await b.ev(`!!document.querySelector('form.ev-form')`), 'Esc closed the memory form as well as the tour');
+      await waitSaved(b.dataDir, (d) => tourDone(d) === true, 'tourDone true after Esc');
+      await b.reload();
+      await browser.sleep(1200);
+      expect(await b.ev(`document.querySelector('#tour').hidden`), 'the tour came back after it was skipped');
+      noErrors(b, 'small window');
+    } finally {
+      await b.close();
+    }
+  }
+
+  // ----- run 3: dark mode, "I don’t remember" -----
+  {
+    const b = await browser.open({ width: 1400, height: 900, dark: true });
+    try {
+      await toTitle(b);
+      await typeTitle(b);
+      await next(b);
+      await atStep(b, 'year');
+      await b.click('[data-tour="alt"]');
+      await atStep(b, 'done');
+      await b.click('.ev-form button[type="submit"]');
+      await atStep(b, 'memory', 'tour-dark-5-memory');
+      noErrors(b, 'dark mode');
+    } finally {
+      await b.close();
+    }
+  }
+}
+
 (async () => {
-  const checks = { syntax, server, desktop };
+  const checks = { syntax, server, tour, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

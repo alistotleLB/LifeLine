@@ -65,6 +65,7 @@
           <button type="button" role="menuitem" data-act="export">Back up everything</button>
           <button type="button" role="menuitem" data-act="import">Restore from backup…</button>
           <hr>
+          <button type="button" role="menuitem" data-act="tour">Show me around</button>
           <button type="button" role="menuitem" data-act="help">Tips &amp; shortcuts <kbd>?</kbd></button>
           <button type="button" role="menuitem" data-act="about">About LifeLine</button>
         </div>
@@ -105,6 +106,22 @@
   <div class="popover" id="popover" hidden></div>
   <div class="tooltip" id="tooltip" hidden></div>
   <div class="player" id="player" role="dialog" aria-label="Play my life" hidden></div>
+  <div id="tour" hidden>
+    <div class="tour-dim" id="tourDim"></div>
+    <div class="tour-ring" id="tourRing"></div>
+    <div class="tour-card" id="tourCard" role="dialog" aria-modal="false" aria-labelledby="tourTitle" aria-live="polite">
+      <p class="tour-progress"></p>
+      <h3 class="tour-title" id="tourTitle"></h3>
+      <p class="tour-body"></p>
+      <p class="tour-note" hidden></p>
+      <div class="tour-actions">
+        <button type="button" class="btn ghost tour-skip" data-tour="skip">Skip tour</button>
+        <span class="sp"></span>
+        <button type="button" class="btn" data-tour="alt" hidden>I don’t remember</button>
+        <button type="button" class="btn primary" data-tour="next">Next</button>
+      </div>
+    </div>
+  </div>
   <div class="toast" id="toast" role="status" hidden></div>
   <div class="modal" id="modal" hidden><div class="modal-card" id="modalCard" role="dialog" aria-modal="true"></div></div>
   <div class="lightbox" id="lightbox" hidden>

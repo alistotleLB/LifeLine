@@ -1496,3 +1496,73 @@ button.tag:hover { border-color: var(--accent); }
 .erase-backup input { margin-top: 2px; }
 .erase-backup em { font-style: normal; color: var(--muted); }
 .erase-backup small { display: block; margin-top: 2px; font-size: 12px; color: var(--faint); }
+
+/* ───── First-run tour ─────
+   #tour itself is not positioned, so its pieces stack on their own: the dim sits just under the
+   popover (60) so the memory form is never dimmed; ring and card sit above it and below dialogs (80)
+   and the toast (90). */
+#tour [hidden] { display: none !important; }
+.tour-dim {
+  position: fixed;
+  z-index: 59;
+  pointer-events: none;
+  border-radius: 12px;
+  box-shadow: 0 0 0 200vmax rgba(24, 18, 8, 0.24);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .tour-dim { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.3); }
+}
+:root[data-theme="dark"] .tour-dim { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.3); }
+.tour-ring {
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  border: 3px solid var(--accent);
+  border-radius: 12px;
+  box-shadow: 0 0 0 3px var(--panel), 0 0 0 7px color-mix(in srgb, var(--accent) 30%, transparent);
+  transition: left 0.18s ease-out, top 0.18s ease-out, width 0.18s ease-out, height 0.18s ease-out;
+}
+.tour-card {
+  position: fixed;
+  z-index: 71;
+  left: 0;
+  top: 0;
+  width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 16px 18px 14px;
+}
+.tour-progress { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.tour-title { margin: 0 0 6px; font-size: 21px; line-height: 1.25; font-weight: 700; color: var(--text); }
+.tour-body { margin: 0; font-size: 16px; line-height: 1.5; }
+.tour-note {
+  margin: 10px 0 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.tour-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.tour-actions .btn { height: auto; min-height: 42px; padding: 0 16px; font-size: 16px; }
+.tour-actions .tour-skip { color: var(--muted); margin-left: -10px; padding: 0 10px; }
+.tour-actions .tour-skip:hover { color: var(--text); }
+#tour.snap .tour-ring { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .tour-ring { transition: none; }
+}
+/* Until the tour reaches Done, the form's Done button is quiet, so the card's Next is the one bright button. */
+:root:has(#tour[data-step="title"]:not([hidden]), #tour[data-step="year"]:not([hidden])) .ev-form button[type="submit"] {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+}
+/* "I don’t remember" gets its own row so Skip tour and Next stay in their usual places. */
+.tour-actions [data-tour="alt"] { order: -1; flex-basis: 100%; }
