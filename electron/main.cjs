@@ -136,8 +136,8 @@ async function boot() {
     );
   }
 
+  setUpUpdates();
   if (TEST_REPORT) runSelfTest(port);
-  else if (app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE) checkForUpdates();
 }
 
 // Ask the page to save an open form and wait for the last change to reach the disk.
@@ -159,8 +159,39 @@ function openOutside(url) {
 }
 
 // ---- updates from GitHub Releases ----
+// The page shows this state in About and Settings, and a toast when an update is ready.
+let update = { status: 'dev' };
+let autoUpdater = null;
+function setUpdate(next) {
+  update = { ...next };
+  if (win && !win.isDestroyed()) win.webContents.send('update-state', update);
+}
 function checkForUpdates() {
-  let autoUpdater;
+  if (!autoUpdater || update.status === 'downloading' || update.status === 'ready') return;
+  setUpdate({ status: 'checking' });
+  autoUpdater
+    .checkForUpdates()
+    .then((r) => r && r.downloadPromise && r.downloadPromise.catch(() => {}))
+    .catch(() => {});
+}
+function setUpUpdates() {
+  const fromSender = (e) => win && e.sender === win.webContents;
+  ipcMain.handle('update-get', (e) => (fromSender(e) ? update : null));
+  ipcMain.handle('update-check', (e) => {
+    if (fromSender(e)) checkForUpdates();
+    return update;
+  });
+  ipcMain.on('restart-to-update', (e) => {
+    if (!fromSender(e) || update.status !== 'ready') return;
+    installUpdate = () => autoUpdater.quitAndInstall(true, true);
+    win.close(); // saves first, then quits and installs (see before-quit)
+  });
+
+  if (!app.isPackaged) return; // dev runs and tests: { status: 'dev' }
+  if (process.env.PORTABLE_EXECUTABLE_FILE) {
+    update = { status: 'portable' };
+    return;
+  }
   try {
     ({ autoUpdater } = require('electron-updater'));
   } catch {
@@ -168,19 +199,15 @@ function checkForUpdates() {
   }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('update-downloaded', (info) => {
-    if (win) win.webContents.send('update-ready', info.version);
+  autoUpdater.on('update-not-available', () => setUpdate({ status: 'latest' }));
+  autoUpdater.on('update-available', (info) => setUpdate({ status: 'downloading', version: info.version, percent: 0 }));
+  autoUpdater.on('download-progress', (p) => setUpdate({ ...update, status: 'downloading', percent: Math.round(p.percent || 0) }));
+  autoUpdater.on('update-downloaded', (info) => setUpdate({ status: 'ready', version: info.version }));
+  autoUpdater.on('error', () => {
+    if (update.status !== 'ready') setUpdate({ status: 'error' });
   });
-  autoUpdater.on('error', () => {}); // offline or no release yet: try again next start
-  autoUpdater
-    .checkForUpdates()
-    .then((r) => r && r.downloadPromise && r.downloadPromise.catch(() => {}))
-    .catch(() => {});
-  ipcMain.on('restart-to-update', (e) => {
-    if (!win || e.sender !== win.webContents) return;
-    installUpdate = () => autoUpdater.quitAndInstall(true, true);
-    win.close(); // saves first, then quits and installs (see before-quit)
-  });
+  checkForUpdates();
+  setInterval(checkForUpdates, 6 * 60 * 60 * 1000); // and every 6 hours while open
 }
 
 // ---- quitting: let the last save reach the disk first ----
@@ -234,13 +261,15 @@ function runSelfTest(port) {
       await new Promise((r) => setTimeout(r, 1500));
       report.checks.serverPort = port;
       report.checks.quiet = { quietMode: quiet.QUIET, focusable: win.isFocusable(), opacity: win.getOpacity(), focused: win.isFocused() };
-      report.checks.page = await js(`({
+      report.checks.page = await js(`(async () => ({
         title: document.title,
         hasTimeline: !!document.querySelector('#lensBar'),
         storeMode: typeof fetch === 'function',
-        desktopBridge: typeof window.lifelineDesktop === 'object' && typeof window.lifelineDesktop.onUpdateReady === 'function',
+        desktopBridge: typeof window.lifelineDesktop === 'object' && typeof window.lifelineDesktop.onUpdateState === 'function' && typeof window.lifelineDesktop.checkForUpdates === 'function',
         safeClose: typeof window.__lifelinePrepareToClose === 'function',
-      })`);
+        updateState: await window.lifelineDesktop.getUpdateState(),
+        updateRowInAbout: (() => { document.querySelector('#menu [data-act="about"]').click(); const ok = !!document.querySelector('#modal [data-update-row]'); return ok; })(),
+      }))()`);
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);
       report.checks.save = await js(`(async () => {
         const body = { version: 1, updatedAt: 'selftest-' + Date.now(), events: [], layers: [] };

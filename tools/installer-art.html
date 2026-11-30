@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- Installer artwork. tools/installer-art.cjs renders #sidebar and #header to BMP. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #1b1d3a; }
+  body { font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif; }
+  .art { position: relative; overflow: hidden; background: #1b1d3a; }
+  #sidebar { width: 328px; height: 628px;
+    background:
+      radial-gradient(120% 70% at 0% 0%, #4657d6 0%, rgba(70,87,214,0) 60%),
+      radial-gradient(90% 50% at 100% 100%, rgba(255,157,181,.35) 0%, rgba(255,157,181,0) 70%),
+      linear-gradient(180deg, #2a2f7a 0%, #1b1d3a 70%); }
+  .icon { position: absolute; left: 36px; top: 44px; width: 76px; height: 76px; border-radius: 22px; background: #4657d6;
+    box-shadow: 0 10px 30px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.18); }
+  .icon i { position: absolute; height: 8px; border-radius: 4px; }
+  .name { position: absolute; left: 36px; top: 140px; color: #fff; font-size: 40px; font-weight: 700; letter-spacing: -.5px; }
+  .tag { position: absolute; left: 38px; top: 194px; color: rgba(255,255,255,.72); font-size: 19px; line-height: 1.35; width: 250px; }
+  .lanes { position: absolute; left: 0; right: 0; bottom: 56px; height: 300px; }
+  .lane { position: absolute; left: 0; right: 0; height: 1px; background: rgba(255,255,255,.08); }
+  .bar { position: absolute; height: 16px; border-radius: 8px; }
+  .dot { position: absolute; width: 14px; height: 14px; border-radius: 50%; }
+  .tick { position: absolute; bottom: 24px; color: rgba(255,255,255,.35); font-size: 13px; font-weight: 600; }
+  .now { position: absolute; bottom: 44px; top: 300px; width: 0; border-left: 2px dashed rgba(255,210,122,.6); }
+
+  #header { width: 300px; height: 114px; background: linear-gradient(90deg, rgba(27,29,58,1) 0%, #232766 100%); margin-top: 20px; }
+</style>
+</head>
+<body>
+<div id="sidebar" class="art">
+  <div class="icon">
+    <i style="left:16px;top:20px;width:31px;background:#fff"></i>
+    <i style="left:27px;top:34px;width:35px;background:#ffd27a"></i>
+    <i style="left:16px;top:48px;width:22px;background:#ff9db5"></i>
+    <i style="left:46px;top:46px;width:10px;height:10px;border-radius:50%;background:#fff"></i>
+  </div>
+  <div class="name">LifeLine</div>
+  <div class="tag">Your whole life,<br>on one timeline.</div>
+  <div class="lanes">
+    <div class="lane" style="top:30px"></div><div class="lane" style="top:84px"></div>
+    <div class="lane" style="top:138px"></div><div class="lane" style="top:192px"></div>
+    <div class="bar" style="top:8px;left:-20px;width:150px;background:#4f86e8"></div>
+    <div class="bar" style="top:8px;left:138px;width:120px;background:#4f86e8;opacity:.75"></div>
+    <div class="bar" style="top:8px;left:266px;width:90px;background:#4f86e8;opacity:.5"></div>
+    <div class="bar" style="top:62px;left:20px;width:96px;background:#e8892d"></div>
+    <div class="bar" style="top:62px;left:124px;width:70px;background:#e8892d;opacity:.8"></div>
+    <div class="bar" style="top:62px;left:202px;width:140px;background:#e8892d;opacity:.6"></div>
+    <div class="bar" style="top:116px;left:60px;width:120px;background:#8b6cf0"></div>
+    <div class="dot" style="top:117px;left:196px;background:#8b6cf0"></div>
+    <div class="bar" style="top:116px;left:222px;width:80px;background:#8b6cf0;opacity:.6"></div>
+    <div class="bar" style="top:170px;left:110px;width:250px;background:#e2547a"></div>
+    <div class="dot" style="top:226px;left:70px;background:#ffd27a"></div>
+    <div class="dot" style="top:226px;left:150px;background:#2fb4c8"></div>
+    <div class="dot" style="top:226px;left:212px;background:#5fbf72"></div>
+    <div class="dot" style="top:226px;left:262px;background:#fff"></div>
+  </div>
+  <div class="now" style="left:286px"></div>
+  <div class="tick" style="left:36px">1990</div>
+  <div class="tick" style="left:136px">2005</div>
+  <div class="tick" style="left:236px">Today</div>
+</div>
+
+<div id="header" class="art">
+  <div class="bar" style="top:24px;left:40px;width:120px;background:#4f86e8"></div>
+  <div class="bar" style="top:24px;left:168px;width:150px;background:#4f86e8;opacity:.6"></div>
+  <div class="bar" style="top:50px;left:90px;width:70px;background:#e8892d"></div>
+  <div class="bar" style="top:50px;left:168px;width:110px;background:#ffd27a"></div>
+  <div class="dot" style="top:77px;left:120px;background:#ff9db5"></div>
+  <div class="bar" style="top:76px;left:146px;width:180px;background:#e2547a"></div>
+</div>
+</body>
+</html>

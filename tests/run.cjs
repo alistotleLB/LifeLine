@@ -124,6 +124,8 @@ async function desktop() {
   expect(c.version.version === VERSION, `version ${c.version.version} ≠ ${VERSION}`);
   expect(c.save.putStatus === 200 && c.save.savedBack, `save failed: ${JSON.stringify(c.save)}`);
   expect(c.linksOpenOutside.includes('https://github.com/alistotleLB/LifeLine'), 'links do not open in the normal browser');
+  expect(c.page.updateState && c.page.updateState.status === 'dev', `update state: ${JSON.stringify(c.page.updateState)}`);
+  expect(c.page.updateRowInAbout, 'About shows no update row');
   expect(path.resolve(c.dataDir) === path.resolve(dir, 'data'), 'wrong data folder');
   expect(fs.existsSync(path.join(dir, 'data', 'lifeline.json')), 'nothing saved to disk');
   expect(!/electron|lifeline/i.test(front), `LifeLine came to the front (seen: ${front})`);

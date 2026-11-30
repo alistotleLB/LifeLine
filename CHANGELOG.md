@@ -2,6 +2,12 @@
 
 Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last number, new features raise the middle one, and a big change, such as a new saved-file layout that older versions can't open, raises the first. 1.0.0 is the first Windows app published on GitHub.
 
+## 1.1.0 (30 November 2026)
+
+- See your updates: About and Settings show whether you have the latest version, with a "Check for updates" button, and LifeLine offers "Restart to update" when a new version is ready.
+- A new installer: a welcoming LifeLine installer in the app's own colours, with an "Open LifeLine now" option at the end.
+- General performance and stability improvements.
+
 ## 1.0.0 (30 November 2026)
 
 - Its own app: LifeLine opens in its own window from the Start menu. No browser and no black window needed.

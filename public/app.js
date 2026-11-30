@@ -2178,10 +2178,59 @@
     toastEl.hidden = true;
   }
 
-  // Desktop app only: a new version has been downloaded in the background.
-  if (window.lifelineDesktop) {
-    window.lifelineDesktop.onUpdateReady((version) => {
-      toast(`LifeLine ${version} is ready. It installs when you close LifeLine.`, { label: 'Restart now', fn: () => window.lifelineDesktop.restartToUpdate() });
+  // ---- Updates (desktop app only) ----
+  // The app checks on start and every few hours, and downloads new versions in the background.
+  // About and Settings show where that stands, with a button; a toast says when one is ready.
+  const Desk = window.lifelineDesktop || null;
+  let updateState = { status: Desk ? 'checking' : 'none' };
+  function updateRowHtml() {
+    if (!Desk) return '';
+    return `<div class="update-row" data-update-row>${updateRowInner()}</div>`;
+  }
+  function updateRowInner() {
+    const u = updateState;
+    const btn = (label, act, primary) => `<button type="button" class="btn small${primary ? ' primary' : ''}" data-update-act="${act}">${label}</button>`;
+    switch (u.status) {
+      case 'checking':
+        return `<span class="update-msg"><span class="update-spin" aria-hidden="true"></span>Checking for updates…</span>`;
+      case 'latest':
+        return `<span class="update-msg">✓ You have the latest version</span>${btn('Check for updates', 'check')}`;
+      case 'downloading':
+        return `<span class="update-msg">Downloading LifeLine ${esc(u.version || '')}… ${u.percent || 0}%</span><span class="update-bar"><i style="width:${u.percent || 0}%"></i></span>`;
+      case 'ready':
+        return `<span class="update-msg">LifeLine ${esc(u.version || '')} is ready to install</span>${btn('Restart to update', 'restart', true)}`;
+      case 'error':
+        return `<span class="update-msg">Couldn’t check for updates. Are you online?</span>${btn('Try again', 'check')}`;
+      case 'portable':
+        return `<span class="update-msg">This portable copy doesn’t update itself. Get new versions on <a href="${REPO_URL}/releases/latest" target="_blank" rel="noopener noreferrer">GitHub</a>.</span>`;
+      case 'dev':
+        return `<span class="update-msg">Updates work in the installed app.</span>`;
+      default:
+        return '';
+    }
+  }
+  function refreshUpdateRows() {
+    for (const row of document.querySelectorAll('[data-update-row]')) row.innerHTML = updateRowInner();
+  }
+  if (Desk) {
+    const take = (u) => {
+      if (!u) return;
+      updateState = u;
+      refreshUpdateRows();
+    };
+    Desk.getUpdateState().then(take).catch(() => {});
+    Desk.onUpdateState((u) => {
+      const wasReady = updateState.status === 'ready';
+      take(u);
+      if (u.status === 'ready' && !wasReady) {
+        toast(`LifeLine ${u.version} is ready. It installs when you close LifeLine.`, { label: 'Restart to update', fn: () => Desk.restartToUpdate() });
+      }
+    });
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-update-act]');
+      if (!b) return;
+      if (b.dataset.updateAct === 'restart') Desk.restartToUpdate();
+      else Desk.checkForUpdates().then(take).catch(() => {});
     });
   }
 
@@ -5506,6 +5555,7 @@
       clearTimeout(timer);
       const b = readDate(form, 'b');
       if (b.err) return showFormErr(form, b.err), false;
+        ${updateRowHtml()}
       const rawStart = field('startYear').value.trim();
       const rawEnd = field('endYear').value.trim();
       const sy = yearOrNull(rawStart);
@@ -5620,6 +5670,7 @@
         <li><b>Can’t remember when?</b> Leave the year empty and the memory waits in <b>Unplaced</b>. Only know the year? That’s enough — month and day are optional, and you can mark dates as approximate.</li>
         <li><b>Photos:</b> drop a whole batch on the timeline (or ⋯ → Add photos) and each lands on the day it was taken — with its place, if your phone recorded it. Photos taken close together become one memory.</li>
         <li><b>Chapters</b> are the big stretches of your life (“University”, “Canada”). Add them in the strip under the dates, or right-click the timeline; click one to zoom to it.</li>
+        ${updateRowHtml()}
         <li><b>People and tags:</b> add them in a memory’s form. Click a person or a tag (on a memory or in the bar under the timeline) to light up everything with them.</li>
         <li><b>Places:</b> give a memory a town or country, or pick a spot on the map. <b>⋯ → Your map</b> shows everywhere your life has been — it works without the internet.</li>
       </ul>

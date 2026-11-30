@@ -1,7 +1,7 @@
 {
   "name": "lifeline",
   "productName": "LifeLine",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A layered timeline of your life.",
   "author": "Ali Chehade Farhat",
   "license": "MIT",
@@ -56,11 +56,19 @@
       "icon": "build/icon.png"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
-      "artifactName": "LifeLine-Setup-${version}.exe",
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
       "shortcutName": "LifeLine",
-      "deleteAppDataOnUninstall": false
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "LifeLine-Setup-${version}.exe",
+      "include": "build/installer.nsh",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp"
     },
     "portable": {
       "artifactName": "LifeLine-${version}-portable.exe"
