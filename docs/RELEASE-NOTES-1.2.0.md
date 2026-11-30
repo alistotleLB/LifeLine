@@ -3,9 +3,9 @@
 ## What's new
 
 - **A guided first memory:** the first time you open LifeLine, it walks you through adding one memory, one small step at a time.
-- **Show me around:** take the tour again whenever you like, from the ⋯ menu.
-- **See your updates:** About and Settings show whether you have the latest version, with a "Check for updates" button. When a new version is ready, LifeLine offers "Restart to update".
+- **See your updates:** About and Settings show if you have the latest version, and LifeLine shows what's new before and after it updates.
 - **A new installer:** a welcoming LifeLine installer in the app's own colours, with "Open LifeLine now" at the end.
+- **Show me around:** take the tour again whenever you like from the ⋯ menu.
 - General performance and stability improvements.
 
 ## Download

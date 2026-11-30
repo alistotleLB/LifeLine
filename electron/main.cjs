@@ -202,12 +202,28 @@ function setUpUpdates() {
   autoUpdater.on('update-not-available', () => setUpdate({ status: 'latest' }));
   autoUpdater.on('update-available', (info) => setUpdate({ status: 'downloading', version: info.version, percent: 0 }));
   autoUpdater.on('download-progress', (p) => setUpdate({ ...update, status: 'downloading', percent: Math.round(p.percent || 0) }));
-  autoUpdater.on('update-downloaded', (info) => setUpdate({ status: 'ready', version: info.version }));
+  autoUpdater.on('update-downloaded', (info) => setUpdate({ status: 'ready', version: info.version, notes: whatsNewFromNotes(info.releaseNotes) }));
   autoUpdater.on('error', () => {
     if (update.status !== 'ready') setUpdate({ status: 'error' });
   });
   checkForUpdates();
   setInterval(checkForUpdates, 6 * 60 * 60 * 1000); // and every 6 hours while open
+}
+
+// The GitHub release notes arrive as HTML. Keep the items of the list under "What's new",
+// as plain text ("Name: what it does"), for the app's own What's new dialog.
+function whatsNewFromNotes(notes) {
+  let html = Array.isArray(notes) ? notes.map((n) => n.note || '').join('\n') : String(notes || '');
+  const at = html.search(/what(?:'|&#39;|&#x27;|’|&rsquo;)s new/i);
+  if (at >= 0) html = html.slice(at);
+  const list = html.match(/<ul[^>]*>([\s\S]*?)<\/ul>/i);
+  if (!list) return [];
+  const decode = (t) =>
+    t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&#x27;|&rsquo;/g, '’').replace(/&nbsp;/g, ' ');
+  return [...list[1].matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)]
+    .map((m) => decode(m[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim().slice(0, 240))
+    .filter(Boolean)
+    .slice(0, 6);
 }
 
 // ---- quitting: let the last save reach the disk first ----
@@ -260,6 +276,13 @@ function runSelfTest(port) {
       const js = (code) => win.webContents.executeJavaScript(code, true);
       await new Promise((r) => setTimeout(r, 1500));
       report.checks.serverPort = port;
+      const shot = async (name) => {
+        if (!process.env.LIFELINE_TEST_SHOTS) return;
+        fs.mkdirSync(process.env.LIFELINE_TEST_SHOTS, { recursive: true });
+        fs.writeFileSync(path.join(process.env.LIFELINE_TEST_SHOTS, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+      };
+      await shot('whats-new-after-update');
+      report.checks.whatsNewOnStart = await js(`(() => { const h = document.querySelector('#modal:not([hidden]) h2'); const t = h ? h.textContent : ''; const c = document.querySelector('#modal [data-close]'); if (c) c.click(); return t; })()`);
       report.checks.quiet = { quietMode: quiet.QUIET, focusable: win.isFocusable(), opacity: win.getOpacity(), focused: win.isFocused() };
       report.checks.page = await js(`(async () => ({
         title: document.title,
@@ -284,6 +307,10 @@ function runSelfTest(port) {
           fs.writeFileSync(path.join(shots, `about-${state.status}.png`), img.toPNG());
         }
       }
+      setUpdate({ status: 'ready', version: '9.9.9', notes: whatsNewFromNotes('<h2>What&#39;s new</h2><ul><li><strong>Test item:</strong> it works</li></ul><h2>Download</h2><ul><li>not this</li></ul>') });
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.whatsNewBeforeUpdate = await js(`(async () => { document.querySelector('#modal [data-update-act="notes"]').click(); await new Promise(r => setTimeout(r, 300)); return document.querySelector('#modal').innerText; })()`);
+      await shot('whats-new-before-update');
       setUpdate({ status: 'dev' });
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);
       report.checks.save = await js(`(async () => {

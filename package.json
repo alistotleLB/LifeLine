@@ -36,7 +36,8 @@
       "server.js",
       "electron/**",
       "public/**",
-      "build/icon.png"
+      "build/icon.png",
+      "CHANGELOG.md"
     ],
     "win": {
       "target": [

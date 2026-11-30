@@ -368,6 +368,8 @@
     if (out.settings.startYear && out.settings.endYear && out.settings.endYear < out.settings.startYear) out.settings.endYear = null;
     // The first-run tour: false = it was started but not finished (it starts again). Missing = never auto-start.
     if (typeof st.tourDone === 'boolean') out.settings.tourDone = st.tourDone;
+    // The last version whose What's new was shown (or skipped on a fresh start).
+    if (/^\d+\.\d+\.\d+$/.test(st.seenVersion || '')) out.settings.seenVersion = st.seenVersion;
     if (Array.isArray(d.layers)) {
       out.layers = d.layers
         .filter((l) => l && typeof l === 'object')
@@ -953,8 +955,10 @@
   const canRedo = () => Hist.future.length > 0;
   function restoreState(json) {
     const tourDone = S.data.settings.tourDone; // Undo never brings the tour back
+    const seenVersion = S.data.settings.seenVersion; // …or What's new
     S.data = JSON.parse(json);
     if (tourDone !== undefined) S.data.settings.tourDone = tourDone;
+    if (seenVersion !== undefined) S.data.settings.seenVersion = seenVersion;
     if (S.filter && S.filter.type === 'color' && !colorById(S.filter.id)) S.filter = null;
     S.multi = new Set([...S.multi].filter((id) => eventById(id)));
     S.data.updatedAt = nowIso();
@@ -2203,7 +2207,7 @@
       case 'downloading':
         return `<span class="update-msg">Downloading LifeLine ${esc(u.version || '')}… ${u.percent || 0}%</span><span class="update-bar"><i style="width:${u.percent || 0}%"></i></span>`;
       case 'ready':
-        return `<span class="update-msg">LifeLine ${esc(u.version || '')} is ready to install</span>${btn('Restart to update', 'restart', true)}`;
+        return `<span class="update-msg">LifeLine ${esc(u.version || '')} is ready to install</span>${btn('See what’s new', 'notes')}${btn('Restart to update', 'restart', true)}`;
       case 'error':
         return `<span class="update-msg">Couldn’t check for updates. Are you online?</span>${btn('Try again', 'check')}`;
       case 'portable':
@@ -2228,13 +2232,14 @@
       const wasReady = updateState.status === 'ready';
       take(u);
       if (u.status === 'ready' && !wasReady) {
-        toast(`LifeLine ${u.version} is ready. It installs when you close LifeLine.`, { label: 'Restart to update', fn: () => Desk.restartToUpdate() });
+        toast(`LifeLine ${u.version} is ready. It installs when you close LifeLine.`, { label: 'See what’s new', fn: () => openWhatsNew({ version: u.version, items: u.notes, ready: true }) });
       }
     });
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-update-act]');
       if (!b) return;
       if (b.dataset.updateAct === 'restart') Desk.restartToUpdate();
+      else if (b.dataset.updateAct === 'notes') openWhatsNew({ version: updateState.version, items: updateState.notes, ready: true });
       else Desk.checkForUpdates().then(take).catch(() => {});
     });
   }
@@ -5675,7 +5680,7 @@
         ${updateRowHtml()}
         <p class="about-tag">Your life, layer by layer.</p>
         <p class="about-credit">Created by Ali Chehade Farhat</p>
-        <p class="about-link"><a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">LifeLine on GitHub</a></p>
+        <p class="about-link">${local ? '<a href="#" data-whatsnew>What’s new</a> · ' : ''}<a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">LifeLine on GitHub</a></p>
         <p class="about-note">${local ? 'Your memories and photos stay on this computer. Nothing is sent anywhere.' : 'Start LifeLine with <code>Start LifeLine.cmd</code> to keep your memories safely in files.'}</p>
         <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>Done</button><span class="sp"></span></div>
       </div>`);
@@ -5684,6 +5689,62 @@
       fetch('api/version').then((r) => r.json()).then((v) => { el.textContent = `Version ${v.version}`; }).catch(() => { el.textContent = 'Version unknown'; });
     }
   }
+
+  // ---- What's new ----
+  // Before updating: the items from the GitHub release notes (desktop app, update ready).
+  // After updating: once, the first time a new version opens, from CHANGELOG.md (/api/whats-new).
+  function whatsNewListHtml(items) {
+    return `<ul class="whatsnew-list">${items
+      .map((t) => {
+        const i = t.indexOf(': ');
+        return `<li>${i > 0 && i < 48 ? `<b>${esc(t.slice(0, i))}</b>: ${esc(t.slice(i + 2))}` : esc(t)}</li>`;
+      })
+      .join('')}</ul>`;
+  }
+  function openWhatsNew({ version, items, ready }) {
+    const link = `${REPO_URL}/releases/tag/v${encodeURIComponent(version || '')}`;
+    openModal(`<div class="snap-head"><h2>What’s new in LifeLine ${esc(version || '')}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      ${items && items.length ? whatsNewListHtml(items) : `<p class="whatsnew-empty">See what changed <a href="${link}" target="_blank" rel="noopener noreferrer">on GitHub</a>.</p>`}
+      <div class="modal-actions"><span class="sp"></span>${
+        ready
+          ? `<button type="button" class="btn" data-close>Later</button><button type="button" class="btn primary" data-update-act="restart">Restart to update</button>`
+          : `<button type="button" class="btn primary" data-close>Done</button>`
+      }</div>`);
+  }
+  async function fetchWhatsNew(v) {
+    try {
+      const r = await fetch(`api/whats-new${v ? `?v=${encodeURIComponent(v)}` : ''}`, { cache: 'no-store' });
+      return r.ok ? await r.json() : null;
+    } catch {
+      return null;
+    }
+  }
+  const versionNum = (v) => String(v || '0.0.0').split('.').reduce((n, x) => n * 1000 + (Number(x) || 0), 0);
+  function setSeenVersion(v) {
+    if (!S.data || S.data.settings.seenVersion === v) return;
+    S.data.settings.seenVersion = v;
+    S.data.updatedAt = nowIso();
+    if (Hist.cur != null) Hist.cur = stateOf(); // not an Undo step
+    Store.schedule();
+  }
+  // fresh: a brand-new timeline (welcome screen), so there is nothing "new" to show yet.
+  async function maybeShowWhatsNew(fresh) {
+    if (Store.mode !== 'server' || !S.data) return;
+    const wn = await fetchWhatsNew();
+    if (!wn || !wn.version) return;
+    const seen = S.data.settings.seenVersion;
+    if (seen === wn.version) return;
+    setSeenVersion(wn.version);
+    if (fresh || (seen && versionNum(seen) > versionNum(wn.version))) return;
+    if (!wn.items.length || T.on || S.data.settings.tourDone === false || !modal.hidden) return;
+    openWhatsNew(wn);
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-whatsnew]');
+    if (!a) return;
+    e.preventDefault();
+    fetchWhatsNew().then((wn) => wn && openWhatsNew(wn));
+  });
 
   function openHelp() {
     openModal(`<div class="snap-head"><h2>Tips &amp; shortcuts</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
@@ -7291,10 +7352,13 @@
       );
     } else {
       setSaveStatus('saved');
-      if (first) openWelcome();
-      else {
+      if (first) {
+        openWelcome();
+        maybeShowWhatsNew(true);
+      } else {
         placeCountries();
         if (S.data.settings.tourDone === false) tourStartSoon(); // she closed LifeLine mid-tour
+        else maybeShowWhatsNew(false);
       }
     }
   }

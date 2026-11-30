@@ -1045,6 +1045,11 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .help-h { margin: 16px 0 6px; font-size: 14px; }
 .snap-head + .help-h { margin-top: 4px; }
 .help-tips { margin: 0 0 4px; padding-left: 18px; color: var(--muted); line-height: 1.6; font-size: 14px; }
+.whatsnew-list { margin: 4px 0 18px; padding-left: 20px; line-height: 1.55; font-size: 14px; max-width: 460px; }
+.whatsnew-list li { margin: 0 0 8px; }
+.whatsnew-list b { font-weight: 600; }
+.whatsnew-empty { margin: 4px 0 18px; font-size: 14px; color: var(--muted); }
+.whatsnew-empty a { color: var(--accent); font-weight: 600; }
 .help-tips b { color: var(--text); }
 
 .snap-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }

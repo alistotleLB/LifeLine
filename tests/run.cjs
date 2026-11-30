@@ -64,6 +64,8 @@ async function server() {
     const json = { 'Content-Type': 'application/json' };
     expect((await request(port, 'GET', '/')).status === 200, 'home page not served');
     expect(JSON.parse((await request(port, 'GET', '/api/version')).body).version === VERSION, 'wrong version');
+    const wn = JSON.parse((await request(port, 'GET', '/api/whats-new')).body);
+    expect(wn.version === VERSION && wn.items.length >= 1 && wn.items.length <= 6, `What's new for ${VERSION} missing in CHANGELOG.md: ${JSON.stringify(wn)}`);
     expect((await request(port, 'GET', '/api/data')).status === 204, 'new data folder should be empty');
     const t1 = { updatedAt: 'a', layers: [], events: [] };
     expect((await request(port, 'PUT', '/api/data', { body: JSON.stringify(t1), headers: { ...json, 'x-lifeline-base': '' } })).status === 200, 'first save failed');
@@ -104,6 +106,9 @@ async function desktop() {
   expect(fs.existsSync(appPath), `not found: ${appPath} (run npm run dist:win first)`);
   const dir = tmpDir('desktop');
   const report = path.join(dir, 'report.json');
+  // A timeline last opened in 1.0.0, so this version's What's new should open by itself.
+  fs.mkdirSync(path.join(dir, 'data'));
+  fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [] }));
   const fg = watchForeground(12);
   const child = spawn(electronExe, [appPath], {
     env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, ELECTRON_ENABLE_LOGGING: '' },
@@ -124,14 +129,16 @@ async function desktop() {
   expect(c.page.hasTimeline, 'timeline did not load');
   expect(c.page.desktopBridge, 'update bridge missing');
   expect(c.page.safeClose, 'save-before-close step missing');
-  expect(c.version.version === VERSION, `version ${c.version.version} ≠ ${VERSION}`);
-  expect(c.save.putStatus === 200 && c.save.savedBack, `save failed: ${JSON.stringify(c.save)}`);
-  expect(c.linksOpenOutside.includes('https://github.com/alistotleLB/LifeLine'), 'links do not open in the normal browser');
   expect(c.page.updateState && c.page.updateState.status === 'dev', `update state: ${JSON.stringify(c.page.updateState)}`);
   expect(c.page.updateRowInAbout, 'About shows no update row');
+  expect(c.whatsNewOnStart === `What’s new in LifeLine ${VERSION}`, `What's new after updating: "${c.whatsNewOnStart}"`);
+  expect(/Test item: it works/.test(c.whatsNewBeforeUpdate) && !/not this/.test(c.whatsNewBeforeUpdate) && /Restart to update/.test(c.whatsNewBeforeUpdate), `What's new before updating: "${c.whatsNewBeforeUpdate}"`);
   const rows = c.updateRows || {};
   const want = { checking: 'Checking for updates', latest: 'Check for updates', downloading: '42%', ready: 'Restart to update', error: 'Try again', portable: 'doesn’t update itself' };
   for (const [s, text] of Object.entries(want)) expect((rows[s] || '').includes(text), `About, update "${s}": shows "${rows[s]}"`);
+  expect(c.version.version === VERSION, `version ${c.version.version} ≠ ${VERSION}`);
+  expect(c.save.putStatus === 200 && c.save.savedBack, `save failed: ${JSON.stringify(c.save)}`);
+  expect(c.linksOpenOutside.includes('https://github.com/alistotleLB/LifeLine'), 'links do not open in the normal browser');
   expect(path.resolve(c.dataDir) === path.resolve(dir, 'data'), 'wrong data folder');
   expect(fs.existsSync(path.join(dir, 'data', 'lifeline.json')), 'nothing saved to disk');
   expect(!/electron|lifeline/i.test(front), `LifeLine came to the front (seen: ${front})`);

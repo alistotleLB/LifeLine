@@ -5,13 +5,9 @@ Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last num
 ## 1.2.0 (30 November 2026)
 
 - A guided first memory: the first time you open LifeLine, it walks you through adding one memory, one small step at a time.
+- See your updates: About and Settings show if you have the latest version, and LifeLine shows what's new before and after it updates.
+- A new installer: a welcoming LifeLine installer in the app's own colours, with "Open LifeLine now" at the end.
 - Show me around: take the tour again whenever you like from the ⋯ menu.
-- General performance and stability improvements.
-
-## 1.1.0 (30 November 2026)
-
-- See your updates: About and Settings show whether you have the latest version, with a "Check for updates" button, and LifeLine offers "Restart to update" when a new version is ready.
-- A new installer: a welcoming LifeLine installer in the app's own colours, with an "Open LifeLine now" option at the end.
 - General performance and stability improvements.
 
 ## 1.0.0 (30 November 2026)

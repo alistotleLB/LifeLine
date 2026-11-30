@@ -326,6 +326,27 @@ async function handleBackup(req, res, query) {
   }
 }
 
+// GET /api/whats-new?v=1.2.0 -> { version, items } from that version's CHANGELOG.md section
+// (the current version when v is missing). Items are the "- Name: what it does" lines.
+async function handleWhatsNew(req, res, query) {
+  if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
+  const version = query.get('v') || VERSION;
+  let items = [];
+  try {
+    const text = await fsp.readFile(path.join(__dirname, 'CHANGELOG.md'), 'utf8');
+    const lines = text.split(/\r?\n/);
+    const start = lines.findIndex((l) => l.startsWith(`## ${version} `) || l.trim() === `## ${version}`);
+    if (start >= 0) {
+      for (const l of lines.slice(start + 1)) {
+        if (l.startsWith('## ')) break;
+        if (l.startsWith('- ')) items.push(l.slice(2).trim());
+      }
+    }
+  } catch {}
+  items = items.slice(0, 6);
+  send(res, 200, JSON.stringify({ version, items }), MIME['.json']);
+}
+
 // GET /photos/<name>
 async function handlePhoto(req, res, name) {
   if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
@@ -380,6 +401,7 @@ const server = http.createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://localhost');
     if (pathname === '/api/data') await handleData(req, res, searchParams);
     else if (pathname === '/api/version') fromThisMachine(req) ? send(res, 200, JSON.stringify({ version: VERSION }), 'application/json; charset=utf-8') : send(res, 403, 'Forbidden');
+    else if (pathname === '/api/whats-new') await handleWhatsNew(req, res, searchParams);
     else if (pathname === '/api/backup.zip') await handleBackup(req, res, searchParams);
     else if (pathname.startsWith('/api/photos/')) await handlePhotoUpload(req, res, pathname.slice(12));
     else if (pathname.startsWith('/photos/')) await handlePhoto(req, res, pathname.slice(8));

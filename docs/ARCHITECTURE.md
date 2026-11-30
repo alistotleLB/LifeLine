@@ -12,6 +12,7 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 - Has no dependencies. It listens on 127.0.0.1 only and refuses requests whose Host or Origin isn't this machine.
 - `GET/PUT /api/data` holds the whole timeline as one JSON file. Saves are queued, written atomically, and refused with 409 when another window saved first. A daily copy goes to `backups/`, and the last 30 are kept.
 - `/api/photos/*`, `/photos/*`, `/api/backup.zip`, `/api/version` (read from `package.json`, the only place the version lives).
+- `/api/whats-new?v=` returns that version's items from `CHANGELOG.md`, which is shipped inside the app. The page shows them once after an update (`settings.seenVersion` remembers the last one shown; a fresh timeline just records it). Before an update, the desktop app shows the items from the GitHub release notes' "What's new" list (`whatsNewFromNotes` in `electron/main.cjs`), next to "Restart to update".
 - Run directly, it is the browser version. Required as a module, it exports `start(port)`, `whenIdle()` and `DATA_DIR` for the desktop app.
 
 ## electron/
