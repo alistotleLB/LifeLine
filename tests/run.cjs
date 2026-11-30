@@ -287,7 +287,8 @@ async function desktop() {
   const realConfigAfter = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
   expect(realConfigAfter === realConfigBefore, 'the test changed your real LifeLine settings');
   expect(fs.existsSync(path.join(dir, 'data', 'lifeline.json')), 'nothing saved to disk');
-  expect(!/electron|lifeline/i.test(front), `LifeLine came to the front (seen: ${front})`);
+  // Only the test windows count (the dev Electron binary is "electron"); your own installed LifeLine may be in front.
+  expect(!front.split(",").some((n) => /^electron$/i.test(n.trim())), `a test window came to the front (seen: ${front})`);
 }
 
 // ---------- tour (headless Edge, nothing opens on screen) ----------
