@@ -126,6 +126,9 @@ async function desktop() {
   expect(c.linksOpenOutside.includes('https://github.com/alistotleLB/LifeLine'), 'links do not open in the normal browser');
   expect(c.page.updateState && c.page.updateState.status === 'dev', `update state: ${JSON.stringify(c.page.updateState)}`);
   expect(c.page.updateRowInAbout, 'About shows no update row');
+  const rows = c.updateRows || {};
+  const want = { checking: 'Checking for updates', latest: 'Check for updates', downloading: '42%', ready: 'Restart to update', error: 'Try again', portable: 'doesn’t update itself' };
+  for (const [s, text] of Object.entries(want)) expect((rows[s] || '').includes(text), `About, update "${s}": shows "${rows[s]}"`);
   expect(path.resolve(c.dataDir) === path.resolve(dir, 'data'), 'wrong data folder');
   expect(fs.existsSync(path.join(dir, 'data', 'lifeline.json')), 'nothing saved to disk');
   expect(!/electron|lifeline/i.test(front), `LifeLine came to the front (seen: ${front})`);

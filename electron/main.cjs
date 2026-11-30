@@ -270,6 +270,21 @@ function runSelfTest(port) {
         updateState: await window.lifelineDesktop.getUpdateState(),
         updateRowInAbout: (() => { document.querySelector('#menu [data-act="about"]').click(); const ok = !!document.querySelector('#modal [data-update-row]'); return ok; })(),
       }))()`);
+      // Feed each update state through the real IPC path and read what About shows.
+      // LIFELINE_TEST_SHOTS=<folder> also saves a picture of each.
+      const shots = process.env.LIFELINE_TEST_SHOTS;
+      report.checks.updateRows = {};
+      for (const state of [{ status: 'checking' }, { status: 'latest' }, { status: 'downloading', version: '9.9.9', percent: 42 }, { status: 'ready', version: '9.9.9' }, { status: 'error' }, { status: 'portable' }]) {
+        setUpdate(state);
+        await new Promise((r) => setTimeout(r, 250));
+        report.checks.updateRows[state.status] = await js(`document.querySelector('#modal [data-update-row]').innerText.trim()`);
+        if (shots) {
+          const img = await win.webContents.capturePage();
+          fs.mkdirSync(shots, { recursive: true });
+          fs.writeFileSync(path.join(shots, `about-${state.status}.png`), img.toPNG());
+        }
+      }
+      setUpdate({ status: 'dev' });
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);
       report.checks.save = await js(`(async () => {
         const body = { version: 1, updatedAt: 'selftest-' + Date.now(), events: [], layers: [] };

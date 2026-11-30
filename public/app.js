@@ -5535,6 +5535,7 @@
           .join('')}</div></div>
         <div class="storage-note">${storageNote()}</div>
         <p class="app-version" data-version hidden></p>
+        ${updateRowHtml()}
         <p class="form-err" hidden></p>
         <div class="modal-actions">
           <button type="button" class="btn ghost danger" data-erase>Start over…</button>
@@ -5555,7 +5556,6 @@
       clearTimeout(timer);
       const b = readDate(form, 'b');
       if (b.err) return showFormErr(form, b.err), false;
-        ${updateRowHtml()}
       const rawStart = field('startYear').value.trim();
       const rawEnd = field('endYear').value.trim();
       const sy = yearOrNull(rawStart);
@@ -5650,6 +5650,7 @@
         <img class="about-icon" src="icon.svg" alt="" width="64" height="64">
         <h2>LifeLine</h2>
         <p class="about-version" data-about-version>${local ? 'Version …' : 'Version not available when opened straight from its file'}</p>
+        ${updateRowHtml()}
         <p class="about-tag">Your life, layer by layer.</p>
         <p class="about-credit">Created by Ali Chehade Farhat</p>
         <p class="about-link"><a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">LifeLine on GitHub</a></p>
@@ -5670,7 +5671,6 @@
         <li><b>Can’t remember when?</b> Leave the year empty and the memory waits in <b>Unplaced</b>. Only know the year? That’s enough — month and day are optional, and you can mark dates as approximate.</li>
         <li><b>Photos:</b> drop a whole batch on the timeline (or ⋯ → Add photos) and each lands on the day it was taken — with its place, if your phone recorded it. Photos taken close together become one memory.</li>
         <li><b>Chapters</b> are the big stretches of your life (“University”, “Canada”). Add them in the strip under the dates, or right-click the timeline; click one to zoom to it.</li>
-        ${updateRowHtml()}
         <li><b>People and tags:</b> add them in a memory’s form. Click a person or a tag (on a memory or in the bar under the timeline) to light up everything with them.</li>
         <li><b>Places:</b> give a memory a town or country, or pick a spot on the map. <b>⋯ → Your map</b> shows everywhere your life has been — it works without the internet.</li>
       </ul>
