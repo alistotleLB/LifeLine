@@ -94,7 +94,7 @@ The full list of everything you can do, with shortcuts, is in the **[user guide]
 ## Your memories are yours
 
 - **Nothing leaves your computer.** No account, no cloud and no tracking. LifeLine only goes online to check for a new version.
-- **Plain files you own.** Your timeline is one JSON file, and your photos sit in a folder next to it, in `%APPDATA%\LifeLine\data`.
+- **Plain files you own, where you want them.** Your timeline is one JSON file with your photos in a folder next to it. **⋯ → Settings** shows where, and **Change folder…** moves everything to a folder you choose, such as OneDrive or a USB drive.
 - **Backups built in.** A copy is kept for each of the last 30 days you used LifeLine. **⋯ → Back up everything** makes one `.zip` with all your memories and photos.
 
 ## FAQ

@@ -119,6 +119,12 @@ async function pruneBackups() {
   }
 }
 
+// While the desktop app moves the memories folder, saves and photo uploads are refused.
+let frozen = false;
+function freeze(on) {
+  frozen = !!on;
+}
+
 // Saves are queued so two requests can never interleave their writes.
 let queue = Promise.resolve();
 function save(obj, base, force) {
@@ -156,6 +162,7 @@ async function handleData(req, res, query) {
 
   // PUT is the normal save; POST is the last-moment save a closing page sends (sendBeacon).
   if (req.method === 'PUT' || req.method === 'POST') {
+    if (frozen) return send(res, 503, 'LifeLine is moving your memories to another folder');
     if (!String(req.headers['content-type'] || '').includes('application/json')) {
       return send(res, 415, 'Expected JSON');
     }
@@ -182,6 +189,7 @@ async function handleData(req, res, query) {
 // PUT /api/photos/<name> stores one photo (or its thumbnail) in data/photos.
 async function handlePhotoUpload(req, res, name) {
   if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
+  if (frozen) return send(res, 503, 'LifeLine is moving your memories to another folder');
   if (req.method !== 'PUT') return send(res, 405, 'Method not allowed');
   if (!PHOTO_NAME.test(name)) return send(res, 400, 'Bad photo name');
   if (!String(req.headers['content-type'] || '').startsWith('image/')) return send(res, 415, 'Expected an image');
@@ -401,6 +409,7 @@ const server = http.createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://localhost');
     if (pathname === '/api/data') await handleData(req, res, searchParams);
     else if (pathname === '/api/version') fromThisMachine(req) ? send(res, 200, JSON.stringify({ version: VERSION }), 'application/json; charset=utf-8') : send(res, 403, 'Forbidden');
+    else if (pathname === '/api/where') fromThisMachine(req) ? send(res, 200, JSON.stringify({ dataDir: DATA_DIR }), MIME['.json']) : send(res, 403, 'Forbidden');
     else if (pathname === '/api/whats-new') await handleWhatsNew(req, res, searchParams);
     else if (pathname === '/api/backup.zip') await handleBackup(req, res, searchParams);
     else if (pathname.startsWith('/api/photos/')) await handlePhotoUpload(req, res, pathname.slice(12));
@@ -450,7 +459,7 @@ async function whenIdle(ms = 5000) {
   }
 }
 
-module.exports = { start, whenIdle, DATA_DIR };
+module.exports = { start, whenIdle, freeze, DATA_DIR };
 
 if (require.main === module) runFromCommandLine();
 

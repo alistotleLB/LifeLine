@@ -33,7 +33,7 @@ function expect(cond, msg) {
 
 // ---------- syntax ----------
 async function syntax() {
-  for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'public/app.js', 'scripts/publish.cjs', 'tests/browser.cjs']) {
+  for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'electron/storage.cjs', 'electron/storage.cjs', 'public/app.js', 'scripts/publish.cjs', 'tests/browser.cjs']) {
     execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
   }
 }
@@ -100,18 +100,154 @@ $seen.Keys -join ','`;
   child.stdout.on('data', (d) => (out += d));
   return { stop: () => new Promise((r) => (child.exitCode !== null ? r(out) : child.on('exit', () => r(out)))), kill: () => child.kill() };
 }
+// ---------- storage (electron/storage.cjs, plain Node) ----------
+async function storageCheck() {
+  const st = require('../electron/storage.cjs');
+  const root = tmpDir('storage');
+  const cur = path.join(root, 'current');
+  fs.mkdirSync(path.join(cur, 'photos'), { recursive: true });
+  fs.mkdirSync(path.join(cur, 'backups'), { recursive: true });
+  fs.writeFileSync(path.join(cur, 'lifeline.json'), JSON.stringify({ updatedAt: 'x', layers: [], events: [{ id: 'a' }, { id: 'b' }] }));
+  fs.writeFileSync(path.join(cur, 'photos', 'abc123.jpg'), Buffer.alloc(5000, 1));
+  fs.writeFileSync(path.join(cur, 'photos', 'abc123.thumb.jpg'), Buffer.alloc(500, 2));
+  fs.writeFileSync(path.join(cur, 'backups', 'lifeline-2026-11-30.json'), '{}');
+  fs.writeFileSync(path.join(cur, 'lifeline.json.tmp'), 'half');
+  // Which folder a pick turns into
+  const empty = path.join(root, 'empty');
+  fs.mkdirSync(empty);
+  const busy = path.join(root, 'Documents');
+  fs.mkdirSync(busy);
+  fs.writeFileSync(path.join(busy, 'letter.docx'), 'x');
+  expect(st.resolveTarget(empty) === empty, 'an empty folder should be used as it is');
+  expect(st.resolveTarget(busy) === path.join(busy, 'LifeLine'), 'a busy folder should get a LifeLine folder inside');
+  expect(st.resolveTarget(cur) === cur, 'a folder with a timeline should be used as it is');
+  expect(st.timelineInfo(cur).memories === 2 && st.timelineInfo(cur).photos === 1, 'timeline info is wrong');
+  // Folders it refuses
+  expect(st.problemWith(cur, { current: cur }), 'the same folder should be refused');
+  expect(st.problemWith(path.join(cur, 'photos'), { current: cur }), 'a folder inside the current one should be refused');
+  expect(st.problemWith(path.join(root, 'app', 'x'), { current: cur, appDirs: [path.join(root, 'app')] }), 'the app folder should be refused');
+  expect(!st.problemWith(empty, { current: cur }), 'an empty folder should be fine');
+  // Move: everything copied and checked, the old folder untouched, the half-written file left out
+  const to = path.join(busy, 'LifeLine');
+  let last = 0;
+  const r = await st.switchTo({ from: cur, to, mode: 'move', onProgress: (p) => (last = p) });
+  expect(r.files === 4 && last === 100, `move copied ${r.files} files, progress ${last}`);
+  for (const f of ['lifeline.json', 'photos/abc123.jpg', 'photos/abc123.thumb.jpg', 'backups/lifeline-2026-11-30.json']) {
+    expect(fs.existsSync(path.join(to, f)), `${f} missing after the move`);
+    expect(fs.existsSync(path.join(cur, f)), `${f} gone from the old folder`);
+  }
+  expect(!fs.existsSync(path.join(to, 'lifeline.json.tmp')), 'a half-written file was copied');
+  // Replace: the other timeline is kept in its backups
+  const other = path.join(root, 'other');
+  fs.mkdirSync(path.join(other, 'backups'), { recursive: true });
+  fs.writeFileSync(path.join(other, 'lifeline.json'), JSON.stringify({ updatedAt: 'theirs', layers: [], events: [] }));
+  fs.writeFileSync(path.join(other, 'backups', 'lifeline-2026-11-30.json'), 'their backup');
+  // Move refuses a folder where a timeline appeared after it was chosen
+  let refused = false;
+  try {
+    await st.switchTo({ from: cur, to: other, mode: 'move' });
+  } catch {
+    refused = true;
+  }
+  expect(refused && JSON.parse(fs.readFileSync(path.join(other, 'lifeline.json'), 'utf8')).updatedAt === 'theirs', 'move overwrote a timeline');
+  await st.switchTo({ from: cur, to: other, mode: 'replace' });
+  expect(fs.readFileSync(path.join(other, 'backups', 'lifeline-2026-11-30.json'), 'utf8') === 'their backup', 'replace overwrote their daily backup');
+  expect(JSON.parse(fs.readFileSync(path.join(other, 'lifeline.json'), 'utf8')).updatedAt === 'x', 'replace did not copy ours');
+  const kept = fs.readdirSync(path.join(other, 'backups')).filter((n) => n.startsWith('replaced-'));
+  expect(kept.length === 1 && JSON.parse(fs.readFileSync(path.join(other, 'backups', kept[0]), 'utf8')).updatedAt === 'theirs', 'replace lost their timeline');
+  // The remembered choice
+  const ud = path.join(root, 'userdata');
+  expect(st.readConfig(ud).custom === false && st.readConfig(ud).dataDir === path.join(ud, 'data'), 'default folder is wrong');
+  st.writeConfig(ud, to);
+  expect(st.readConfig(ud).custom && st.samePath(st.readConfig(ud).dataDir, to), 'chosen folder not remembered');
+  st.writeConfig(ud, path.join(ud, 'data'));
+  expect(st.readConfig(ud).custom === false, 'going back to the standard folder did not stick');
+  expect(!st.isFolder(path.join(root, 'nope')) && st.isFolder(cur), 'isFolder is wrong');
+  // When LifeLine must not start on the chosen folder
+  st.writeConfig(ud, to);
+  expect(st.readConfig(ud).hasTimeline && !st.isMissing(st.readConfig(ud)), 'a folder with its timeline should open');
+  fs.renameSync(path.join(to, 'lifeline.json'), path.join(to, 'gone.json'));
+  expect(st.isMissing(st.readConfig(ud)), 'a folder whose timeline vanished (OneDrive not synced) should count as missing');
+  fs.renameSync(path.join(to, 'gone.json'), path.join(to, 'lifeline.json'));
+  fs.writeFileSync(path.join(ud, 'folder.json'), '{ broken');
+  expect(st.readConfig(ud).broken && st.isMissing(st.readConfig(ud)), 'an unreadable folder setting should not fall back silently');
+  expect(!fs.existsSync(path.join(ud, 'folder.json.tmp')), 'folder setting left a temporary file');
+  // 'use' needs a real timeline, except the standard folder
+  let noUse = false;
+  try {
+    await st.switchTo({ from: cur, to: empty, mode: 'use' });
+  } catch {
+    noUse = true;
+  }
+  expect(noUse, "'use' accepted a folder without a timeline");
+  await st.switchTo({ from: cur, to: path.join(root, 'standard'), mode: 'use', allowEmpty: true });
+  // A brand-new LifeLine with nothing saved yet can still switch folders
+  const fresh = path.join(root, 'fresh');
+  const r2 = await st.switchTo({ from: fresh, to: path.join(root, 'fresh-target'), mode: 'move' });
+  expect(r2.files === 0 && st.isFolder(path.join(root, 'fresh-target')), 'a new LifeLine could not switch folders');
+}
+
+// The missing-folder screen: a chosen folder that's gone must not get an empty timeline.
+async function missing() {
+  const electronExe = require('electron');
+  const appPath = BUILT ? path.join(ROOT, 'release', 'win-unpacked', 'resources', 'app.asar') : ROOT;
+  const dir = tmpDir('missing');
+  const gone = path.join(dir, 'USB drive', 'LifeLine');
+  fs.mkdirSync(path.join(dir, 'userdata'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'userdata', 'folder.json'), JSON.stringify({ dataDir: gone }));
+  const report = path.join(dir, 'report.json');
+  const child = spawn(electronExe, [appPath], {
+    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_USE_CONFIG: '1', LIFELINE_TEST_REPORT: report },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  await new Promise((resolve) => {
+    const t = setTimeout(() => (child.kill(), resolve()), 40000);
+    child.on('exit', () => (clearTimeout(t), resolve()));
+  });
+  expect(fs.existsSync(report), 'the app wrote no report');
+  const r = JSON.parse(fs.readFileSync(report, 'utf8'));
+  if (r.error) throw new Error(r.error);
+  const m = r.checks.missing || {};
+  expect(/can’t find your memories folder/.test(m.text) && m.text.includes(gone), `missing-folder screen says: ${m.text}`);
+  expect(/Try again/.test(m.text) && /Find the folder/.test(m.text) && /Use the standard folder/.test(m.text), 'missing-folder screen lacks its buttons');
+  expect(!m.serverStarted && !m.folderCreated, 'LifeLine started a timeline in the missing folder');
+  // Plug the "drive" back in: the next start must open that folder.
+  fs.mkdirSync(gone, { recursive: true });
+  fs.writeFileSync(path.join(gone, 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'usb', settings: { seenVersion: VERSION }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [] }));
+  fs.rmSync(report, { force: true });
+  const again = spawn(electronExe, [appPath], {
+    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_USE_CONFIG: '1', LIFELINE_TEST_REPORT: report },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  await new Promise((resolve) => {
+    const t = setTimeout(() => (again.kill(), resolve()), 40000);
+    again.on('exit', () => (clearTimeout(t), resolve()));
+  });
+  const r2 = JSON.parse(fs.readFileSync(report, 'utf8'));
+  expect(r2.checks && r2.checks.dataDir && path.resolve(r2.checks.dataDir) === path.resolve(gone), `after the folder came back, LifeLine opened ${r2.checks && r2.checks.dataDir}`);
+}
+
 async function desktop() {
   const electronExe = require('electron'); // path to the dev Electron binary
   const appPath = BUILT ? path.join(ROOT, 'release', 'win-unpacked', 'resources', 'app.asar') : ROOT;
   expect(fs.existsSync(appPath), `not found: ${appPath} (run npm run dist:win first)`);
   const dir = tmpDir('desktop');
   const report = path.join(dir, 'report.json');
+  // "Change folder…" picks this (instead of opening the folder picker). It has a file in it,
+  // so LifeLine should make a LifeLine folder inside.
+  const picked = path.join(dir, 'My Documents');
+  fs.mkdirSync(picked);
+  fs.writeFileSync(path.join(picked, 'notes.txt'), 'x');
+  const realConfig = path.join(process.env.APPDATA || '', 'LifeLine', 'folder.json');
+  const realConfigBefore = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
   // A timeline last opened in 1.0.0, so this version's What's new should open by itself.
   fs.mkdirSync(path.join(dir, 'data'));
   fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [] }));
   const fg = watchForeground(12);
   const child = spawn(electronExe, [appPath], {
-    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, ELECTRON_ENABLE_LOGGING: '' },
+    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, ELECTRON_ENABLE_LOGGING: '' },
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -140,6 +276,16 @@ async function desktop() {
   expect(c.save.putStatus === 200 && c.save.savedBack, `save failed: ${JSON.stringify(c.save)}`);
   expect(c.linksOpenOutside.includes('https://github.com/alistotleLB/LifeLine'), 'links do not open in the normal browser');
   expect(path.resolve(c.dataDir) === path.resolve(dir, 'data'), 'wrong data folder');
+  const s = c.storage || {};
+  expect(s.shown && path.resolve(s.shown.path) === path.resolve(dir, 'data'), `Settings shows the folder as "${s.shown && s.shown.path}"`);
+  expect(s.shown.buttons.join('|') === 'Show in File Explorer|Change folder…', `Settings folder buttons: ${s.shown.buttons}`);
+  const target = path.join(picked, 'LifeLine');
+  expect(/Move your memories here\?/.test(s.confirm) && s.confirm.includes(target), `Change folder asked: ${s.confirm}`);
+  expect(/Restarting/.test(s.after) && s.result && s.result.files >= 1, `Move did not finish: ${s.after}`);
+  expect(fs.existsSync(path.join(target, 'lifeline.json')) && fs.existsSync(path.join(dir, 'data', 'lifeline.json')), 'the move lost or did not copy lifeline.json');
+  expect(s.config && s.config.custom && path.resolve(s.config.dataDir) === path.resolve(target), 'the new folder was not remembered');
+  const realConfigAfter = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
+  expect(realConfigAfter === realConfigBefore, 'the test changed your real LifeLine settings');
   expect(fs.existsSync(path.join(dir, 'data', 'lifeline.json')), 'nothing saved to disk');
   expect(!/electron|lifeline/i.test(front), `LifeLine came to the front (seen: ${front})`);
 }
@@ -322,7 +468,7 @@ async function tour() {
 }
 
 (async () => {
-  const checks = { syntax, server, tour, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, tour, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

@@ -2,21 +2,37 @@
 /*
  * LifeLine desktop app.
  * Starts the same local server the browser version uses (server.js) inside the app,
- * then shows it in a window. Memories live in %APPDATA%\LifeLine\data.
+ * then shows it in a window. Memories live in %APPDATA%\LifeLine\data, or in the folder
+ * the user chose in Settings (electron/storage.cjs).
  */
-const { app, BrowserWindow, Menu, shell, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, screen, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const quiet = require('./quiet.cjs');
+const storage = require('./storage.cjs');
 
 const TEST_REPORT = !app.isPackaged ? process.env.LIFELINE_TEST_REPORT : null;
 const DESKTOP_PORT = 4767; // the browser version uses 4747, so both can run at once
 
-// Where memories are saved. Tests point this at a temp folder.
-if (process.env.LIFELINE_DATA_DIR) process.env.LIFELINE_TEST_DATA_DIR_SET = '1';
-else {
-  process.env.LIFELINE_DATA_DIR = path.join(app.getPath('userData'), 'data');
+// Where memories are saved. Tests point LIFELINE_DATA_DIR at a temp folder, and then
+// LifeLine's own settings (folder.json, window.json) go next to it, never into the real ones.
+// The installed app never takes the folder from the environment (a restart inherits it).
+const TEST_DIR = !app.isPackaged && process.env.LIFELINE_DATA_DIR ? path.resolve(process.env.LIFELINE_DATA_DIR) : null;
+if (TEST_DIR) {
+  process.env.LIFELINE_TEST_DATA_DIR_SET = '1';
+  app.setPath('userData', path.join(path.dirname(TEST_DIR), 'userdata'));
 }
+const USER_DATA = app.getPath('userData');
+const folder = TEST_DIR && !process.env.LIFELINE_TEST_USE_CONFIG ? { dataDir: TEST_DIR, custom: false } : storage.readConfig(USER_DATA);
+// A chosen folder that has gone (a USB drive unplugged, a cloud folder renamed or not synced
+// yet): never start an empty timeline there; show the "can't find your memories" screen.
+const folderMissing = storage.isMissing(folder);
+if (folder.custom && !folderMissing && !folder.hasTimeline && storage.timelineInfo(folder.dataDir)) {
+  try {
+    storage.writeConfig(USER_DATA, folder.dataDir); // remember it has a timeline now
+  } catch {}
+}
+process.env.LIFELINE_DATA_DIR = folder.dataDir;
 const server = require('../server.js');
 
 let win = null;
@@ -58,12 +74,13 @@ function saveBounds() {
 async function boot() {
   Menu.setApplicationMenu(null);
 
-  let port;
-  try {
-    port = await server.start(DESKTOP_PORT);
-  } catch (err) {
-    port = null;
-    console.error(err);
+  let port = null;
+  if (!folderMissing) {
+    try {
+      port = await server.start(DESKTOP_PORT);
+    } catch (err) {
+      console.error(err);
+    }
   }
 
   const b = loadBounds();
@@ -124,7 +141,10 @@ async function boot() {
   });
   win.on('closed', () => (win = null));
 
-  if (appUrl) {
+  setUpStorage();
+  if (folderMissing) {
+    win.loadFile(path.join(__dirname, 'missing-folder.html'), { query: { path: folder.broken ? '' : folder.dataDir } });
+  } else if (appUrl) {
     win.loadURL(appUrl);
   } else {
     win.loadURL(
@@ -156,6 +176,76 @@ function openOutside(url) {
   opened.push(url);
   if (TEST_REPORT) return;
   shell.openExternal(url);
+}
+
+// ---- the memories folder (Settings → Change folder…) ----
+let storageBusy = false;
+function setUpStorage() {
+  const fromSender = (e) => win && e.sender === win.webContents;
+  const appDirs = app.isPackaged ? [path.dirname(process.execPath), process.resourcesPath] : [];
+  const describe = (target) => ({
+    target,
+    existing: storage.timelineInfo(target),
+    problem: storage.problemWith(target, { current: folderMissing ? null : folder.dataDir, appDirs }),
+  });
+  ipcMain.handle('storage-get', (e) =>
+    fromSender(e) ? { dataDir: folder.dataDir, custom: folder.custom, defaultDir: storage.defaultDir(USER_DATA), missing: folderMissing } : null,
+  );
+  ipcMain.handle('storage-open', (e) => (fromSender(e) && !folderMissing ? shell.openPath(folder.dataDir) : null));
+  // Pick a folder (the system's folder picker), then say what's in it.
+  ipcMain.handle('storage-pick', async (e) => {
+    if (!fromSender(e)) return null;
+    let picked = !app.isPackaged && process.env.LIFELINE_TEST_PICK; // tests: no picker window
+    if (!picked) {
+      const r = await dialog.showOpenDialog(win, { title: 'Choose where LifeLine keeps your memories', properties: ['openDirectory', 'createDirectory'] });
+      if (r.canceled || !r.filePaths[0]) return { canceled: true };
+      picked = r.filePaths[0];
+    }
+    return describe(folderMissing ? picked : storage.resolveTarget(picked));
+  });
+  ipcMain.handle('storage-describe-default', (e) => (fromSender(e) ? describe(storage.defaultDir(USER_DATA)) : null));
+  // mode: 'move' | 'replace' | 'use'. Saves first, copies and checks, then restarts LifeLine on the new folder.
+  ipcMain.handle('storage-apply', async (e, { target, mode }) => {
+    if (!fromSender(e) || storageBusy || typeof target !== 'string' || !['move', 'replace', 'use'].includes(mode)) return { error: 'Not now.' };
+    const d = describe(target);
+    if (d.problem) return { error: d.problem };
+    if (folderMissing && mode !== 'use') return { error: 'Not now.' };
+    storageBusy = true;
+    try {
+      if (!folderMissing) {
+        const saved = await askPageToSave();
+        if (!saved) throw new Error('your last change isn’t saved yet');
+        server.freeze(true); // no saves or photo uploads while moving
+        await server.whenIdle(30000);
+      }
+      const result = await storage.switchTo({
+        from: folder.dataDir,
+        to: target,
+        mode,
+        allowEmpty: storage.samePath(target, storage.defaultDir(USER_DATA)),
+        onProgress: (pct) => win && !win.isDestroyed() && win.webContents.send('storage-progress', pct),
+      });
+      storage.writeConfig(USER_DATA, target);
+      if (TEST_REPORT) storageTestResult = { target, mode, ...result };
+      else restart();
+      return { ok: true, ...result };
+    } catch (err) {
+      server.freeze(false);
+      return { error: `LifeLine couldn’t use that folder: ${err.message}. Nothing was changed.` };
+    } finally {
+      storageBusy = false;
+    }
+  });
+  ipcMain.handle('storage-retry', (e) => {
+    if (fromSender(e) && !TEST_REPORT) restart();
+  });
+}
+let storageTestResult = null;
+function restart() {
+  closeChecked = true; // the page has already saved
+  for (const k of ['LIFELINE_DATA_DIR', 'LIFELINE_TEST_DATA_DIR_SET']) delete process.env[k]; // the restart reads folder.json
+  app.relaunch();
+  app.quit();
 }
 
 // ---- updates from GitHub Releases ----
@@ -275,6 +365,17 @@ function runSelfTest(port) {
     try {
       const js = (code) => win.webContents.executeJavaScript(code, true);
       await new Promise((r) => setTimeout(r, 1500));
+      const shotEarly = async (name) => {
+        if (!process.env.LIFELINE_TEST_SHOTS) return;
+        fs.mkdirSync(process.env.LIFELINE_TEST_SHOTS, { recursive: true });
+        fs.writeFileSync(path.join(process.env.LIFELINE_TEST_SHOTS, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+      };
+      if (folderMissing) {
+        report.checks.missing = { text: await js('document.body.innerText'), serverStarted: !!port, folderCreated: fs.existsSync(folder.dataDir) };
+        await shotEarly('missing-folder');
+        clearTimeout(timer);
+        return done();
+      }
       report.checks.serverPort = port;
       const shot = async (name) => {
         if (!process.env.LIFELINE_TEST_SHOTS) return;
@@ -322,6 +423,30 @@ function runSelfTest(port) {
       await js(`window.open('https://github.com/alistotleLB/LifeLine'); 1`);
       report.checks.linksOpenOutside = opened.slice();
       report.checks.dataDir = server.DATA_DIR;
+      if (process.env.LIFELINE_TEST_PICK) {
+        const st = {};
+        st.shown = await js(`(async () => {
+          document.querySelector('#modal [data-close]') && document.querySelector('#modal [data-close]').click();
+          document.querySelector('#menu [data-act="settings"]').click();
+          for (let i = 0; i < 20 && document.querySelector('#modal [data-storage-path]')?.textContent === '…'; i++) await new Promise(r => setTimeout(r, 100));
+          return { path: document.querySelector('#modal [data-storage-path]')?.textContent, buttons: [...document.querySelectorAll('#modal [data-storage-act]:not([hidden])')].map(b => b.textContent) };
+        })()`);
+        await shotEarly('settings-folder');
+        st.confirm = await js(`(async () => {
+          document.querySelector('#modal [data-storage-act="change"]').click();
+          for (let i = 0; i < 30 && !document.querySelector('#modal [data-storage-go]'); i++) await new Promise(r => setTimeout(r, 100));
+          return document.querySelector('#modal').innerText;
+        })()`);
+        await shotEarly('move-confirm');
+        st.after = await js(`(async () => {
+          document.querySelector('#modal [data-storage-go="move"]').click();
+          for (let i = 0; i < 50 && !/Restarting/.test(document.querySelector('#modal').innerText); i++) await new Promise(r => setTimeout(r, 100));
+          return document.querySelector('#modal').innerText;
+        })()`);
+        st.result = storageTestResult;
+        st.config = storage.readConfig(USER_DATA);
+        report.checks.storage = st;
+      }
     } catch (err) {
       report.error = String((err && err.stack) || err);
     }

@@ -10,7 +10,14 @@ Every change can be undone: **Ctrl + Z** goes back step by step, **Ctrl + Y** go
 
 ## Where your memories are saved
 
-In the Windows app, everything is in `%APPDATA%\LifeLine\data` (paste that into File Explorer's address bar). The browser version uses the `data` folder next to `server.js`. In both:
+**⋯ → Settings** shows the folder under "Where your memories are saved". In the Windows app it starts as `%APPDATA%\LifeLine\data`. There, **Show in File Explorer** opens it, and **Change folder…** moves everything to a folder you pick:
+
+- LifeLine copies the timeline, photos and backups, checks every file, and then restarts on the new folder. The old folder keeps its copy until you delete it.
+- If you pick a folder that already has other things in it (like Documents), LifeLine makes a `LifeLine` folder inside it.
+- If the folder already has a LifeLine timeline, you choose: open that timeline, or replace it with yours. The replaced one is kept in that folder's `backups`.
+- If the folder can't be found when LifeLine starts (a USB drive unplugged, a folder renamed), LifeLine says so and offers **Try again**, **Find the folder…** or **Use the standard folder**. It never starts an empty timeline there.
+
+The browser version uses the `data` folder next to `server.js`. In both:
 
 - `data/lifeline.json` — your whole timeline.
 - `data/photos/` — your photos (the originals, plus small thumbnails).

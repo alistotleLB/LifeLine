@@ -15,6 +15,10 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 - `/api/whats-new?v=` returns that version's items from `CHANGELOG.md`, which is shipped inside the app. The page shows them once after an update (`settings.seenVersion` remembers the last one shown; a fresh timeline just records it). Before an update, the desktop app shows the items from the GitHub release notes' "What's new" list (`whatsNewFromNotes` in `electron/main.cjs`), next to "Restart to update".
 - Run directly, it is the browser version. Required as a module, it exports `start(port)`, `whenIdle()` and `DATA_DIR` for the desktop app.
 
+## The memories folder (desktop)
+
+`electron/storage.cjs` (plain Node, tested by `npm test -- --only storage`) decides where memories live. `<userData>/folder.json` holds the chosen folder; without it the folder is `<userData>/data`. On start, `main.cjs` reads it before requiring `server.js`. A chosen folder that no longer exists shows `electron/missing-folder.html` and the server isn't started, so nothing is ever created there. Settings → Change folder… (IPC `storage-*`) works like this: pick, then `resolveTarget` (a busy folder gets a `LifeLine` subfolder), then `problemWith` (refuses the same folder, nested folders, or the app's own folder), then the page's own confirm dialog, then save and wait for `whenIdle`, then `switchTo` (copy, check every size, parse lifeline.json; `replace` keeps the other timeline in its backups), then `writeConfig`, then relaunch. Tests use `LIFELINE_TEST_PICK` instead of the folder picker, and put `userData` next to the test data folder.
+
 ## electron/
 
 - `main.cjs` contains:

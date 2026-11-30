@@ -5545,6 +5545,94 @@
       : '<b>You opened LifeLine straight from its file, so memories are saved in this browser only, and photos can’t be added.</b> To keep everything safely in files, start LifeLine with <code>Start LifeLine.cmd</code> — and use <b>Export backup</b> now and then.';
   }
 
+  // ---- Where memories are saved (Settings) ----
+  // The desktop app can show the folder in File Explorer and move everything to another folder.
+  function storageBoxHtml() {
+    if (Store.mode !== 'server') return `<div class="storage-note">${storageNote()}</div>`;
+    const desk = Desk && Desk.storage;
+    return `<div class="storage-box" data-storage>
+        <div class="storage-title">Where your memories are saved</div>
+        <div class="storage-path" data-storage-path>…</div>
+        <p class="storage-sub">Your timeline, photos and a backup for each of the last 30 days. Everything is saved as you go, and nothing is sent anywhere.</p>
+        ${desk ? `<div class="storage-actions">
+          <button type="button" class="btn small" data-storage-act="open">Show in File Explorer</button>
+          <button type="button" class="btn small" data-storage-act="change">Change folder…</button>
+          <button type="button" class="btn small ghost" data-storage-act="default" hidden>Use the standard folder</button>
+        </div>` : ''}
+      </div>`;
+  }
+  async function fillStorageBox() {
+    const box = $('[data-storage]', modalCard);
+    if (!box) return;
+    let info = null;
+    try {
+      info = Desk && Desk.storage ? await Desk.storage.get() : await fetch('api/where', { cache: 'no-store' }).then((r) => r.json());
+    } catch {}
+    $('[data-storage-path]', box).textContent = (info && info.dataDir) || 'Unknown';
+    const def = $('[data-storage-act="default"]', box);
+    if (def) def.hidden = !(info && info.custom);
+  }
+  function storageConfirm(d) {
+    const where = `<div class="storage-path">${esc(d.target)}</div>`;
+    if (d.problem) {
+      openModal(`<h2>Pick another folder</h2><p>${esc(d.problem)}</p>
+        <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`);
+      return;
+    }
+    if (d.existing) {
+      const when = d.existing.updatedAt && !isNaN(Date.parse(d.existing.updatedAt)) ? `, last changed ${new Date(d.existing.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
+      openModal(`<h2>That folder already has a timeline</h2>${where}
+        <p>It has ${d.existing.memories} ${d.existing.memories === 1 ? 'memory' : 'memories'}${when}. You can open that timeline, or replace it with yours (its timeline is kept in that folder’s backups).</p>
+        <p class="hint">Either way, your current folder keeps its copy.</p>
+        <p class="form-err" data-storage-err hidden></p>
+        <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><span class="sp"></span>
+          <button type="button" class="btn" data-storage-go="replace">Replace it with mine</button>
+          <button type="button" class="btn primary" data-storage-go="use">Open that timeline</button></div>`);
+    } else {
+      openModal(`<h2>Move your memories here?</h2>${where}
+        <p>LifeLine copies your timeline, photos and backups to this folder, checks that every file arrived, then restarts and saves everything there from now on.</p>
+        <p class="hint">Your current folder keeps its copy until you delete it. A folder that syncs, like OneDrive or Dropbox, works too.</p>
+        <p class="form-err" data-storage-err hidden></p>
+        <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><span class="sp"></span>
+          <button type="button" class="btn primary" data-storage-go="move">Move here</button></div>`);
+    }
+    modalCard.dataset.storageTarget = d.target;
+  }
+  if (Desk && Desk.storage) {
+    Desk.storage.onProgress((pct) => {
+      const b = $('[data-storage-go].busy', modalCard);
+      if (b) b.textContent = `Moving… ${pct}%`;
+    });
+    document.addEventListener('click', async (e) => {
+      const act = e.target.closest('[data-storage-act]');
+      if (act) {
+        const a = act.dataset.storageAct;
+        if (a === 'open') Desk.storage.open();
+        else {
+          const d = a === 'default' ? await Desk.storage.describeDefault() : await Desk.storage.pick();
+          if (d && !d.canceled) storageConfirm(d);
+        }
+        return;
+      }
+      const go = e.target.closest('[data-storage-go]');
+      if (!go) return;
+      for (const b of modalCard.querySelectorAll('button')) b.disabled = true;
+      go.classList.add('busy');
+      go.textContent = go.dataset.storageGo === 'use' ? 'Opening…' : 'Moving…';
+      const r = await Desk.storage.apply(modalCard.dataset.storageTarget, go.dataset.storageGo);
+      if (r && r.error) {
+        for (const b of modalCard.querySelectorAll('button')) b.disabled = false;
+        go.classList.remove('busy');
+        go.textContent = go.dataset.storageGo === 'use' ? 'Open that timeline' : go.dataset.storageGo === 'replace' ? 'Replace it with mine' : 'Move here';
+        const err = $('[data-storage-err]', modalCard);
+        err.textContent = r.error;
+        err.hidden = false;
+      } else if (r && r.ok) {
+        go.textContent = 'Restarting…';
+      }
+    });
+  }
+
   function openSettings() {
     const st = S.data.settings;
     const autoFirst = new Date(lifeRange(true).first).getUTCFullYear();
@@ -5560,7 +5648,7 @@
         <div class="field"><span>Appearance</span><div class="seg" data-theme-seg>${['auto', 'light', 'dark']
           .map((v) => `<button type="button" data-v="${v}" class="${(st.theme || 'auto') === v ? 'on' : ''}">${v === 'auto' ? 'Match system' : v === 'light' ? 'Light' : 'Dark'}</button>`)
           .join('')}</div></div>
-        <div class="storage-note">${storageNote()}</div>
+        ${storageBoxHtml()}
         <p class="app-version" data-version hidden></p>
         ${updateRowHtml()}
         <p class="form-err" hidden></p>
@@ -5570,6 +5658,7 @@
           <button type="submit" class="btn primary">Done</button>
         </div>
       </form>`);
+    fillStorageBox();
     const verEl = $('[data-version]', modalCard);
     if (Store.mode === 'server') fetch('api/version').then((r) => r.json()).then((v) => { if (v && v.version) { verEl.textContent = `LifeLine ${v.version}`; verEl.hidden = false; } }).catch(() => {});
     const form = $('form', modalCard);
