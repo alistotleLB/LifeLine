@@ -10,6 +10,13 @@ npm test           # quiet checks: syntax, server, desktop window
 npm run dist:win   # Windows installer + portable .exe in release/
 ```
 
+**The installer** is LifeLine's own: `build/installer.nsh` sets its pages, colours and words, and `node tools/installer-art.cjs` redraws its artwork from `tools/installer-art.html`. To check it without anything appearing on screen, build a renamed test copy and click through it on a hidden desktop. This installs the test copy, so uninstall it afterwards with `"%LOCALAPPDATA%\Programs\LifeLine Install Test\Uninstall LifeLine Install Test.exe" /S`:
+
+```bash
+npx electron-builder --win nsis --publish never -c.extraMetadata.name=lifeline-installtest "-c.productName=LifeLine Install Test" -c.appId=com.alichehadefarhat.lifeline.installtest "-c.nsis.shortcutName=LifeLine Install Test" -c.nsis.artifactName=LifeLine-InstallTest.exe -c.directories.output=release-test
+powershell -File tools/installer-check.ps1 -Installer release-test/LifeLine-InstallTest.exe -Out <folder>
+```
+
 How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md). The README screenshots come from a made-up life (`demo/demo-timeline.json`): run `node tools/screenshots.cjs` to retake them with headless Edge.
 
 ## Files

@@ -57,9 +57,22 @@ public static class HiddenDesk {
     return found;
   }
   public static void Click(IntPtr win, int id) { PostMessage(GetDlgItem(win, id), 0x00F5, IntPtr.Zero, IntPtr.Zero); }
-  public static void Shot(IntPtr win, string file) {
-    RECT r; GetWindowRect(win, out r);
-    using (var bmp = new Bitmap(r.R - r.L, r.B - r.T)) { using (var g = Graphics.FromImage(bmp)) { var dc = g.GetHdc(); PrintWindow(win, dc, 0); g.ReleaseHdc(dc); } bmp.Save(file, ImageFormat.Png); }
+  [DllImport("user32.dll")] static extern bool SetThreadDesktop(IntPtr d);
+  // Pictures must be taken from a thread on the hidden desktop, or Windows returns black.
+  public static string Shot(IntPtr win, string file) {
+    string err = null;
+    var t = new System.Threading.Thread(() => {
+      try {
+        if (!SetThreadDesktop(Desk)) { err = "SetThreadDesktop failed"; return; }
+        RECT r; GetWindowRect(win, out r);
+        using (var bmp = new Bitmap(r.R - r.L, r.B - r.T)) {
+          using (var g = Graphics.FromImage(bmp)) { var dc = g.GetHdc(); PrintWindow(win, dc, 2); g.ReleaseHdc(dc); }
+          bmp.Save(file, ImageFormat.Png);
+        }
+      } catch (Exception e) { err = e.Message; }
+    });
+    t.Start(); t.Join();
+    return err;
   }
 }
 "@

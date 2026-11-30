@@ -23,12 +23,32 @@
     !define MUI_WELCOMEPAGE_TEXT "Your whole life, on one timeline.$\r$\n$\r$\nWhere you lived, who you loved, what you did and where you went, side by side.$\r$\n$\r$\nYour memories stay on this computer. Nothing is uploaded.$\r$\n$\r$\nClick Install to begin. It takes a few seconds."
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW llWelcomeShow
     !insertmacro MUI_PAGE_WELCOME
+  !macroend
 
-    !define MUI_FINISHPAGE_TITLE "LifeLine is ready"
-    !define MUI_FINISHPAGE_TITLE_3LINES
-    !define MUI_FINISHPAGE_TEXT "Your timeline is waiting.$\r$\n$\r$\nStart with the places you have lived, then add the rest as it comes back to you.$\r$\n$\r$\nYou'll find LifeLine in the Start menu, and it keeps itself up to date."
+  ; Same as electron-builder's own finish page, plus LifeLine's words and checkbox colours.
+  !macro customFinishPage
+    Function StartApp
+      ${if} ${isUpdated}
+        StrCpy $1 "--updated"
+      ${else}
+        StrCpy $1 ""
+      ${endif}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    FunctionEnd
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
     !define MUI_FINISHPAGE_RUN_TEXT "Open LifeLine now"
+    !define MUI_FINISHPAGE_TITLE "LifeLine is ready"
+    !define MUI_FINISHPAGE_TEXT "Your timeline is waiting.$\r$\n$\r$\nStart with the places you've lived, then add the rest as it comes back to you. LifeLine keeps itself up to date."
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW llFinishShow
+    !insertmacro MUI_PAGE_FINISH
+
+    ; Themed checkboxes ignore the page's text colour, so draw this one unthemed (white on navy).
+    Function llFinishShow
+      StrCpy $0 $mui.FinishPage.Run
+      System::Call 'UXTHEME::SetWindowTheme(p r0, w " ", w " ")'
+      SetCtlColors $mui.FinishPage.Run "FFFFFF" "1B1D3A"
+    FunctionEnd
   !macroend
 
   Function llWelcomeShow
@@ -36,11 +56,6 @@
     SendMessage $0 0x000C 0 "STR:Install" ; WM_SETTEXT
   FunctionEnd
 
-  ; Themed checkboxes ignore the page's text colour, so draw this one unthemed (white on navy).
-  Function llFinishShow
-    System::Call 'UXTHEME::SetWindowTheme(p $mui.FinishPage.Run, w " ", w " ")'
-    SetCtlColors $mui.FinishPage.Run "FFFFFF" "1B1D3A"
-  FunctionEnd
 !else
   !macro customUnWelcomePage
     !insertmacro brandColors
