@@ -22,3 +22,6 @@ desktop.ini
 
 # Before/after screenshots from the UI audit (they show personal timeline data)
 ui-audit-screens/
+
+# The preview pane's own copy of the made-up demo life (never real memories)
+.preview-data/

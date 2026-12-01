@@ -4,9 +4,25 @@
     {
       "name": "lifeline",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["server.js"],
+      "runtimeArgs": [
+        "server.js"
+      ],
       "port": 4747,
-      "env": { "LIFELINE_PORT": "4747" }
+      "env": {
+        "LIFELINE_PORT": "4747"
+      }
+    },
+    {
+      "name": "lifeline-demo",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "server.js"
+      ],
+      "port": 4748,
+      "env": {
+        "LIFELINE_PORT": "4748",
+        "LIFELINE_DATA_DIR": ".preview-data"
+      }
     }
   ]
 }
