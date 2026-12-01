@@ -4008,7 +4008,7 @@
     const rel = relatedOf(ev);
     const html = `<div class="ev-card">
       ${cov ? `<button type="button" class="card-cover" data-photo="${cov.id}" title="See it large"><img src="${photoUrl(cov.thumb)}" alt=""></button>` : ''}
-      <div class="card-head"><span class="big-dot" style="background:${evColor(ev)}"></span><h3>${esc(ev.title)}</h3><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      <div class="card-head">${layer ? layerMark(layer, 'lmark card-mark') : `<span class="big-dot" style="background:${evColor(ev)}"></span>`}<h3>${esc(ev.title)}</h3><button type="button" class="x" data-close aria-label="Close">×</button></div>
       <div class="meta">${bits.map(esc).join(' <span class="sep">·</span> ')}</div>
       <div class="tags">
         ${layer ? `<span class="tag">${layerMark(layer, 'lmark sm')}${esc(layer.name)}</span>` : ''}

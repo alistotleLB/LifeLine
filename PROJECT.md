@@ -1,8 +1,13 @@
 # LifeLine: where things stand
 
-*Updated 30 November 2026*
+*Updated 1 December 2026*
 
 ## Now
+
+- **Design, 1 Dec 2026: Ali likes LifeLine's current look. Don't propose restyling it again unless he asks.** A design audit (`design-devibify` skill) led to three redesign mockups and then a "minor uplift" in the current look; Ali turned down all of them except one change, on the branch `card-layer-icon` (not merged, no version number yet): a memory card leads with its layer's icon where it had a colored dot, and "None" in the color-code picker is an empty ring, so a round dot only ever means a color code.
+  - Turned down, so leave as they are: the glossy bars, white text on bars, text sizes, the emoji disc in Play, the blur behind dialogs, the layer pills and "Welcome to LifeLine" in the first dialog, the look of Life in numbers. The rejected work is kept only on the local branch `design-uplift`; the mockups are in `docs/mockups` (untracked).
+  - Real problems the audit found that are not about taste, still open: between 721 and about 860 px wide the top bar pushes Play and ⋯ off the window; titles at the right edge are cut without "…" ("Our bl"); Whole life shows 5 of 8 layers at 1440×900.
+  - The preview pane has a safe setting, `lifeline-demo` (port 4748, saves into `.preview-data`, ignored by git). Load the demo life with a PUT of `demo/demo-timeline.json` to `/api/data`. The older `lifeline` setting points at the real `data/` folder; don't use it for previews.
 
 - **Version 1.3.0 RELEASED 30 Nov 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.3.0): choose where your memories are saved. 1.2.0 brought the guided first memory, visible updates, What's new before and after updating, and the branded installer. 1.0.0 was the first public release; 1.1.0 was never published. The number lives in `package.json` only; ⋯ → About LifeLine and the bottom of Settings show it. `CHANGELOG.md` lists what each version changed.
 - **Desktop app:** an Electron shell (`electron/`) runs the same server inside the app on port 4767. Memories are saved in `%APPDATA%\LifeLine\data`. The installer (NSIS, per-user) updates itself from GitHub Releases; the portable .exe doesn't. See `docs/ARCHITECTURE.md`.
