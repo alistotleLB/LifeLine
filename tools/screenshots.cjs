@@ -17,7 +17,7 @@ const outArg = process.argv.includes('--out') ? process.argv[process.argv.indexO
 const OUT = outArg ? path.resolve(outArg) : path.join(ROOT, 'docs', 'img');
 const PORT = 4795;
 const DEBUG_PORT = 9335;
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const { launch, stop, guard } = require('../tests/edge.cjs');   // starts Edge so that no copy is ever left running
 const W = 1600;
 const H = 960;
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
@@ -29,13 +29,13 @@ const SHOTS = require('./screenshot-shots.cjs');
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-shots-'));
-  const server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+  const server = guard(spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     env: { ...process.env, LIFELINE_PORT: String(PORT), LIFELINE_DATA_DIR: dataDir },
     stdio: 'ignore',
     windowsHide: true,
-  });
+  }));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-edge-'));
-  const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio', '--no-first-run', `--user-data-dir=${profile}`, `--remote-debugging-port=${DEBUG_PORT}`, `--window-size=${W},${H}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  const edge = launch(['--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio', '--no-first-run', `--user-data-dir=${profile}`, `--remote-debugging-port=${DEBUG_PORT}`, `--window-size=${W},${H}`, 'about:blank']);
   try {
     await sleep(1500);
     let target;
@@ -92,8 +92,10 @@ async function main() {
       console.log(`  ✓ ${shot.name}`);
     }
   } finally {
-    edge.kill();
+    stop(edge);   // Edge and all its helper processes
     server.kill();
+    await sleep(500);
+    for (const d of [profile, dataDir]) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {} }
   }
 }
 

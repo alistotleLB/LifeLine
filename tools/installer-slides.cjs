@@ -18,8 +18,9 @@ const path = require('path');
 const net = require('net');
 const { decodePng, crop, writeBmp } = require('./installer-art.cjs');
 
+const { launch, stop } = require('../tests/edge.cjs');   // starts Edge so that no copy is ever left running
+
 const ROOT = path.join(__dirname, '..');
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const SCALES = [100, 125, 150, 200];
 const FILES = ['pages.html', 'slides.html'];
 const out = path.join(ROOT, 'build', 'slides');
@@ -43,8 +44,8 @@ const PARTS = `[...document.querySelectorAll('[data-crop],[data-pos]')].map((el)
   if (preview) fs.mkdirSync(preview, { recursive: true });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-slides-'));
   const port = await new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
-  const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', `--user-data-dir=${profile}`,
-    `--remote-debugging-port=${port}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  const edge = launch(['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', `--user-data-dir=${profile}`,
+    `--remote-debugging-port=${port}`, 'about:blank']);
   const layout = ['; Made by tools/installer-slides.cjs - do not edit. LL_<part>_<X|Y|W|H>_<scale>, in pixels on its page.'];
   let count = 0;
   try {
@@ -94,7 +95,7 @@ const PARTS = `[...document.querySelectorAll('[data-crop],[data-pos]')].map((el)
     fs.writeFileSync(path.join(out, 'layout.nsh'), layout.join('\n') + '\n');
     console.log(`  ✓ ${count} installer pictures and layout.nsh saved in build/slides/`);
   } finally {
-    edge.kill();
+    stop(edge);   // Edge and all its helper processes
     await sleep(500);
     try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
   }

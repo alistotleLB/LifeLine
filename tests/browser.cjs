@@ -8,19 +8,10 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { launch, stop, guard, findEdge } = require('./edge.cjs');   // starts Edge so that no copy is ever left running
 
 const ROOT = path.join(__dirname, '..');
-const EDGE_PATHS = [
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function findEdge() {
-  const found = EDGE_PATHS.find((p) => fs.existsSync(p));
-  if (!found) throw new Error('Microsoft Edge was not found, so the screen checks cannot run (looked in Program Files and Program Files (x86))');
-  return found;
-}
 
 function connect(url, onEvent) {
   return new Promise((resolve, reject) => {
@@ -62,7 +53,7 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
   // Free ports by default, so a server left running elsewhere never breaks a test.
   port = port || (await freePort());
   debugPort = debugPort || (await freePort());
-  const edgeExe = findEdge();
+  findEdge();   // a clear message before anything starts if Edge is missing
   const ownData = !dataDir;
   dataDir = dataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-ui-data-'));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-ui-edge-'));
@@ -71,25 +62,26 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
 
   const close = async () => {
     try { cdp && cdp.close(); } catch {}
-    for (const p of [edge, server]) { try { p && p.kill(); } catch {} }
+    stop(edge);   // Edge and all its helper processes
+    try { server && server.kill(); } catch {}
     await sleep(500);
     const dirs = [profile, ...(ownData ? [dataDir] : [])];
     for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {} }
   };
 
   try {
-    server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+    server = guard(spawn(process.execPath, [path.join(ROOT, 'server.js')], {
       env: { ...process.env, LIFELINE_PORT: String(port), LIFELINE_DATA_DIR: dataDir },
       stdio: 'pipe',
       windowsHide: true,
-    });
+    }));
     await new Promise((resolve, reject) => {
       server.stdout.on('data', (d) => String(d).includes('LifeLine is running') && resolve());
       server.on('exit', () => reject(new Error('the test server stopped')));
       setTimeout(() => reject(new Error('the test server did not start')), 8000);
     });
 
-    edge = spawn(edgeExe, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, `--window-size=${width},${height}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    edge = launch(['--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, `--window-size=${width},${height}`, 'about:blank']);
     let target;
     for (let i = 0; i < 40 && !target; i++) {
       try {
