@@ -1132,8 +1132,9 @@
       // stays on its memory instead of floating next to it like a second one.
       const x1v = th && !tIn ? x0 + th + 4 : x1;
       const inside = x1v === x1 && w >= (tIn ? th + 9 : 0) + lw + 18 + (isLocked(ev) ? 14 : 0);
-      // A country's flag is enough: when its name and dates don't fit on the bar, they aren't shown.
-      if (flag && !inside) return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label: '', th, tIn, inside, flag, o0: x0, o1: x1v };
+      // A country is drawn as its flag alone. Its name and dates only come in on hover, always inside
+      // the bar, cut at its end when they don't fit (zooming in gives them room).
+      if (flag) return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label, th, tIn, inside: true, flag, o0: x0, o1: x1v };
       return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label, th, tIn, inside, flag, o0: x0, o1: inside ? x1 : x1v + 8 + Math.min(lw, LABEL_MAX) };
     }
     const x = xOf(ex.mid);
@@ -1384,6 +1385,35 @@
     return `<text x="${r1(x)}" y="${r1(cy + M.fsT * 0.36)}" font-size="${M.fsT}" font-weight="${weight}" fill="${ink}"${an}>${esc(title)}</text>`;
   }
 
+  // A country's name and dates on its flag: a dark fade from the left with white words on it, shown on
+  // hover, focus or selection (styles.css), always in snapshots. All of it stays inside the bar; words
+  // too long for it fade out at its end.
+  function flagLabelMarkup(it, x, cy, top, bx, bw, M, sel, sfx) {
+    if (!it.label) return '';
+    const id = `fll${sfx}${clipSeq++}`;
+    const end = bx + bw - (isLocked(it.ev) ? 14 : 0);
+    const sub = M.two ? it.sub : '';
+    const tw = Math.max(textW(it.label, `650 ${M.fsT}px ${FONT}`), sub ? textW(sub, M.fW) : 0);
+    const need = x + tw + 9; // where the words end
+    const cut = need > end;
+    const fadeEnd = Math.min(bx + bw, need + 40);
+    const solid = Math.min(1, Math.max(0, (need - bx) / Math.max(1, fadeEnd - bx)));
+    const words = sub
+      ? `<text x="${r1(x)}" y="${r1(cy - 2)}" font-size="${M.fsT}" font-weight="650" fill="#fff">${esc(it.label)}</text>` +
+        `<text x="${r1(x)}" y="${r1(cy + 12.5)}" font-size="11" font-weight="500" fill="#fff" opacity="0.86">${esc(sub)}</text>`
+      : `<text x="${r1(x)}" y="${r1(cy + M.fsT * 0.36)}" font-size="${M.fsT}" font-weight="650" fill="#fff">${esc(it.label)}</text>`;
+    const m0 = Math.max(bx, end - 16);
+    return (
+      `<g class="flag-label${sel ? ' on' : ''}" pointer-events="none">` +
+      `<defs><clipPath id="${id}c"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" rx="${M.rx}"/></clipPath>` +
+      `<linearGradient id="${id}g"><stop offset="0" stop-color="#14171c" stop-opacity="0.9"/><stop offset="${solid.toFixed(3)}" stop-color="#14171c" stop-opacity="0.82"/><stop offset="1" stop-color="#14171c" stop-opacity="${cut ? 0.82 : 0}"/></linearGradient>` +
+      (cut ? `<linearGradient id="${id}mg" gradientUnits="userSpaceOnUse" x1="${r1(m0)}" x2="${r1(end - 3)}"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="${id}m"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" fill="url(#${id}mg)"/></mask>` : '') +
+      `</defs><g clip-path="url(#${id}c)">` +
+      `<rect x="${r1(bx)}" y="${r1(top)}" width="${r1(fadeEnd - bx)}" height="${M.barH}" fill="url(#${id}g)"/>` +
+      `<g class="flag-words"${cut ? ` mask="url(#${id}m)"` : ''}>${words}</g></g></g>`
+    );
+  }
+
   function periodMarkup(it, cy, M, t, g, sel, imgSrc, sfx) {
     const ev = it.ev;
     const q = [];
@@ -1421,9 +1451,8 @@
       if (title) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 14)}" font-size="${M.fsT}" font-weight="600" fill="${t.text}">${esc(title)}</text>`);
       const sub = it.capSub && fit(it.capSub, max, M.fW);
       if (title && sub) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 27)}" font-size="11" font-weight="500" fill="${t.muted}">${esc(sub)}</text>`);
-    } else if (it.inside && it.flag) {
-      // White text with a dark halo stays readable on any flag.
-      q.push(`<g stroke="#000" stroke-opacity="0.6" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${labelMarkup(it, cursor, cy, x1 - cursor - 8, M, M.fT, 650, ink, ink, 1)}</g>`);
+    } else if (it.flag) {
+      q.push(flagLabelMarkup(it, cursor, cy, top, bx, bw, M, sel, sfx));
     } else if (it.inside) {
       q.push(labelMarkup(it, cursor, cy, x1 - cursor - 8, M, M.fT, 600, ink, ink, 0.82));
     } else if (it.flip) {

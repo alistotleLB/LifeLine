@@ -507,6 +507,12 @@ svg text { font-family: var(--font); }
 #lanes .ev:focus { outline: none; }
 #lanes .ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
 #lanes .ev:hover .shape { filter: brightness(1.08) saturate(1.05) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25)); }
+/* A country's name and dates come in on its flag when pointed at, focused or selected. */
+#lanes .flag-label { opacity: 0; transition: opacity 0.16s ease-out; }
+#lanes .flag-words { transform: translateX(-4px); transition: transform 0.16s ease-out; }
+#lanes .ev:hover .flag-label, #lanes .ev:focus-visible .flag-label, #lanes .flag-label.on { opacity: 1; }
+#lanes .ev:hover .flag-words, #lanes .ev:focus-visible .flag-words, #lanes .flag-label.on .flag-words { transform: none; }
+@media (prefers-reduced-motion: reduce) { #lanes .flag-label, #lanes .flag-words { transition: none; } }
 #lanes .ev.dragging .shape { filter: brightness(1.08) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.32)); }
 #lanes .edge { cursor: ew-resize; }
 #lanes .edge-grip { opacity: 0; transition: opacity 0.12s; }

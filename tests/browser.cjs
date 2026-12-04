@@ -147,6 +147,16 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
       }
       await sleep(150);
     };
+    // Move the real mouse to the middle of an element, or to {x, y}, without clicking.
+    const hover = async (target) => {
+      let pt = target;
+      if (typeof target === 'string') {
+        pt = await ev(`(() => { const el = document.querySelector(${JSON.stringify(target)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+        if (!pt) throw new Error(`not found on screen: ${target}`);
+      }
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+      await sleep(150);
+    };
     const type = async (text) => { await cdp('Input.insertText', { text }); await sleep(100); };
     const keyCodes = { Escape: 27, Enter: 13, Tab: 9, Backspace: 8 };
     const key = async (name) => {
@@ -163,7 +173,7 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
     const reload = async () => { await loaded(); };
 
     await loaded();
-    return { ev, click, type, key, waitFor, shot, setSize, reload, close, errors, dataDir, port };
+    return { ev, click, hover, type, key, waitFor, shot, setSize, reload, close, errors, dataDir, port };
   } catch (err) {
     await close();
     throw err;

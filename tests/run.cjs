@@ -3,7 +3,7 @@
  * LifeLine checks. Nothing opens on screen and your real data is never touched.
  *
  *   npm test                         every check
- *   npm test -- --only server        one check (syntax, server, tour, desktop)
+ *   npm test -- --only server        one check (syntax, server, storage, missing, tour, flags, desktop)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -469,8 +469,48 @@ async function tour() {
   }
 }
 
+// ---------- flags: a country shows its flag alone; its name comes in on hover, inside the bar ----------
+async function flags() {
+  const browser = require('./browser.cjs');
+  const dir = tmpDir('flags');
+  const ev = (id, title, cc, start, end) => ({ id, layerId: 'l_c', title, start, end, ongoing: false, photos: [], place: { name: title, cc } });
+  fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify({
+    app: 'LifeLine', version: 2,
+    settings: { name: 'Sample', birth: '1990-01-01', theme: 'dark', tourDone: true, seenVersion: VERSION },
+    layers: [{ id: 'l_c', name: 'Countries', kind: 'period', places: 'country', size: 64, color: '#4f86e8' }],
+    events: [ev('e1', 'Lebanon', 'LB', '1990-01-01', '2009-08-02'), ev('e2', 'France', 'FR', '2009-09-01', '2010-09-01'), ev('e3', 'Canada', 'CA', '2010-09-02', '2020-01-01')],
+  }));
+  const b = await browser.open({ dataDir: dir, width: 1400, height: 900, dark: true });
+  try {
+    await b.waitFor(`document.querySelectorAll('#lanes .ev[data-ev] .flag-label').length >= 3`, 8000)
+      .catch(() => { throw new Error('the country bars have no hidden name labels'); });
+    const op = (id) => `+getComputedStyle(document.querySelector('#lanes .ev[data-ev="${id}"] .flag-label')).opacity`;
+    expect(await b.ev(op('e1')) === 0, 'a country name shows on its flag without hovering');
+    const flagBox = `#lanes .ev[data-ev="e1"] .shape`;
+    await b.hover(flagBox);
+    await b.waitFor(`${op('e1')} === 1`, 2000).catch(() => { throw new Error('hovering a country did not show its name'); });
+    await b.hover({ x: 5, y: 5 });
+    await b.waitFor(`${op('e1')} === 0`, 2000).catch(() => { throw new Error('the country name stayed after the mouse left'); });
+    // A short stay: its words are cut at the bar's end, with a fade, and never spill past it.
+    const short = await b.ev(`(() => {
+      const g = document.querySelector('#lanes .ev[data-ev="e2"]');
+      const bar = g.querySelector('.shape').getBBox();
+      const lab = g.querySelector('.flag-label');
+      const clip = lab.querySelector('clipPath rect').getBBox();
+      return { w: bar.width, masked: !!lab.querySelector('.flag-words[mask]'), inside: clip.x >= bar.x - 1 && clip.x + clip.width <= bar.x + bar.width + 1 };
+    })()`);
+    expect(short.w > 15 && short.w < 80, `the short stay is not short enough to test (${Math.round(short.w)}px)`);
+    expect(short.masked && short.inside, `a short stay's name is not cut inside its bar: ${JSON.stringify(short)}`);
+    expect(!b.errors.length, `the page reported errors: ${b.errors.join(' | ').slice(0, 400)}`);
+    if (SHOTS) { await b.hover(flagBox); await browser.sleep(300); await b.shot(path.join(SHOTS, 'flags-hover.png')); }
+  } finally {
+    await b.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, tour, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, tour, flags, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();
