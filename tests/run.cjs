@@ -487,8 +487,11 @@ async function flags() {
   fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify({
     app: 'LifeLine', version: 2,
     settings: { name: 'Sample', birth: '1990-01-01', theme: 'dark', tourDone: true, seenVersion: VERSION },
-    layers: [{ id: 'l_c', name: 'Countries', kind: 'period', places: 'country', size: 64, color: '#4f86e8' }],
-    events: [ev('e1', 'Lebanon', 'LB', '1990-01-01', '2009-08-02'), ev('e2', 'France', 'FR', '2009-09-01', '2010-09-01'), ev('e3', 'Canada', 'CA', '2010-09-02', '2020-01-01')],
+    layers: [{ id: 'l_c', name: 'Countries', kind: 'period', places: 'country', size: 64, color: '#4f86e8' }, { id: 'l_w', name: 'Work', kind: 'period', size: 64, color: '#2aa7bf' }],
+    events: [ev('e1', 'Lebanon', 'LB', '1990-01-01', '2009-08-02'), ev('e2', 'France', 'FR', '2009-09-01', '2010-09-01'), ev('e3', 'Canada', 'CA', '2010-09-02', '2020-01-01'),
+      { ...ev('w1', 'Freelance writer', '', '1995-01-01', '2008-01-01'), layerId: 'l_w', place: null },
+      { ...ev('w2', 'Barista on Brick Lane, then nights at the bakery round the corner', '', '2008-02-01', '2009-02-01'), layerId: 'l_w', place: null },
+      { ...ev('w3', 'Editor', '', '2009-02-15', '2019-01-01'), layerId: 'l_w', place: null }],
   }));
   const b = await browser.open({ dataDir: dir, width: 1400, height: 900, dark: true });
   try {
@@ -516,6 +519,14 @@ async function flags() {
     })()`);
     expect(short.w > 15 && short.w < 80, `the short stay is not short enough to test (${Math.round(short.w)}px)`);
     expect(short.masked && short.inside, `a short stay's name is not cut inside its bar: ${JSON.stringify(short)}`);
+    // Other memories: no tooltip when the name and dates are on screen; a short one when they're cut.
+    const tipNow = `(() => { const t = document.querySelector('#tooltip'); return { shown: !t.hidden, lines: t.children.length, text: t.textContent }; })()`;
+    await b.hover(`#lanes .ev[data-ev="w1"] .shape`);
+    expect(!(await b.ev(tipNow)).shown, 'a memory whose name and dates show still gets a tooltip');
+    await b.hover(`#lanes .ev[data-ev="w2"] .shape`);
+    const cutTip = await b.ev(tipNow);
+    cutTip.drawn = await b.ev(`[...document.querySelectorAll('#lanes .ev[data-ev^="w"]')].map((g) => g.dataset.ev + (g.dataset.full ? ' full: ' : ': ') + [...g.querySelectorAll('text')].map((t) => t.textContent).join(' / '))`);
+    expect(cutTip.shown && cutTip.lines === 2 && /Barista on Brick Lane/.test(cutTip.text) && !/click|drag/i.test(cutTip.text), `a cut memory's tooltip is not just its name and dates: ${JSON.stringify(cutTip)}`);
     expect(!b.errors.length, `the page reported errors: ${b.errors.join(' | ').slice(0, 400)}`);
     if (SHOTS) { await b.hover(flagBox); await browser.sleep(300); await b.shot(path.join(SHOTS, 'flags-hover.png')); }
   } finally {

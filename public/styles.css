@@ -1033,8 +1033,6 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .tooltip b { font-size: 14px; }
 .tooltip span { opacity: 0.8; }
 .tooltip .tip-hint { opacity: 0.55; font-size: 12px; margin-top: 3px; }
-.tooltip.has-img { padding-top: 6px; width: 232px; }
-.tooltip img { width: 220px; height: 132px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; display: block; background: rgba(127, 127, 127, 0.2); }
 
 /* Photo viewer */
 .lightbox {

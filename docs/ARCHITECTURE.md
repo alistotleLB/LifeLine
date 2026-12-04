@@ -36,7 +36,7 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 
 - `public/map/places.json` (built by `tools/build-places.cjs` from GeoNames cities1000 and its admin codes): about 172,000 towns of 1,000+ people and 22,700 provinces and regions (pinned on their biggest town). Rows are `[name, region #, cc, lat×100, lon×100, ascii name?, region flag?]`, biggest first, so a row's position is its rank. `loadMap` unpacks them; search ignores accents. Photo import's "nearest town" skips regions.
 - `public/map/countries.json` carries each country's ISO code (`cc`), so places, the map and flags match by code, not by name.
-- `public/flags.js` (`window.LLFlags.svg(cc, w, h)`) draws any flag into a box of any shape: horizontal stripes stretch, hoist bands and cantons keep their width, emblems stay centred at their natural size. A memory on the Country layer is drawn as its flag alone (`flagCc` in `app.js`). Its name and dates (`flagLabelMarkup`) come in on a dark fade from the left only on hover, keyboard focus or selection (`.flag-label` in `styles.css`), and always in snapshots. Everything stays inside the bar: words too long for it fade out at its end, so zooming in shows them in full. The hover tooltip on a country appears only when they don't both fit (`data-full` on `.flag-label`), and then shows just the name, dates and age (`showTooltip(..., brief)`). The memory card uses the flag as its header when there's no photo, and place pickers show small flags (Windows can't show emoji flags).
+- `public/flags.js` (`window.LLFlags.svg(cc, w, h)`) draws any flag into a box of any shape: horizontal stripes stretch, hoist bands and cantons keep their width, emblems stay centred at their natural size. A memory on the Country layer is drawn as its flag alone (`flagCc` in `app.js`). Its name and dates (`flagLabelMarkup`) come in on a dark fade from the left only on hover, keyboard focus or selection (`.flag-label` in `styles.css`), and always in snapshots. Everything stays inside the bar: words too long for it fade out at its end, so zooming in shows them in full.  The memory card uses the flag as its header when there's no photo, and place pickers show small flags (Windows can't show emoji flags).
 
 ## Locks
 
@@ -67,3 +67,7 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 - `npm run dist:win` builds `release/LifeLine-Setup-<v>.exe` (NSIS, per-user, auto-updating), `LifeLine-<v>-portable.exe` and `latest.yml`.
 - `npm run publish` (or `-- --draft`) refuses to run with uncommitted or unpushed work, then builds and uploads to GitHub Releases (alistotleLB/LifeLine).
 - `build/icon.png` is drawn from `public/icon.svg` (512 px, rendered with headless Edge).
+
+## Hover tooltips
+
+- A memory's tooltip (`showTooltip`) is its name, then its dates and age, and appears only when the timeline cuts or hides either. While drawing, `labelMarkup`, the caption branch and `flagLabelMarkup` set `it.full` when the whole name and dates are on screen; the item's `<g>` then carries `data-full`, and the pointermove handler shows no tooltip for it. A bar's edge shows the drag hint instead. Chapters show their name, then dates and age.

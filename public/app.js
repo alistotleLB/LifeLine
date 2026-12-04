@@ -1371,12 +1371,16 @@
   }
 
   // end = true right-aligns the label at x (a label that flipped to the left of its memory).
+  // Also notes on the item whether its whole name and dates are on screen (it.full), so hovering
+  // it needs no tooltip.
   function labelMarkup(it, x, cy, maxW, M, font, weight, ink, subInk, subOpacity, end = false) {
     const title = fit(it.label, maxW, font);
+    it.full = false;
     if (!title) return '';
     const an = end ? ' text-anchor="end"' : '';
     if (M.two && it.sub) {
       const sub = fit(it.sub, maxW, M.fW);
+      it.full = title === it.label && sub === it.sub;
       return (
         `<text x="${r1(x)}" y="${r1(cy - 2)}" font-size="${M.fsT}" font-weight="${weight}" fill="${ink}"${an}>${esc(title)}</text>` +
         (sub ? `<text x="${r1(x)}" y="${r1(cy + 12.5)}" font-size="11" font-weight="500" fill="${subInk}" opacity="${subOpacity}"${an}>${esc(sub)}</text>` : '')
@@ -1403,9 +1407,9 @@
         `<text x="${r1(x)}" y="${r1(cy + 12.5)}" font-size="11" font-weight="500" fill="#fff" opacity="0.86">${esc(sub)}</text>`
       : `<text x="${r1(x)}" y="${r1(cy + M.fsT * 0.36)}" font-size="${M.fsT}" font-weight="650" fill="#fff">${esc(it.label)}</text>`;
     const m0 = Math.max(bx, end - 16);
+    it.full = !cut && !!sub;
     return (
-      // data-full: the name and dates both fit, so hovering needs no tooltip.
-      `<g class="flag-label${sel ? ' on' : ''}"${!cut && sub ? ' data-full="1"' : ''} pointer-events="none">` +
+      `<g class="flag-label${sel ? ' on' : ''}" pointer-events="none">` +
       `<defs><clipPath id="${id}c"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" rx="${M.rx}"/></clipPath>` +
       `<linearGradient id="${id}g"><stop offset="0" stop-color="#14171c" stop-opacity="0.9"/><stop offset="${solid.toFixed(3)}" stop-color="#14171c" stop-opacity="0.82"/><stop offset="1" stop-color="#14171c" stop-opacity="${cut ? 0.82 : 0}"/></linearGradient>` +
       (cut ? `<linearGradient id="${id}mg" gradientUnits="userSpaceOnUse" x1="${r1(m0)}" x2="${r1(end - 3)}"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="${id}m"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" fill="url(#${id}mg)"/></mask>` : '') +
@@ -1416,6 +1420,7 @@
   }
 
   function periodMarkup(it, cy, M, t, g, sel, imgSrc, sfx) {
+    it.full = false;
     const ev = it.ev;
     const q = [];
     const x0 = it.x0;
@@ -1451,6 +1456,7 @@
       const title = fit(it.label, max, M.fT);
       if (title) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 14)}" font-size="${M.fsT}" font-weight="600" fill="${t.text}">${esc(title)}</text>`);
       const sub = it.capSub && fit(it.capSub, max, M.fW);
+      it.full = !!title && title === it.label && !!sub && sub === it.capSub;
       if (title && sub) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 27)}" font-size="11" font-weight="500" fill="${t.muted}">${esc(sub)}</text>`);
     } else if (it.flag) {
       q.push(flagLabelMarkup(it, cursor, cy, top, bx, bw, M, sel, sfx));
@@ -1532,6 +1538,7 @@
   }
 
   function pointMarkup(it, cy, M, t, sel, imgSrc, sfx) {
+    it.full = false;
     const ev = it.ev;
     const x = it.x;
     const q = [];
@@ -1622,7 +1629,7 @@
       const h1 = it.flip ? (it.period ? it.x1v : it.x + it.half + 3) : it.cap ? Math.max(it.o1, it.x0 + it.capW) : it.o1;
       const kb = !snapshot && cls === 'ev' ? ` tabindex="0" role="button" aria-label="${esc(`${ev.title || 'Untitled'}, ${whenText(ev)}, ${ln.layer.name} layer`)}"` : '';
       return (
-        `<g class="${cls}" data-ev="${ev.id}"${kb}${it.dim ? ' opacity="0.16"' : ''}>` +
+        `<g class="${cls}" data-ev="${ev.id}"${kb}${it.full ? ' data-full="1"' : ''}${it.dim ? ' opacity="0.16"' : ''}>` +
         `<rect x="${r1(h0)}" y="${r1(cy - M.rowH / 2 + 1)}" width="${r1(h1 - h0)}" height="${M.rowH - 2 + (it.cap ? ln.capH : 0)}" fill="transparent"/>` +
         shape +
         (!snapshot && it.period && cls === 'ev' && !isLocked(ev) ? edgeMarkup(it, cy, M, it.flag ? null : inkFor(it.color)) : '') +
@@ -2199,27 +2206,15 @@
     }
   }
 
-  // brief: just the name, dates and age (a country, whose place is its own name).
-  function showTooltip(id, e, hint = '', brief = false) {
+  // A memory's tooltip: just its name, then its dates and age. It only appears when the timeline
+  // cuts or hides them; everything else is one click away on the card.
+  function showTooltip(id, e) {
     const ev = eventById(id);
     if (!ev) return;
-    if (tip.dataset.id !== `${id}|${hint}|${brief}`) {
-      const cov = coverOf(ev);
+    if (tip.dataset.id !== id) {
       const bits = [whenText(ev), ageText(ev)].filter(Boolean).join(' · ');
-      const who = peopleOf(ev).map((p) => p.name);
-      const extra = brief ? '' : [
-        who.length ? `with ${who.length > 3 ? `${who.slice(0, 3).join(', ')} +${who.length - 3}` : who.join(', ')}` : '',
-        ev.place ? ev.place.name : '',
-        ev.photos.length > 1 ? `${ev.photos.length} photos` : '',
-        ev.links.length ? plural(ev.links.length, 'link', 'links') : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      tip.innerHTML =
-        `${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : ''}<b>${esc(ev.title)}</b><span>${esc(bits)}</span>` +
-        `${extra ? `<span>${esc(extra)}</span>` : ''}${hint ? `<span class="tip-hint">${esc(hint)}</span>` : ''}`;
-      tip.classList.toggle('has-img', !!cov);
-      tip.dataset.id = `${id}|${hint}|${brief}`;
+      tip.innerHTML = `<b>${esc(ev.title || 'Untitled')}</b>${bits ? `<span>${esc(bits)}</span>` : ''}`;
+      tip.dataset.id = id;
     }
     tip.hidden = false;
     const r = tip.getBoundingClientRect();
@@ -5155,7 +5150,6 @@
   function tipText(text, e) {
     if (tip.dataset.id !== `t:${text}`) {
       tip.innerHTML = text.split(' · ').map((s, i) => (i ? `<span>${esc(s)}</span>` : `<b>${esc(s)}</b>`)).join('');
-      tip.classList.remove('has-img');
       tip.dataset.id = `t:${text}`;
     }
     tip.hidden = false;
@@ -5267,11 +5261,10 @@
   }
   function showChapterTip(c, e) {
     if (tip.dataset.id !== `ch:${c.id}`) {
-      const r = chapterExtent(c);
+      // Like a memory's: the name, then its dates and age (the strip itself shows no dates).
       const pseudo = { start: c.start, end: c.end || (c.ongoing ? '' : c.start), ongoing: c.ongoing };
-      const bits = [durationText(pseudo), ageText(pseudo)].filter(Boolean).join(' · ');
-      tip.innerHTML = `<b>${esc(c.name)}</b><span>${esc(chapterWhen(c))}</span>${bits ? `<span>${esc(bits)}</span>` : ''}<span>${plural(eventsIn(r).length, 'memory', 'memories')}</span><span class="tip-hint">Click to zoom in · double-click to edit</span>`;
-      tip.classList.remove('has-img');
+      const bits = [chapterWhen(c), ageText(pseudo)].filter(Boolean).join(' · ');
+      tip.innerHTML = `<b>${esc(c.name)}</b>${bits ? `<span>${esc(bits)}</span>` : ''}`;
       tip.dataset.id = `ch:${c.id}`;
     }
     tip.hidden = false;
@@ -6834,7 +6827,6 @@
         requestRender();
       }
       tip.innerHTML = `<b>${esc(resize.layer.name)}</b><span>Size ${size}</span>`;
-      tip.classList.remove('has-img');
       tip.dataset.id = '';
       tip.hidden = false;
       tip.style.left = `${e.clientX + 14}px`;
@@ -7004,20 +6996,12 @@
     const evEl = e.target.closest && e.target.closest('[data-ev]');
     S.cursorOnEv = !!evEl || !!(e.target.closest && e.target.closest('.lane-resize, .lane-label'));
     updateCursor();
-    const flagLab = evEl && evEl.querySelector('.flag-label');
-    if (flagLab) {
-      // A country already shows its name and dates on hover; the tooltip only helps when they don't fit.
-      if (pop.hidden && !flagLab.dataset.full) showTooltip(evEl.dataset.ev, e, '', true);
-      else hideTooltip();
-    } else if (evEl && pop.hidden) {
-      const edge = e.target.closest('[data-edge]');
-      const hint = edge
-        ? `↔ Drag to change when it ${edge.dataset.edge === 'start' ? 'started' : 'ended'}`
-        : isLocked(eventById(evEl.dataset.ev))
-          ? 'Locked in place · click to open · double-click to edit'
-          : 'Click to open · double-click to edit · drag to move';
-      showTooltip(evEl.dataset.ev, e, e.pointerType === 'mouse' ? hint : '');
-    } else hideTooltip();
+    const edge = evEl && e.target.closest('[data-edge]');
+    if (!evEl || !pop.hidden) hideTooltip();
+    else if (edge) tipText(`↔ Drag to change when it ${edge.dataset.edge === 'start' ? 'started' : 'ended'}`, e);
+    // The tooltip only helps when the timeline cuts or hides the memory's name or dates.
+    else if (evEl.dataset.full) hideTooltip();
+    else showTooltip(evEl.dataset.ev, e);
   });
   lanesWrap.addEventListener('pointerleave', () => {
     if (drag || resize) return;
