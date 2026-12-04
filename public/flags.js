@@ -6,7 +6,8 @@
   'use strict';
   var M = Math, PI = M.PI, D = {}, AL = {};
   function n(v) { return M.round(v * 100) / 100; }
-  function rc(c, x, y, w, h) { return '<rect x="' + n(x) + '" y="' + n(y) + '" width="' + n(w) + '" height="' + n(h) + '" fill="' + c + '"/>'; }
+  // A part that has no room left (e.g. the fly side of a very short bar) is simply not drawn.
+  function rc(c, x, y, w, h) { if (!(w > 0 && h > 0)) return ''; return '<rect x="' + n(x) + '" y="' + n(y) + '" width="' + n(w) + '" height="' + n(h) + '" fill="' + c + '"/>'; }
   function pg(c, p) { for (var s = '', i = 0; i < p.length; i += 2) s += (i ? ' ' : '') + n(p[i]) + ',' + n(p[i + 1]); return '<polygon points="' + s + '" fill="' + c + '"/>'; }
   function ci(c, x, y, r, x2) { return '<circle cx="' + n(x) + '" cy="' + n(y) + '" r="' + n(r) + '" fill="' + c + '"' + (x2 || '') + '/>'; }
   function pa(c, d, x2) { return '<path d="' + d + '" fill="' + c + '"' + (x2 || '') + '/>'; }

@@ -471,6 +471,16 @@ async function tour() {
 
 // ---------- flags: a country shows its flag alone; its name comes in on hover, inside the bar ----------
 async function flags() {
+  // Every flag draws at every bar shape, from a sliver to a wide card, with no impossible sizes.
+  const sandbox = { window: {} };
+  require('vm').runInNewContext(fs.readFileSync(path.join(ROOT, 'public/flags.js'), 'utf8'), sandbox);
+  const F = sandbox.window.LLFlags;
+  for (const cc of F.list()) {
+    for (const [w, h] of [[1, 102], [5, 40], [8, 14], [20, 102], [150, 40], [600, 340], [2000, 14]]) {
+      const s = F.svg(cc, w, h);
+      expect(s && !/(width|height|r)="-|NaN|Infinity/.test(s), `the ${cc} flag draws badly on a ${w}x${h} bar`);
+    }
+  }
   const browser = require('./browser.cjs');
   const dir = tmpDir('flags');
   const ev = (id, title, cc, start, end) => ({ id, layerId: 'l_c', title, start, end, ongoing: false, photos: [], place: { name: title, cc } });
