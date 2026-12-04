@@ -6,6 +6,9 @@ node_modules/
 dist/
 out/
 release/
+release-test/
+# The installer's pictures, drawn at build time by tools/installer-slides.cjs
+build/slides/
 
 # Logs
 *.log

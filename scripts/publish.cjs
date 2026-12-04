@@ -37,6 +37,7 @@ try {
 
 console.log(`\n  Building LifeLine ${version}…\n`);
 fs.rmSync(path.join(ROOT, 'release'), { recursive: true, force: true });
+run('node tools/installer-slides.cjs', { stdio: 'inherit' }); // the installer's pictures (build/slides, not in git)
 run('npx electron-builder --win --publish never', { stdio: 'inherit' });
 
 const rel = (f) => path.join(ROOT, 'release', f);

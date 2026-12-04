@@ -3,7 +3,9 @@
 #   powershell -NoProfile -File tools/installer-check.ps1 -Installer <exe> -Out <folder>
 # Use it with the test build ("LifeLine Install Test", see docs/DEVELOPING.md), never the
 # real installer: it really installs, and the caller removes it afterwards.
-param([Parameter(Mandatory)][string]$Installer, [Parameter(Mandatory)][string]$Out)
+#   -Cancel clicks Cancel on Welcome instead, and checks the installer closes without installing.
+#   -Uninstall: -Installer is the test copy's uninstaller. Clicks Remove (backup ticked), then Finish.
+param([Parameter(Mandatory)][string]$Installer, [Parameter(Mandatory)][string]$Out, [switch]$Cancel, [switch]$Uninstall)
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
@@ -38,7 +40,14 @@ public static class HiddenDesk {
     return proc.pid;
   }
   public static bool Exited(uint ms) { return WaitForSingleObject(proc.hp, ms) == 0; }
-  public static void Close() { CloseDesktop(Desk); }
+  // Ends every program still showing a window on the hidden desktop (only this check's installers
+  // run there), so a run that failed never leaves a window behind for the next run to find.
+  public static void Close() {
+    var pids = new List<uint>();
+    EnumDesktopWindows(Desk, (h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (!pids.Contains(p)) pids.Add(p); return true; }, IntPtr.Zero);
+    foreach (var p in pids) { try { System.Diagnostics.Process.GetProcessById((int)p).Kill(); } catch {} }
+    CloseDesktop(Desk);
+  }
   public static IntPtr MainWindow() {
     IntPtr found = IntPtr.Zero;
     EnumDesktopWindows(Desk, (h, l) => { uint p; GetWindowThreadProcessId(h, out p);
@@ -56,6 +65,16 @@ public static class HiddenDesk {
     EnumChildWindows(win, (h, l) => { var s = new StringBuilder(512); GetWindowText(h, s, 512); if (s.ToString() == text) { found = h; return false; } return true; }, IntPtr.Zero);
     return found;
   }
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  // LifeLine's clickable pictures (statics with SS_NOTIFY), top to bottom, then left to right.
+  public static List<IntPtr> Pictures(IntPtr win) {
+    var l = new List<IntPtr>();
+    EnumChildWindows(win, (h, x) => { var c = new StringBuilder(64); GetClassName(h, c, 64);
+      if (IsWindowVisible(h) && c.ToString() == "Static" && (GetWindowLong(h, -16) & 0x100) != 0) l.Add(h); return true; }, IntPtr.Zero);
+    l.Sort((a, b) => { RECT ra, rb; GetWindowRect(a, out ra); GetWindowRect(b, out rb); return ra.T != rb.T ? ra.T.CompareTo(rb.T) : ra.L.CompareTo(rb.L); });
+    return l;
+  }
+  public static void ClickPic(IntPtr h) { PostMessage(h, 0x201, (IntPtr)1, (IntPtr)0x00050005); PostMessage(h, 0x202, IntPtr.Zero, (IntPtr)0x00050005); }
   public static void Click(IntPtr win, int id) { PostMessage(GetDlgItem(win, id), 0x00F5, IntPtr.Zero, IntPtr.Zero); }
   [DllImport("user32.dll")] static extern bool SetThreadDesktop(IntPtr d);
   // Pictures must be taken from a thread on the hidden desktop, or Windows returns black.
@@ -89,14 +108,58 @@ try {
   $w = Wait-For { $h = [HiddenDesk]::MainWindow(); if ($h -ne [IntPtr]::Zero) { $h } }
   Start-Sleep -Milliseconds 900
   [HiddenDesk]::Shot($w, "$Out\1-welcome.png"); $report += "welcome: " + ([HiddenDesk]::Texts($w) -join ' | ')
-  [HiddenDesk]::Click($w, 1)
+  $pics = [HiddenDesk]::Pictures($w); $report += "welcome pictures to click: $($pics.Count)"
+  if ($Cancel) {
+    [HiddenDesk]::ClickPic($pics[0])
+    Start-Sleep -Milliseconds 1500
+    if ([HiddenDesk]::Exited(8000)) { $report += 'cancel: closed' } else {
+      $m = [HiddenDesk]::MainWindow(); [void][HiddenDesk]::Shot($m, "$Out\cancel.png")
+      $report += 'cancel: still open: ' + ([HiddenDesk]::Texts($m) -join ' | ')
+    }
+    return $report
+  }
+  if ($Uninstall) {
+    # Remove, with "Save a backup of my timeline first" left ticked.
+    [HiddenDesk]::ClickPic($pics[$pics.Count - 1])
+    Start-Sleep -Milliseconds 500
+    $m = [HiddenDesk]::MainWindow(); [void][HiddenDesk]::Shot($m, "$Out\2-removing.png")
+    try {
+      $f = Wait-For { $m = [HiddenDesk]::MainWindow(); if ($m -ne [IntPtr]::Zero -and [HiddenDesk]::Pictures($m).Count -eq 1) { $m } } 60000
+    } catch {
+      $m = [HiddenDesk]::MainWindow(); [void][HiddenDesk]::Shot($m, "$Out\stuck.png")
+      throw "the last page never came; on screen: " + ([HiddenDesk]::Texts($m) -join ' | ')
+    }
+    Start-Sleep -Milliseconds 700
+    [void][HiddenDesk]::Shot($f, "$Out\3-removed.png")
+    [HiddenDesk]::ClickPic([HiddenDesk]::Pictures($f)[0])  # Finish
+    [void](Wait-For { [HiddenDesk]::MainWindow() -eq [IntPtr]::Zero } 15000)
+    $report += 'uninstaller closed'
+    return $report
+  }
+  if ($pics.Count -ge 2) { [HiddenDesk]::ClickPic($pics[$pics.Count - 1]) } else { [HiddenDesk]::Click($w, 1) }  # Install
   Start-Sleep -Milliseconds 700
   [HiddenDesk]::Shot($w, "$Out\2-installing.png"); $report += "installing: " + ([HiddenDesk]::Texts($w) -join ' | ')
+  $t0 = Get-Date
+  # The install slides change every 5 seconds: take one picture of each.
+  foreach ($n in 2, 3) {
+    Start-Sleep -Milliseconds ([Math]::Max(0, ($n - 1) * 5000 + 600 - ((Get-Date) - $t0).TotalMilliseconds))
+    if ([HiddenDesk]::Child($w, 'Open LifeLine now') -eq [IntPtr]::Zero) { [void][HiddenDesk]::Shot($w, "$Out\2-installing-$n.png") }
+  }
   $run = Wait-For { $c = [HiddenDesk]::Child($w, 'Open LifeLine now'); if ($c -ne [IntPtr]::Zero) { $c } } 90000
+  $report += "install took {0:N1} s" -f ((Get-Date) - $t0).TotalSeconds
   Start-Sleep -Milliseconds 900
   [HiddenDesk]::Shot($w, "$Out\3-finish.png"); $report += "finish: " + ([HiddenDesk]::Texts($w) -join ' | ')
-  [void][HiddenDesk]::SendMessage($run, 0x00F1, [IntPtr]::Zero, [IntPtr]::Zero)  # untick "Open LifeLine now"
-  [HiddenDesk]::Click($w, 1)
+  $pics = [HiddenDesk]::Pictures($w); $report += "finish pictures to click: $($pics.Count)"
+  if ($pics.Count -ge 2) {
+    [HiddenDesk]::ClickPic($pics[0])  # untick "Open LifeLine now" by clicking its picture
+    Start-Sleep -Milliseconds 500
+    [HiddenDesk]::Shot($w, "$Out\3-finish-unticked.png")
+    $report += "open LifeLine now ticked after click: " + ([HiddenDesk]::SendMessage($run, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero)
+    [HiddenDesk]::ClickPic($pics[$pics.Count - 1])  # Finish
+  } else {
+    [void][HiddenDesk]::SendMessage($run, 0x00F1, [IntPtr]::Zero, [IntPtr]::Zero)  # untick "Open LifeLine now"
+    [HiddenDesk]::Click($w, 1)
+  }
   if (-not [HiddenDesk]::Exited(15000)) { throw 'installer did not close' }
   $report += 'closed'
 } finally {

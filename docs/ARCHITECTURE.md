@@ -17,6 +17,8 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 
 ## The memories folder (desktop)
 
+`LifeLine.exe --backup-to <file.zip>` saves the same backup as ⋯ → Back up everything (`server.saveBackup`, sharing `writeZip` with `/api/backup.zip`) from the folder in use and quits without a window; exit codes 0 saved, 2 nothing saved yet, 3 folder missing, 4 too big, 1 other. The uninstaller uses it.
+
 `electron/storage.cjs` (plain Node, tested by `npm test -- --only storage`) decides where memories live. `<userData>/folder.json` holds the chosen folder; without it the folder is `<userData>/data`. On start, `main.cjs` reads it before requiring `server.js`. A chosen folder that no longer exists shows `electron/missing-folder.html` and the server isn't started, so nothing is ever created there. Settings → Change folder… (IPC `storage-*`) works like this: pick, then `resolveTarget` (a busy folder gets a `LifeLine` subfolder), then `problemWith` (refuses the same folder, nested folders, or the app's own folder), then the page's own confirm dialog, then save and wait for `whenIdle`, then `switchTo` (copy, check every size, parse lifeline.json; `replace` keeps the other timeline in its backups), then `writeConfig`, then relaunch. Tests use `LIFELINE_TEST_PICK` instead of the folder picker, and put `userData` next to the test data folder.
 
 ## electron/

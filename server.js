@@ -11,7 +11,8 @@
 'use strict';
 
 const http = require('http');
-const fsp = require('fs').promises;
+const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 const zlib = require('zlib');
 const { exec } = require('child_process');
@@ -263,17 +264,31 @@ async function handleBackup(req, res, query) {
   });
   let closed = false;
   res.on('close', () => (closed = true));
-  let offset = 0;
   const write = (buf) =>
     new Promise((resolve, reject) => {
       if (closed) return reject(new Error('the download was cancelled'));
-      offset += buf.length;
       if (res.write(buf)) resolve();
       else {
         res.once('drain', resolve);
         res.once('close', () => reject(new Error('the download was cancelled')));
       }
     });
+  try {
+    await writeZip(c, day, write);
+    res.end();
+  } catch (err) {
+    console.error(`  Backup stopped: ${err.message}`);
+    res.destroy();
+  }
+}
+
+// Writes a backup .zip of c (from backupContents) through write(buf), which returns a promise.
+async function writeZip(c, day, rawWrite) {
+  let offset = 0;
+  const write = (buf) => {
+    offset += buf.length;
+    return rawWrite(buf);
+  };
   const now = new Date();
   const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
   const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
@@ -298,7 +313,7 @@ async function handleBackup(req, res, query) {
     await write(body);
     central.push(entry);
   };
-  try {
+  {
     await addFile('lifeline.json', c.json, true);
     await addFile('README.txt', Buffer.from(README_TXT(day), 'utf8'), true);
     for (const n of c.names) await addFile(`photos/${n}`, await fsp.readFile(path.join(PHOTO_DIR, n)), false); // photos are already compressed
@@ -327,10 +342,26 @@ async function handleBackup(req, res, query) {
     end.writeUInt32LE(offset - cdStart, 12);
     end.writeUInt32LE(cdStart, 16);
     await write(end);
-    res.end();
+  }
+}
+
+// Saves a backup .zip to a file: `LifeLine.exe --backup-to <file>` (the uninstaller uses it).
+// Fails with code 'ENOENT' when nothing has been saved yet, and 'TOO_BIG' when it can't fit in one zip.
+async function saveBackup(file) {
+  await queue.catch(() => {});
+  const c = await backupContents();
+  if (!(c.bytes < ZIP_LIMIT && c.names.length + 2 < 65535)) throw Object.assign(new Error('too many photos for one backup file'), { code: 'TOO_BIG' });
+  const part = `${file}.part`;
+  const out = fs.createWriteStream(part);
+  const write = (buf) => new Promise((resolve, reject) => out.write(buf, (err) => (err ? reject(err) : resolve())));
+  try {
+    await writeZip(c, localDay(), write);
+    await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+    await fsp.rename(part, file);
   } catch (err) {
-    console.error(`  Backup stopped: ${err.message}`);
-    res.destroy();
+    out.destroy();
+    await fsp.rm(part, { force: true });
+    throw err;
   }
 }
 
@@ -459,7 +490,7 @@ async function whenIdle(ms = 5000) {
   }
 }
 
-module.exports = { start, whenIdle, freeze, DATA_DIR };
+module.exports = { start, whenIdle, freeze, saveBackup, DATA_DIR };
 
 if (require.main === module) runFromCommandLine();
 

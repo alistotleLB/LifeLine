@@ -43,7 +43,27 @@ let installUpdate = null; // set when the user chose "Restart now"
 let appUrl = null;
 const opened = []; // links the page asked to open (recorded for tests)
 
-if (!app.requestSingleInstanceLock()) {
+// `LifeLine.exe --backup-to <file.zip>`: saves the same backup as ⋯ → Back up everything, from
+// wherever the memories are kept, then quits without showing anything. The uninstaller uses it.
+// Exit codes: 0 saved, 2 nothing saved yet, 3 the memories folder can't be found, 4 too many
+// photos for one file, 1 anything else.
+const backupArg = process.argv.indexOf('--backup-to');
+const backupTo = backupArg > 0 ? process.argv[backupArg + 1] : null;
+
+if (backupTo) {
+  app.whenReady().then(async () => {
+    let code = 0;
+    if (folderMissing) code = 3;
+    else {
+      try {
+        await server.saveBackup(path.resolve(backupTo));
+      } catch (err) {
+        code = err.code === 'ENOENT' ? 2 : err.code === 'TOO_BIG' ? 4 : 1;
+      }
+    }
+    app.exit(code);
+  });
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {

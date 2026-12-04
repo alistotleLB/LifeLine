@@ -17,7 +17,7 @@
     "serve": "node server.js",
     "app": "electron .",
     "test": "node tests/run.cjs",
-    "dist:win": "electron-builder --win",
+    "dist:win": "node tools/installer-slides.cjs && electron-builder --win",
     "publish": "node scripts/publish.cjs"
   },
   "engines": {
