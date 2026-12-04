@@ -46,6 +46,9 @@ for (const f of files) if (!fs.existsSync(rel(f))) stop(`the build did not make 
 const yml = fs.readFileSync(rel('latest.yml'), 'utf8');
 const sha = crypto.createHash('sha512').update(fs.readFileSync(rel(files[0]))).digest('base64');
 if (!yml.includes(`version: ${version}`) || !yml.includes(`sha512: ${sha}`)) stop('latest.yml does not match the installer.');
+// A copy with no version in its name, so the README's button (releases/latest/download/LifeLine-Setup.exe) never goes stale.
+fs.copyFileSync(rel(files[0]), rel('LifeLine-Setup.exe'));
+files.push('LifeLine-Setup.exe');
 
 console.log(`\n  Uploading v${version}${draft ? ' as a draft' : ''}…\n`);
 execFileSync('gh', ['release', 'create', `v${version}`, '--target', head, '--title', `LifeLine ${version}`, '--notes-file', notes, ...(draft ? ['--draft'] : []), ...files.map(rel)], { cwd: ROOT, stdio: 'inherit' });

@@ -20,10 +20,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alistotleLB/LifeLine/releases/latest"><b>⬇ Download for Windows</b></a> ·
-  <a href="docs/GUIDE.md">User guide</a> ·
-  <a href="#quick-start">Quick start</a>
+  <a href="https://github.com/alistotleLB/LifeLine/releases/latest/download/LifeLine-Setup.exe"><img alt="Download LifeLine for Windows" src="https://img.shields.io/badge/%E2%AC%87%20Download%20LifeLine-for%20Windows-4657d6?style=for-the-badge" height="44"></a>
 </p>
+
+<p align="center">
+  <a href="docs/GUIDE.md">User guide</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#faq">FAQ</a>
+</p>
+
+**How to install it**
+
+1. Click the **Download LifeLine** button above. Your browser saves `LifeLine-Setup.exe`, usually in your Downloads folder.
+2. Open that file.
+3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. (LifeLine isn't signed yet; it's safe.)
+4. Click **Install**. LifeLine opens when it's done, and you'll find it in the Start menu from then on.
 
 <p align="center">
   <img src="docs/img/01-whole-life.png" alt="LifeLine showing a whole life from 1990 to today: chapters across the top, then layers for countries, homes, education, work and relationships">
@@ -74,7 +85,7 @@ Get the latest version from the **[Releases page](https://github.com/alistotleLB
 
 | You want | Download | Notes |
 |---|---|---|
-| The Windows app (recommended) | `LifeLine-Setup-<version>.exe` | Installs in seconds, adds a Start menu entry and keeps itself up to date |
+| The Windows app (recommended) | [`LifeLine-Setup.exe`](https://github.com/alistotleLB/LifeLine/releases/latest/download/LifeLine-Setup.exe) | Installs in seconds, adds a Start menu entry and keeps itself up to date |
 | The Windows app with no install | `LifeLine-<version>-portable.exe` | Run it from anywhere, such as a USB stick. It doesn't update itself |
 | Mac, Linux or any browser | The source code | Install [Node.js](https://nodejs.org), then run `npm start` in the folder. See [Developing](docs/DEVELOPING.md) |
 
