@@ -2,6 +2,10 @@
 
 Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last number, new features raise the middle one, and a big change, such as a new saved-file layout that older versions can't open, raises the first. 1.0.0 is the first Windows app published on GitHub.
 
+## 1.5.1 (4 December 2026)
+
+- General performance and stability improvements.
+
 ## 1.5.0 (4 December 2026)
 
 - Cleaner country flags: a country's name and dates appear when you point at its flag.
