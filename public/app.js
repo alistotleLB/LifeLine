@@ -1404,7 +1404,8 @@
       : `<text x="${r1(x)}" y="${r1(cy + M.fsT * 0.36)}" font-size="${M.fsT}" font-weight="650" fill="#fff">${esc(it.label)}</text>`;
     const m0 = Math.max(bx, end - 16);
     return (
-      `<g class="flag-label${sel ? ' on' : ''}" pointer-events="none">` +
+      // data-full: the name and dates both fit, so hovering needs no tooltip.
+      `<g class="flag-label${sel ? ' on' : ''}"${!cut && sub ? ' data-full="1"' : ''} pointer-events="none">` +
       `<defs><clipPath id="${id}c"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" rx="${M.rx}"/></clipPath>` +
       `<linearGradient id="${id}g"><stop offset="0" stop-color="#14171c" stop-opacity="0.9"/><stop offset="${solid.toFixed(3)}" stop-color="#14171c" stop-opacity="0.82"/><stop offset="1" stop-color="#14171c" stop-opacity="${cut ? 0.82 : 0}"/></linearGradient>` +
       (cut ? `<linearGradient id="${id}mg" gradientUnits="userSpaceOnUse" x1="${r1(m0)}" x2="${r1(end - 3)}"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="${id}m"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" fill="url(#${id}mg)"/></mask>` : '') +
@@ -2198,14 +2199,15 @@
     }
   }
 
-  function showTooltip(id, e, hint = '') {
+  // brief: just the name, dates and age (a country, whose place is its own name).
+  function showTooltip(id, e, hint = '', brief = false) {
     const ev = eventById(id);
     if (!ev) return;
-    if (tip.dataset.id !== `${id}|${hint}`) {
+    if (tip.dataset.id !== `${id}|${hint}|${brief}`) {
       const cov = coverOf(ev);
       const bits = [whenText(ev), ageText(ev)].filter(Boolean).join(' · ');
       const who = peopleOf(ev).map((p) => p.name);
-      const extra = [
+      const extra = brief ? '' : [
         who.length ? `with ${who.length > 3 ? `${who.slice(0, 3).join(', ')} +${who.length - 3}` : who.join(', ')}` : '',
         ev.place ? ev.place.name : '',
         ev.photos.length > 1 ? `${ev.photos.length} photos` : '',
@@ -2217,7 +2219,7 @@
         `${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : ''}<b>${esc(ev.title)}</b><span>${esc(bits)}</span>` +
         `${extra ? `<span>${esc(extra)}</span>` : ''}${hint ? `<span class="tip-hint">${esc(hint)}</span>` : ''}`;
       tip.classList.toggle('has-img', !!cov);
-      tip.dataset.id = `${id}|${hint}`;
+      tip.dataset.id = `${id}|${hint}|${brief}`;
     }
     tip.hidden = false;
     const r = tip.getBoundingClientRect();
@@ -7002,7 +7004,12 @@
     const evEl = e.target.closest && e.target.closest('[data-ev]');
     S.cursorOnEv = !!evEl || !!(e.target.closest && e.target.closest('.lane-resize, .lane-label'));
     updateCursor();
-    if (evEl && pop.hidden) {
+    const flagLab = evEl && evEl.querySelector('.flag-label');
+    if (flagLab) {
+      // A country already shows its name and dates on hover; the tooltip only helps when they don't fit.
+      if (pop.hidden && !flagLab.dataset.full) showTooltip(evEl.dataset.ev, e, '', true);
+      else hideTooltip();
+    } else if (evEl && pop.hidden) {
       const edge = e.target.closest('[data-edge]');
       const hint = edge
         ? `↔ Drag to change when it ${edge.dataset.edge === 'start' ? 'started' : 'ended'}`

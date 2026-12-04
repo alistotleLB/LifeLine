@@ -499,6 +499,11 @@ async function flags() {
     const flagBox = `#lanes .ev[data-ev="e1"] .shape`;
     await b.hover(flagBox);
     await b.waitFor(`${op('e1')} === 1`, 2000).catch(() => { throw new Error('hovering a country did not show its name'); });
+    expect(await b.ev(`document.querySelector('#tooltip').hidden`), 'a country whose name fits still shows a tooltip');
+    // A stay too short for its name and dates gets a short tooltip: name, dates and age only.
+    await b.hover(`#lanes .ev[data-ev="e2"] .shape`);
+    const tip = await b.ev(`(() => { const t = document.querySelector('#tooltip'); return { shown: !t.hidden, lines: t.children.length, text: t.textContent }; })()`);
+    expect(tip.shown && tip.lines === 2 && !/click|Locked/.test(tip.text), `a short country's tooltip is not just its name and dates: ${JSON.stringify(tip)}`);
     await b.hover({ x: 5, y: 5 });
     await b.waitFor(`${op('e1')} === 0`, 2000).catch(() => { throw new Error('the country name stayed after the mouse left'); });
     // A short stay: its words are cut at the bar's end, with a fade, and never spill past it.
