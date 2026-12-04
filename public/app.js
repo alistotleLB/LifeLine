@@ -1400,8 +1400,16 @@
     const tw = Math.max(textW(it.label, `650 ${M.fsT}px ${FONT}`), sub ? textW(sub, M.fW) : 0);
     const need = x + tw + 9; // where the words end
     const cut = need > end;
-    const fadeEnd = Math.min(bx + bw, need + 40);
+    // The dark stays even under the words, then eases out over a long stretch (a cosine curve, so
+    // there's no visible edge where it starts or ends).
+    const fadeEnd = Math.min(bx + bw, need + Math.max(110, (need - bx) * 1.2));
     const solid = Math.min(1, Math.max(0, (need - bx) / Math.max(1, fadeEnd - bx)));
+    let stops = `<stop offset="0" stop-color="#14171c" stop-opacity="0.86"/><stop offset="${solid.toFixed(3)}" stop-color="#14171c" stop-opacity="0.8"/>`;
+    if (cut) stops += '<stop offset="1" stop-color="#14171c" stop-opacity="0.8"/>';
+    else for (let k = 1; k <= 10; k++) {
+      const f = k / 10;
+      stops += `<stop offset="${(solid + (1 - solid) * f).toFixed(3)}" stop-color="#14171c" stop-opacity="${(0.8 * (1 + Math.cos(Math.PI * f)) / 2).toFixed(3)}"/>`;
+    }
     const words = sub
       ? `<text x="${r1(x)}" y="${r1(cy - 2)}" font-size="${M.fsT}" font-weight="650" fill="#fff">${esc(it.label)}</text>` +
         `<text x="${r1(x)}" y="${r1(cy + 12.5)}" font-size="11" font-weight="500" fill="#fff" opacity="0.86">${esc(sub)}</text>`
@@ -1411,7 +1419,7 @@
     return (
       `<g class="flag-label${sel ? ' on' : ''}" pointer-events="none">` +
       `<defs><clipPath id="${id}c"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" rx="${M.rx}"/></clipPath>` +
-      `<linearGradient id="${id}g"><stop offset="0" stop-color="#14171c" stop-opacity="0.9"/><stop offset="${solid.toFixed(3)}" stop-color="#14171c" stop-opacity="0.82"/><stop offset="1" stop-color="#14171c" stop-opacity="${cut ? 0.82 : 0}"/></linearGradient>` +
+      `<linearGradient id="${id}g">${stops}</linearGradient>` +
       (cut ? `<linearGradient id="${id}mg" gradientUnits="userSpaceOnUse" x1="${r1(m0)}" x2="${r1(end - 3)}"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="${id}m"><rect x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" fill="url(#${id}mg)"/></mask>` : '') +
       `</defs><g clip-path="url(#${id}c)">` +
       `<rect x="${r1(bx)}" y="${r1(top)}" width="${r1(fadeEnd - bx)}" height="${M.barH}" fill="url(#${id}g)"/>` +
