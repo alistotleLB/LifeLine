@@ -62,12 +62,14 @@
           <button type="button" role="menuitem" data-act="stats">Your life in numbers</button>
           <hr>
           <button type="button" role="menuitem" data-act="settings">Settings</button>
-          <button type="button" role="menuitem" data-act="export">Back up everything</button>
-          <button type="button" role="menuitem" data-act="import">Restore from backup…</button>
-          <hr>
-          <button type="button" role="menuitem" data-act="tour">Show me around</button>
-          <button type="button" role="menuitem" data-act="help">Tips &amp; shortcuts <kbd>?</kbd></button>
-          <button type="button" role="menuitem" data-act="about">About LifeLine</button>
+          <div class="menu-sub">
+            <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" data-sub>Help<b aria-hidden="true">›</b></button>
+            <div class="menu inner" role="menu">
+              <button type="button" role="menuitem" data-act="tour">Show me around</button>
+              <button type="button" role="menuitem" data-act="help">Tips &amp; shortcuts <kbd>?</kbd></button>
+              <button type="button" role="menuitem" data-act="about">About LifeLine</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -103,6 +105,7 @@
   <div class="sel-bar" id="selBar" role="toolbar" aria-label="Selected memories" hidden></div>
   <div class="sel-box" id="selBox" hidden></div>
   <div class="ctx-menu" id="ctxMenu" role="menu" hidden></div>
+  <div class="pop-dim" id="popDim" hidden></div>
   <div class="popover" id="popover" hidden></div>
   <div class="tooltip" id="tooltip" hidden></div>
   <div class="player" id="player" role="dialog" aria-label="Play my life" hidden></div>
@@ -136,6 +139,7 @@
   <input type="file" id="importFile" accept=".zip,.json,application/zip,application/json" hidden>
   <input type="file" id="photoImportFile" accept="image/*" multiple hidden>
 
+  <script src="flags.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

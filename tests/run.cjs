@@ -416,7 +416,8 @@ async function tour() {
 
       // Replay from the menu, then skip.
       await b.click('#menuBtn');
-      await b.waitFor(`document.querySelector('#menu [data-act="tour"]')`, 3000).catch(() => { throw new Error('the menu has no "Show me around" item'); });
+      await b.click('#menu [data-sub]');
+      await b.waitFor(`(() => { const x = document.querySelector('#menu [data-act="tour"]'); return !!x && x.offsetParent !== null; })()`, 3000).catch(() => { throw new Error('Help in the menu has no visible "Show me around" item'); });
       await b.click('#menu [data-act="tour"]');
       await atStep(b, 'add');
       await b.click('[data-tour="skip"]');

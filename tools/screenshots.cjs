@@ -3,6 +3,7 @@
  * README screenshots, taken with headless Edge (nothing opens on screen).
  *   node tools/screenshots.cjs            all shots into docs/img/
  *   node tools/screenshots.cjs --only map one shot
+ *   node tools/screenshots.cjs --out <dir>  every shot, plus the check-only screens, into <dir>
  * Uses the fictional demo life in demo/demo-timeline.json, never your own data.
  */
 'use strict';
@@ -12,7 +13,8 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const OUT = path.join(ROOT, 'docs', 'img');
+const outArg = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : null;
+const OUT = outArg ? path.resolve(outArg) : path.join(ROOT, 'docs', 'img');
 const PORT = 4795;
 const DEBUG_PORT = 9335;
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
@@ -69,6 +71,7 @@ async function main() {
 
     for (const shot of SHOTS) {
       if (only && only !== shot.name) continue;
+      if (shot.check && !outArg) continue; // check-only screens never go into the README
       // Fresh copy of the demo life for every shot.
       await fetch(`http://127.0.0.1:${PORT}/api/data`, {
         method: 'PUT',
@@ -76,6 +79,7 @@ async function main() {
         body: fs.readFileSync(path.join(ROOT, 'demo', 'demo-timeline.json')),
       });
       await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: shot.dark ? 'dark' : 'light' }] });
+      await cdp('Emulation.setDeviceMetricsOverride', { width: shot.small ? 1100 : W, height: shot.small ? 700 : H, deviceScaleFactor: 1, mobile: false });
       await cdp('Page.navigate', { url: `http://localhost:${PORT}/` });
       await sleep(2000);
       await ev(`localStorage.clear(); 1`);
@@ -116,7 +120,10 @@ function connect(url) {
   });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main().then(
+  () => process.exit(0), // the DevTools socket would otherwise keep Node running
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  }
+);

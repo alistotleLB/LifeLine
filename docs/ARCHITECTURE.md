@@ -30,11 +30,31 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 - `quiet.cjs` is the test-only quiet mode: `LIFELINE_TEST_QUIET=1` in a dev run makes the window unfocusable, see-through and click-through. Packaged builds ignore it.
 - `LIFELINE_TEST_REPORT=<file>`, in dev runs only, makes the app check itself, write a JSON report and quit. `tests/run.cjs` uses this.
 
+## Places, countries and flags
+
+- `public/map/places.json` (built by `tools/build-places.cjs` from GeoNames cities1000 and its admin codes): about 172,000 towns of 1,000+ people and 22,700 provinces and regions (pinned on their biggest town). Rows are `[name, region #, cc, lat×100, lon×100, ascii name?, region flag?]`, biggest first, so a row's position is its rank. `loadMap` unpacks them; search ignores accents. Photo import's "nearest town" skips regions.
+- `public/map/countries.json` carries each country's ISO code (`cc`), so places, the map and flags match by code, not by name.
+- `public/flags.js` (`window.LLFlags.svg(cc, w, h)`) draws any flag into a box of any shape: horizontal stripes stretch, hoist bands and cantons keep their width, emblems stay centred at their natural size. A memory on the Country layer is drawn as its flag (`flagCc` in `app.js`); its name and dates show only when they fit on the bar. The memory card uses the flag as its header when there's no photo, and place pickers show small flags (Windows can't show emoji flags).
+
+## Locks
+
+- `event.locked` and `layer.locked` (both optional, false by default). A locked memory, or any memory on a locked layer, can't be moved or resized by dragging (`isLocked`, checked in `startEvDrag`), and a dragged memory can't drop into a locked layer. Right-click a memory or a layer, or use Edit layer, to lock or unlock. A locked layer shows a padlock after its name; every locked memory gets a small padlock badge on its top-right corner (`lockMarkup`, not drawn in Snapshot) and one next to ✕ on its card, which unlocks it.
+
+## The memory card
+
+- `openEventCard`: a 16:9 title card (`.pop-card` has `aspect-ratio: 16 / 9`). The cover photo, a country's flag, or (with neither) a gradient in the memory's colour fills it and fades out (`.card-media::after`); title, dates, span, length and age sit on the faded part. People, notes, links and other photos are below, inside the card's own scroll (`.card-stage`); a small ⌄ button scrolls to them. Every card is dark (`.pop-dark` sets dark colour tokens) so the white text stays readable in light mode. While a card is open, `#popDim` dims and blurs everything behind it; clicking it closes the card.
+- The photo button opens a picker: one of the memory's photos, Upload a photo… (`uploadPhoto`), or no photo. `event.noCover` (optional) means "show no photo" on the card and bar; a country then shows its flag. Flag bars never show a photo thumbnail.
+
+## Forms
+
+- The memory and layer forms save as you type, but Done (or Enter) with no title or name keeps the form open, says what's missing and outlines the box in red, so nothing is lost.
+- `event.approx` is still read and kept from older files but is no longer shown or offered.
+
 ## The first-run tour
 
 - Lives in the "tour" section near the end of `public/app.js`, with `#tour` (`#tourDim`, `#tourRing`, `#tourCard`) in `index.html` and a block at the end of `styles.css`.
 - Steps: `add, title, year, done, memory, whole, finish`, shown as `#tour[data-step]`. `tourGo(step)` enters a step and skips one whose control is missing; `tourLayout` keeps the ring and card on the control every frame.
-- It starts when the Welcome dialog closes, at start-up when the saved file has `settings.tourDone === false`, and from ⋯ → Show me around. Finishing or skipping sets `tourDone` to true. That change is not an Undo step.
+- It starts when the Welcome dialog closes, at start-up when the saved file has `settings.tourDone === false`, and from ⋯ → Help → Show me around. Finishing or skipping sets `tourDone` to true. That change is not an Undo step.
 - While it runs, `tourGuard` (capture phase on `window`) swallows clicks and one-key shortcuts outside what the step needs. The memory form tells the tour it opened (`tourFormOpened`), and a watcher on `#popover` sees it close.
 - It hides while a dialog is open. The dim sits under the memory form (z 59), the ring and card above it (70/71), below dialogs and the toast.
 - `window.__lifelineTour` (`start`, `stop`, `step`) is for tests.

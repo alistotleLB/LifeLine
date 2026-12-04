@@ -178,7 +178,7 @@
       return url;
     }
   }
-  const coverOf = (ev) => (ev.photos && ev.photos.length ? ev.photos.find((p) => p.id === ev.cover) || ev.photos[0] : null);
+  const coverOf = (ev) => (ev.photos && ev.photos.length && !ev.noCover ? ev.photos.find((p) => p.id === ev.cover) || ev.photos[0] : null);
   const cleanTag = (s) => String(s || '').trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40);
   const cleanTags = (a) => [...new Set((Array.isArray(a) ? a : []).map(cleanTag).filter(Boolean))];
   // A place: a name, and where it is on the map if known.
@@ -387,6 +387,7 @@
           size: clamp(Math.round(Number(l.size) || SIZE_DEFAULT), SIZE_MIN, SIZE_MAX),
           hidden: !!l.hidden,
           folded: !!l.folded,
+          locked: !!l.locked, // its memories can't be dragged
         }));
     }
     if (!out.layers.length) out.layers = freshData().layers;
@@ -432,12 +433,14 @@
           start,
           end,
           ongoing: !!start && !!e.ongoing && !end,
-          approx: !!start && !!e.approx,
+          approx: !!start && !!e.approx, // kept from older files, no longer shown or offered
+          locked: !!e.locked, // can't be dragged
           colorId: e.colorId ? String(e.colorId) : null,
           hex: isHex(e.hex) ? e.hex : null,
           notes: String(e.notes || ''),
           photos,
           cover: photos.some((p) => p.id === e.cover) ? String(e.cover) : null,
+          noCover: !!e.noCover && photos.length > 0, // the card and bar show no photo (a country shows its flag)
           links,
           people: [...new Set((Array.isArray(e.people) ? e.people : []).map(String))].filter((id) => personIds.has(id)),
           tags: cleanTags(e.tags),
@@ -483,11 +486,14 @@
   const badgeMarkup = (x, y, r, code, t) =>
     `<circle class="code-badge" cx="${r1(x)}" cy="${r1(y)}" r="${r1(r)}" fill="${code.hex}" stroke="${t.panel}" stroke-width="1.6" pointer-events="none"><title>${esc(code.name)}</title></circle>`;
 
+  // A small padlock on a memory's top-right corner: it's locked in place.
+  const lockMarkup = (cx, cy, t) =>
+    `<g class="lock-badge" transform="translate(${r1(cx - 7)} ${r1(cy - 7)})" pointer-events="none"><title>Locked in place</title><rect width="14" height="14" rx="4" fill="${t.panel}" stroke="${t.border}"/><rect x="3.6" y="6.4" width="6.8" height="5" rx="1.2" fill="${t.text}"/><path d="M5 6.4V5.1a2 2 0 0 1 4 0v1.3" fill="none" stroke="${t.text}" stroke-width="1.3"/></g>`;
+
   function whenText(ev) {
     if (!ev.start) return 'Not placed in time yet';
-    const ap = ev.approx ? '~' : '';
-    if (!isPeriod(ev)) return ap + fmtD(ev.start);
-    return `${ap}${fmtD(ev.start)} – ${ev.ongoing ? 'now' : fmtD(ev.end)}`;
+    if (!isPeriod(ev)) return fmtD(ev.start);
+    return `${fmtD(ev.start)} – ${ev.ongoing ? 'now' : fmtD(ev.end)}`;
   }
 
   function durationText(ev) {
@@ -1093,6 +1099,18 @@
   }
   const FOLD_M = { ...metrics(SIZE_MIN), rowH: FOLD_H - LANE_PAD * 2, barH: 6, two: false, thumb: 0, pThumb: 0, dotR: 3.5, rx: 3, folded: true };
 
+  // The flag a memory on the Country layer is drawn as ('' when it has none).
+  function flagCc(ev) {
+    if (!window.LLFlags || !isCountryLayer(layerById(ev.layerId))) return '';
+    let cc = ev.place && ev.place.cc;
+    if (!cc && mapData) {
+      const ct = countryByName(ev.title);
+      cc = ct && ct.cc;
+    }
+    return cc && LLFlags.has(cc) ? cc : '';
+  }
+  const isLocked = (ev) => !!ev && (!!ev.locked || !!(layerById(ev.layerId) || {}).locked);
+
   // Where and how one memory is drawn on its layer.
   function layoutItem(ev, M, xOf, dimOk) {
     const ex = extent(ev);
@@ -1107,13 +1125,16 @@
       const w = x1 - x0;
       const label = ev.title + (ev.ongoing ? '  →' : '');
       const lw = Math.max(textW(label, M.fT), sub ? textW(sub, M.fW) : 0);
-      const th = cover ? M.thumb : 0;
+      const flag = M.folded ? '' : flagCc(ev);
+      const th = cover && !flag ? M.thumb : 0; // a flag bar shows the flag, not the photo
       const tIn = !!th && w >= th + 4;
       // A bar too short for its photo (zoomed out) is drawn as wide as the photo, so the photo
       // stays on its memory instead of floating next to it like a second one.
       const x1v = th && !tIn ? x0 + th + 4 : x1;
-      const inside = x1v === x1 && w >= (tIn ? th + 9 : 0) + lw + 18;
-      return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label, th, tIn, inside, o0: x0, o1: inside ? x1 : x1v + 8 + Math.min(lw, LABEL_MAX) };
+      const inside = x1v === x1 && w >= (tIn ? th + 9 : 0) + lw + 18 + (isLocked(ev) ? 14 : 0);
+      // A country's flag is enough: when its name and dates don't fit on the bar, they aren't shown.
+      if (flag && !inside) return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label: '', th, tIn, inside, flag, o0: x0, o1: x1v };
+      return { ev, color, code, dim, cover, sub, period: true, x0, x1, x1v, label, th, tIn, inside, flag, o0: x0, o1: inside ? x1 : x1v + 8 + Math.min(lw, LABEL_MAX) };
     }
     const x = xOf(ex.mid);
     const lw = Math.max(textW(ev.title, M.fP), sub ? textW(sub, M.fW) : 0);
@@ -1159,7 +1180,7 @@
         // that label moves into a caption under its bar, so a run of moves reads as one line.
         if (r < 0 && it.period && !it.ghost) {
           r = lastIn.findIndex((p) => p && p.period && !p.ghost && p.x1v <= it.x0 + 1);
-          if (r >= 0 && !lastIn[r].inside) {
+          if (r >= 0 && !lastIn[r].inside && lastIn[r].label) {
             const p = lastIn[r];
             p.cap = true;
             p.o1 = p.x1v;
@@ -1370,11 +1391,18 @@
     const x1 = it.x1v;
     const w = x1 - x0;
     const top = cy - M.barH / 2;
-    const box = `x="${r1(x0)}" y="${r1(top)}" width="${r1(w)}" height="${M.barH}" rx="${M.rx}"`;
-    if (ev.approx) {
-      q.push(`<rect class="shape" ${box} fill="${it.color}" fill-opacity="0.38" stroke="${it.color}" stroke-width="1.5" stroke-dasharray="5 3"/>`);
+    // A hair of space at each end and a thin darker outline, so memories that follow each other don't blend.
+    const gap = w > 8 ? 1 : 0;
+    const bx = x0 + gap;
+    const bw = w - gap * 2;
+    const box = `x="${r1(bx)}" y="${r1(top)}" width="${r1(bw)}" height="${M.barH}" rx="${M.rx}"`;
+    const line = `<rect x="${r1(bx + 0.5)}" y="${r1(top + 0.5)}" width="${r1(Math.max(0, bw - 1))}" height="${M.barH - 1}" rx="${Math.max(0, M.rx - 0.5)}" fill="none" stroke="#000" stroke-opacity="0.38" pointer-events="none"/>`;
+    if (it.flag) {
+      // A country is drawn as its flag, stretched along the whole bar.
+      const id = `fl${sfx}${clipSeq++}`;
+      q.push(`<rect class="shape" ${box} fill="${it.color}"/><clipPath id="${id}"><rect ${box}/></clipPath><g clip-path="url(#${id})" pointer-events="none"><g transform="translate(${r1(bx)} ${r1(top)})">${LLFlags.svg(it.flag, bw, M.barH)}</g></g>${line}`);
     } else {
-      q.push(`<rect class="shape" ${box} fill="${it.color}"/><rect ${box} fill="url(#gloss${sfx})" pointer-events="none"/>`);
+      q.push(`<rect class="shape" ${box} fill="${it.color}"/><rect ${box} fill="url(#gloss${sfx})" pointer-events="none"/>${line}`);
     }
     if (sel) q.push(`<rect x="${r1(x0 - 3)}" y="${r1(top - 3)}" width="${r1(w + 6)}" height="${M.barH + 6}" rx="${M.rx + 3}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
     const vis0 = Math.max(x0, g);
@@ -1384,7 +1412,7 @@
       q.push(imageMarkup(imgSrc(it.cover.thumb), tx, top + 2, it.th, Math.max(3, M.rx - 2), sfx));
       cursor = tx + it.th + 8;
     }
-    const ink = ev.approx ? t.text : inkFor(it.color);
+    const ink = it.flag ? '#ffffff' : inkFor(it.color);
     if (it.cap) {
       // A caption under the bar: there was no room beside it before the next memory.
       const cx = Math.max(x0, g + 2);
@@ -1393,6 +1421,9 @@
       if (title) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 14)}" font-size="${M.fsT}" font-weight="600" fill="${t.text}">${esc(title)}</text>`);
       const sub = it.capSub && fit(it.capSub, max, M.fW);
       if (title && sub) q.push(`<text x="${r1(cx)}" y="${r1(top + M.barH + 27)}" font-size="11" font-weight="500" fill="${t.muted}">${esc(sub)}</text>`);
+    } else if (it.inside && it.flag) {
+      // White text with a dark halo stays readable on any flag.
+      q.push(`<g stroke="#000" stroke-opacity="0.6" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${labelMarkup(it, cursor, cy, x1 - cursor - 8, M, M.fT, 650, ink, ink, 1)}</g>`);
     } else if (it.inside) {
       q.push(labelMarkup(it, cursor, cy, x1 - cursor - 8, M, M.fT, 600, ink, ink, 0.82));
     } else if (it.flip) {
@@ -1403,12 +1434,13 @@
     }
     // The color code sits on the bar's top-right corner.
     if (it.code) q.push(badgeMarkup(Math.max(x1 - 3, x0 + 3), top + 1, clamp(M.barH * 0.2, 3.5, 5.5), it.code, t));
+    if (sfx !== 'S' && isLocked(ev)) q.push(lockMarkup(Math.max(x1 - (it.code ? 17 : 4), x0 + 4), top + 1, t));
     return q.join('');
   }
 
   // A memory on a folded layer: a thin bar or a small dot.
   function foldedMarkup(it, cy, M, t, sel) {
-    const op = it.ev.approx ? ' fill-opacity="0.45"' : '';
+    const op = '';
     if (it.period) {
       const w = Math.max(3, it.x1 - it.x0);
       return (
@@ -1460,7 +1492,7 @@
       `<rect class="edge" data-edge="start" x="${r1(it.x0 - 5)}" y="${top}" width="${r1(inner + 5)}" height="${M.barH}" fill="transparent"/>`,
       `<rect class="edge" data-edge="end" x="${r1(x1 - inner)}" y="${top}" width="${r1(inner + 5)}" height="${M.barH}" fill="transparent"/>`,
     ];
-    if (w >= 26 && x1 === it.x1) {
+    if (ink && w >= 26 && x1 === it.x1) {
       const gh = Math.max(6, Math.round(M.barH * 0.42));
       const gy = r1(cy - gh / 2);
       const d = `${it.th ? '' : `M${r1(it.x0 + 4)} ${gy}v${gh}`}M${r1(x1 - 4)} ${gy}v${gh}`; // no grip over a photo
@@ -1479,23 +1511,16 @@
       const bx = x - s / 2 - 2.5;
       const by = cy - s / 2 - 2.5;
       if (sel) q.push(`<rect x="${r1(bx - 3)}" y="${r1(by - 3)}" width="${r1(s + 11)}" height="${r1(s + 11)}" rx="${rx + 4}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
-      if (ev.approx) {
-        q.push(`<rect class="shape" x="${r1(bx)}" y="${r1(by)}" width="${r1(s + 5)}" height="${r1(s + 5)}" rx="${rx + 2}" fill="${t.lane}" stroke="${it.color}" stroke-width="2" stroke-dasharray="4 2"/>`);
-      } else {
-        q.push(`<rect class="shape" x="${r1(bx)}" y="${r1(by)}" width="${r1(s + 5)}" height="${r1(s + 5)}" rx="${rx + 2}" fill="${it.color}"/>`);
-      }
+      q.push(`<rect class="shape" x="${r1(bx)}" y="${r1(by)}" width="${r1(s + 5)}" height="${r1(s + 5)}" rx="${rx + 2}" fill="${it.color}"/>`);
       q.push(imageMarkup(imgSrc(it.cover.thumb), x - s / 2, cy - s / 2, s, rx, sfx));
       if (it.code) q.push(badgeMarkup(bx + s + 3, by + 2, clamp(s * 0.14, 3.5, 5.5), it.code, t));
     } else {
       const r = M.dotR;
       if (sel) q.push(`<circle cx="${r1(x)}" cy="${cy}" r="${r + 4}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
-      if (ev.approx) {
-        q.push(`<circle class="shape" cx="${r1(x)}" cy="${cy}" r="${r - 1}" fill="${t.lane}" stroke="${it.color}" stroke-width="2.5" stroke-dasharray="3 2"/>`);
-      } else {
-        q.push(`<circle class="shape" cx="${r1(x)}" cy="${cy}" r="${r}" fill="${it.color}" stroke="${t.panel}" stroke-width="2"/>`);
-      }
+      q.push(`<circle class="shape" cx="${r1(x)}" cy="${cy}" r="${r}" fill="${it.color}" stroke="${t.panel}" stroke-width="2"/>`);
       if (it.code) q.push(badgeMarkup(x + r * 0.78, cy - r * 0.78, clamp(r * 0.55, 3, 4.5), it.code, t));
     }
+    if (sfx !== 'S' && isLocked(ev)) q.push(lockMarkup(x + it.half - (it.code ? 9 : 0) - 2, cy - it.half - 1, t));
     if (it.flip) q.push(labelMarkup(it, x - it.half - 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1, true));
     else q.push(labelMarkup(it, x + it.half + 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1));
     return q.join('');
@@ -1570,7 +1595,7 @@
         `<g class="${cls}" data-ev="${ev.id}"${kb}${it.dim ? ' opacity="0.16"' : ''}>` +
         `<rect x="${r1(h0)}" y="${r1(cy - M.rowH / 2 + 1)}" width="${r1(h1 - h0)}" height="${M.rowH - 2 + (it.cap ? ln.capH : 0)}" fill="transparent"/>` +
         shape +
-        (!snapshot && it.period && cls === 'ev' ? edgeMarkup(it, cy, M, ev.approx ? t.text : inkFor(it.color)) : '') +
+        (!snapshot && it.period && cls === 'ev' && !isLocked(ev) ? edgeMarkup(it, cy, M, it.flag ? null : inkFor(it.color)) : '') +
         '</g>'
       );
     };
@@ -1614,8 +1639,13 @@
       const gs = ln.folded ? 13 : 16; // icon size
       const nx = gl ? 16 + gs + 7 : 16;
       if (gl) p.push(`<path d="${gl.d}" transform="translate(16 ${r1(cy - gs / 2)}) scale(${r1(gs / 24 * 1000) / 1000})" fill="none" stroke="${l.color}" stroke-width="${ln.folded ? 2.2 : 2}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`);
-      const name = fit(`${!gl && l.icon ? `${l.icon} ` : ''}${l.name}`, g - (wide ? 52 : 22) - (fold ? 18 : 0) - (nx - 16), nf);
+      const name = fit(`${!gl && l.icon ? `${l.icon} ` : ''}${l.name}`, g - (wide ? 52 : 22) - (fold ? 18 : 0) - (nx - 16) - (l.locked ? 16 : 0), nf);
       p.push(`<text class="lane-name" x="${nx}" y="${cy + (ln.folded ? 4 : 4.5)}" font-size="${ln.folded ? 12 : 13}" font-weight="600" fill="${ln.folded ? t.muted : t.text}">${esc(name)}</text>`);
+      if (l.locked && name) {
+        // A small padlock after the name: this layer's memories are locked in place.
+        const lx = nx + textW(name, nf) + 6;
+        p.push(`<g pointer-events="none" transform="translate(${r1(lx)} ${r1(cy - 6)})"><title>Locked in place</title><rect x="1" y="5" width="9" height="7" rx="1.6" fill="${t.muted}"/><path d="M3 5V3.6a2.5 2.5 0 0 1 5 0V5" fill="none" stroke="${t.muted}" stroke-width="1.5"/></g>`);
+      }
       if (wide && ln.count) p.push(`<text class="lane-count" x="${g - (fold ? 32 : 14)}" y="${cy + 4.5}" font-size="11" font-weight="600" text-anchor="end" fill="${t.faint}">${ln.count}</text>`);
       if (fold && wide) {
         const ex = g - 40;
@@ -2088,12 +2118,14 @@
 
   // ═══════════════════════════════════════════════════════════ popover, tooltip, toast, modal, lightbox
   // onClose runs whenever the popover closes (click outside, Esc, ×) so forms can save what you typed.
+  const popDim = $('#popDim');
   function openPopover(html, anchor, cls = '', onClose = null) {
     if (!pop.hidden) closePopover();
     hideTooltip();
     pop.className = `popover ${cls}`;
     pop.innerHTML = html;
     pop.hidden = false;
+    popDim.hidden = !/\bpop-card\b/.test(cls); // an open memory card dims and blurs what's behind it
     S.popAnchor = anchor || null;
     S.popOpenedAt = performance.now();
     S.popOnClose = onClose;
@@ -2128,6 +2160,7 @@
     const cb = S.popOnClose;
     S.popOnClose = null;
     pop.hidden = true;
+    popDim.hidden = true;
     if (cb) cb();
     pop.innerHTML = '';
     if (S.sel) {
@@ -2503,7 +2536,7 @@
     return { date, lat, lon };
   }
   // ═══════════════════════════════════════════════════════════ places & the map (all offline)
-  // Country shapes and ~7,000 towns come with LifeLine (public/map, from Natural Earth), so finding
+  // Country shapes (Natural Earth) and ~195,000 towns and regions (GeoNames) come with LifeLine (public/map), so finding
   // a place, or naming the spot a photo was taken, never asks anyone on the internet.
   const EE = { A1: 1.340264, A2: -0.081106, A3: 0.000893, A4: 0.003796, M: Math.sqrt(3) / 2 };
   function eeForward(lon, lat) {
@@ -2613,10 +2646,13 @@
             const label = [(Math.min(...lons) + Math.max(...lons)) / 2, (Math.min(...lats) + Math.max(...lats)) / 2];
             return { name: g.name, polys, d, lon: label[0], lat: label[1] };
           });
-          const byCountry = new Map();
-          for (const q of p.places) if (q[3] && !byCountry.has(q[2])) byCountry.set(q[2], q[3]);
-          for (const ct of countries) ct.cc = byCountry.get(ct.name) || '';
-          mapData = { countries, places: p.places, outline };
+          c.countries.forEach((g, i) => (countries[i].cc = g.cc || ''));
+          // places.json lists each place as [name, region #, cc, lat×100, lon×100, ascii name?, region flag?],
+          // biggest first. Unpack into [name, region, country, cc, lat, lon, rank, search key, is a region].
+          const n = p.places.length;
+          const plain = (x) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+          const places = p.places.map((q, i) => [q[0], p.regions[q[1]] || '', p.countries[q[2]] || q[2], q[2], q[3] / 100, q[4] / 100, n - i, plain(q[5] ? `${q[0]}|${q[5]}` : q[0]), !!q[6]]);
+          mapData = { countries, places, outline };
           return mapData;
         })
         .catch((err) => {
@@ -2682,7 +2718,7 @@
     let best = null;
     let bd = Infinity;
     for (const q of mapData.places) {
-      if (Math.abs(q[4] - lat) > 1.2) continue;
+      if (q[8] || Math.abs(q[4] - lat) > 1.2) continue;
       const d = kmBetween(lat, lon, q[4], q[5]);
       if (d < bd) {
         bd = d;
@@ -2734,15 +2770,22 @@
       if (s < 9) out.push({ s, pop: 1e9, place: { name: ct.name, lat: Math.round(ct.lat * 1e4) / 1e4, lon: Math.round(ct.lon * 1e4) / 1e4, cc: ct.cc }, sub: 'Country' });
     }
     if (opts.countries) return out.sort((a, b) => a.s - b.s || a.place.name.localeCompare(b.place.name)).slice(0, 8);
+    // Accents don't matter ("Sao Paulo" finds São Paulo); a place's plain-letters name is searched too.
+    const qp = ql.normalize('NFD').replace(/[̀-ͯ]/g, '');
+    const pscore = (k) => (k === qp || k.startsWith(`${qp}|`) || k.endsWith(`|${qp}`) ? 0 : k.startsWith(qp) || k.includes(`|${qp}`) ? 1 : k.includes(qp) ? 2 : 9);
     for (const c of mapData.places) {
-      const s = score(c[0]);
-      if (s < 9) out.push({ s, pop: c[6], place: { name: cityName(c), lat: c[4], lon: c[5], cc: c[3] }, sub: [c[1] !== c[0] ? c[1] : '', c[2]].filter(Boolean).join(', ') });
+      if (!c[7].includes(qp)) continue;
+      const s = pscore(c[7]);
+      if (s < 9) out.push({ s, pop: c[6], place: { name: cityName(c), lat: c[4], lon: c[5], cc: c[3] }, sub: [c[8] ? 'Region' : '', c[1] !== c[0] ? c[1] : '', c[2]].filter(Boolean).join(', ') });
     }
     return out.sort((a, b) => a.s - b.s || b.pop - a.pop).slice(0, 8);
   }
   // Windows shows flag emoji as two plain letters, so flags only appear elsewhere.
   const FLAGS_OK = !/Windows/i.test(navigator.userAgent);
   const flagOf = (cc) => (FLAGS_OK && /^[A-Z]{2}$/.test(cc || '') ? String.fromCodePoint(...[...cc].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : '');
+  // A small drawn flag (from flags.js) that works everywhere, Windows included. Returns HTML.
+  const flagIcon = (cc) => (window.LLFlags && cc && LLFlags.has(cc) ? `<svg class="flag-ico" viewBox="0 0 21 14" aria-hidden="true">${LLFlags.svg(cc, 21, 14)}</svg>` : '');
+  const flagOrText = (cc, fallback = '') => flagIcon(cc) || esc(flagOf(cc) || fallback);
 
   // The place box in a memory's form: type to find a town or country, or pick a spot on the map.
   function placeField(el, cfg) {
@@ -2751,7 +2794,7 @@
     function draw() {
       const p = cfg.get();
       if (p) {
-        el.innerHTML = `<span class="chip-tag place-chip">${esc(flagOf(p.cc) || '⌖')} ${esc(p.name)}<button type="button" data-rm aria-label="${cfg.countries ? 'Choose another country' : 'Remove the place'}">×</button></span>${p.lat != null ? '<button type="button" class="link-btn small" data-see>See on the map</button>' : ''}`;
+        el.innerHTML = `<span class="chip-tag place-chip">${flagOrText(p.cc, '⌖')} ${esc(p.name)}<button type="button" data-rm aria-label="${cfg.countries ? 'Choose another country' : 'Remove the place'}">×</button></span>${p.lat != null ? '<button type="button" class="link-btn small" data-see>See on the map</button>' : ''}`;
         return;
       }
       el.innerHTML = cfg.countries
@@ -2761,10 +2804,10 @@
       const sug = $('.chip-sug', el);
       const show = () => {
         const q = inp.value.trim();
-        opts = searchPlaces(q, { countries: !!cfg.countries }).map((o) => ({ ...o, label: `${flagOf(o.place.cc)} ${o.place.name.split(',')[0]}`.trim() }));
+        opts = searchPlaces(q, { countries: !!cfg.countries }).map((o) => ({ ...o, label: o.place.name.split(',')[0] }));
         if (q) opts.push({ place: { name: q.slice(0, 120), lat: null, lon: null, cc: '' }, label: `Use “${q}” as it is`, sub: 'not on the map', create: true });
         hi = 0;
-        sug.innerHTML = opts.map((o, i) => `<button type="button" data-i="${i}" class="${i === hi ? 'hi' : ''}${o.create ? ' new' : ''}"><span>${esc(o.label)}</span><small>${esc(o.sub || '')}</small></button>`).join('');
+        sug.innerHTML = opts.map((o, i) => `<button type="button" data-i="${i}" class="${i === hi ? 'hi' : ''}${o.create ? ' new' : ''}"><span>${o.create ? '' : flagOrText(o.place.cc)} ${esc(o.label)}</span><small>${esc(o.sub || '')}</small></button>`).join('');
         sug.hidden = !opts.length || document.activeElement !== inp;
       };
       inp.addEventListener('focus', () => {
@@ -2924,11 +2967,11 @@
       const without = S.data.events.filter((e) => !withPlace.has(e.id) && !(e.place && e.place.lat != null)).length;
       const g = groups.find((x) => x.key === selKey);
       if (g) {
-        side.innerHTML = `<button type="button" class="link-btn small" data-back>← All places</button><h3>${esc(flagOf(g.place.cc))} ${esc(g.place.name)}</h3><p class="hint">${plural(g.evs.length, 'memory', 'memories')}</p>
+        side.innerHTML = `<button type="button" class="link-btn small" data-back>← All places</button><h3>${flagOrText(g.place.cc)} ${esc(g.place.name)}</h3><p class="hint">${plural(g.evs.length, 'memory', 'memories')}</p>
           <div class="map-list">${g.evs.map((ev) => `<button type="button" data-ev="${ev.id}"><i style="background:${evColor(ev)}"></i><span>${esc(ev.title)}</span><small>${esc(whenText(ev))}</small></button>`).join('')}</div>`;
       } else {
         side.innerHTML = `<h3>${groups.length ? plural(groups.length, 'place', 'places') : 'No places yet'}</h3>
-          <div class="map-list">${groups.map((x) => `<button type="button" data-key="${esc(x.key)}"><span>${esc(flagOf(x.place.cc))} ${esc(x.place.name)}</span><small>${x.evs.length}</small></button>`).join('')}</div>
+          <div class="map-list">${groups.map((x) => `<button type="button" data-key="${esc(x.key)}"><span>${flagOrText(x.place.cc)} ${esc(x.place.name)}</span><small>${x.evs.length}</small></button>`).join('')}</div>
           ${without ? `<p class="hint">${plural(without, 'memory has', 'memories have')} no place yet. Add one in a memory’s form — or drop photos taken with a phone, and they bring their place along.</p>` : ''}`;
         const mh = side.parentElement && side.parentElement.querySelector('.map-hint');
         if (mh && !mh.textContent.startsWith('Click the map')) mh.textContent = groups.length ? 'Scroll to zoom · drag to move · click a pin' : 'Add a place to any memory and it appears here.';
@@ -3010,7 +3053,7 @@
       picked = { X: X.toFixed(2), Y: Y.toFixed(2), place: pl };
       drawPins();
       const bar = $('.map-pickbar', root);
-      bar.innerHTML = `<span>${esc(flagOf(pl.cc) || '⌖')} <b>${esc(pl.name)}</b></span><span class="sp"></span><button type="button" class="btn" data-pick-cancel>Cancel</button><button type="button" class="btn primary" data-pick-use>Use this place</button>`;
+      bar.innerHTML = `<span>${flagOrText(pl.cc, '⌖')} <b>${esc(pl.name)}</b></span><span class="sp"></span><button type="button" class="btn" data-pick-cancel>Cancel</button><button type="button" class="btn primary" data-pick-use>Use this place</button>`;
       bar.hidden = false;
     });
     svg.addEventListener('dblclick', (e) => {
@@ -3405,7 +3448,7 @@
     let applyTimer = 0;
     const histGroup = `memory:${uid()}`; // everything changed in this form is one Undo step
 
-    const hasMore = !!(ev && (ev.hex || ev.colorId || (ev.place && ev.place.name) || (ev.people && ev.people.length) || (ev.tags && ev.tags.length) || (ev.links && ev.links.length) || (ev.related && ev.related.length)));
+    const hasMore = !!(ev && (((ev.hex || ev.colorId) && !countryMode) || (ev.place && ev.place.name) || (ev.people && ev.people.length) || (ev.tags && ev.tags.length) || (ev.links && ev.links.length) || (ev.related && ev.related.length)));
     const html = `<form class="ev-form" autocomplete="off" novalidate>
       <div class="pop-head"><h3>${countryMode ? (isNew ? 'New country' : 'Edit country') : isNew ? 'New memory' : 'Edit memory'}</h3><span class="autosave-note" title="Every change is saved automatically">Saves as you type</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
       ${countryMode
@@ -3425,12 +3468,11 @@
       <div class="field" data-until${period ? '' : ' hidden'}><span>Until</span><div class="date-row">${dateInputs('e', end)}</div>
         <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still ongoing</label></div>
       <p class="form-note" data-note hidden></p>
-      <label class="check"><input type="checkbox" name="approx"${ev && ev.approx ? ' checked' : ''}> The dates are approximate</label>
       <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="${countryMode ? 'Where you lived, what life was like there…' : 'Who was there, where it was, how it felt…'}">${esc(ev ? ev.notes : '')}</textarea></label>
       <div class="field"><span>Photos</span><div class="photo-grid" data-photos></div><p class="photo-hint" data-photo-hint hidden>★ marks the thumbnail shown on your timeline. Click a photo to see it large.</p>
         <input type="file" accept="image/*" multiple hidden data-file></div>
-      <details class="more-details"${hasMore ? ' open' : ''}><summary>More details <em>${countryMode ? 'color, people, tags, links' : 'color, place, people, tags, links'}</em></summary>
-      <div class="field"><span>Color code <em>— shows as a dot on the memory</em></span><input type="hidden" name="color" value="${sel}"><div class="chips">
+      <details class="more-details"${hasMore ? ' open' : ''}><summary>More details <em>${countryMode ? 'people, tags, links' : 'color, place, people, tags, links'}</em></summary>
+      <div class="field"${countryMode ? ' hidden' : ''}><span>Color code <em>— shows as a dot on the memory</em></span><input type="hidden" name="color" value="${sel}"><div class="chips">
         <button type="button" class="chip${sel === 'layer' ? ' on' : ''}" data-color="layer"><i data-layer-dot style="background:${layer.color}"></i>None</button>
         ${S.data.colors.map((c) => `<button type="button" class="chip${sel === `c:${c.id}` ? ' on' : ''}" data-color="c:${c.id}"><i style="background:${c.hex}"></i>${esc(c.name)}</button>`).join('')}
         <label class="chip custom${sel.startsWith('x:') ? ' on' : ''}" title="Give this memory its own fill color instead of its layer’s"><i class="${sel.startsWith('x:') ? '' : 'rainbow'}" style="${sel.startsWith('x:') ? `background:${customHex}` : ''}"></i>Own fill color<input type="color" value="${customHex}" data-custom aria-label="Custom color"></label>
@@ -3470,6 +3512,12 @@
       lastErr = msg || '';
       showFormErr(form, msg);
     };
+    // A missing title (or country) is marked in red until you type one.
+    const titleBox = () => (countryMode ? $('[data-country-field]', form) : field('title'));
+    const markTitle = (bad) => {
+      const el = titleBox();
+      if (el) el.classList.toggle('invalid', bad);
+    };
 
     function read() {
       const title = field('title').value.trim();
@@ -3504,12 +3552,13 @@
           start: s.s,
           end: endS,
           ongoing: isOngoing,
-          approx: !!s.s && field('approx').checked,
+          approx: !!s.s && !!(target && target.approx), // no longer offered; older files keep theirs
           colorId: c.startsWith('c:') ? c.slice(2) : null,
           hex: c.startsWith('x:') ? c.slice(2) : null,
           notes: field('notes').value.trim(),
           photos: photos.map((p) => ({ ...p })),
           cover: photos.some((p) => p.id === cover) ? cover : null,
+          noCover: !!(target && target.noCover) && !(cover && cover !== target.cover) && photos.length > 0,
           links: links.map((l) => ({ ...l })),
           people: [...people],
           tags: [...tags],
@@ -3519,7 +3568,7 @@
       };
     }
 
-    const KEYS = ['layerId', 'title', 'start', 'end', 'ongoing', 'approx', 'colorId', 'hex', 'notes', 'photos', 'cover', 'links', 'people', 'tags', 'related', 'place'];
+    const KEYS = ['layerId', 'title', 'start', 'end', 'ongoing', 'approx', 'colorId', 'hex', 'notes', 'photos', 'cover', 'noCover', 'links', 'people', 'tags', 'related', 'place'];
     const same = (a, b) => KEYS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
     // Links that the other memory already holds stay there; links you removed are removed on both sides.
     function settleLinks(rec) {
@@ -3601,6 +3650,10 @@
 
     // Typing saves shortly after you pause; picking things saves at once.
     form.addEventListener('input', (e) => {
+      if (e.target.name === 'title' && e.target.value.trim()) {
+        markTitle(false);
+        if (lastErr) showErr('');
+      }
       if (e.target.matches('[data-link-url], [data-link-label], [data-file], [data-custom]')) return;
       applySoon(e.target.matches('.yr') ? 800 : 400);
     });
@@ -3847,11 +3900,17 @@
       }
     });
     function done() {
-      const ok = apply();
-      if (!ok) {
-        if (!lastErr && read().hasContent) showErr('Give this memory a short title.');
-        if (lastErr) return;
+      // No title yet: say so and keep the form open, so nothing you entered is lost.
+      if (!field('title').value.trim()) {
+        clearTimeout(applyTimer);
+        showErr(countryMode ? 'Pick a country before you press Done.' : 'Give this memory a title before you press Done.');
+        markTitle(true);
+        const el = countryMode ? $('input', titleBox()) : titleBox();
+        if (el) el.focus();
+        return;
       }
+      const ok = apply();
+      if (!ok && lastErr) return;
       closePopover();
     }
     form.addEventListener('submit', (e) => {
@@ -3975,6 +4034,7 @@
         set: (p) => {
           place = p ? { ...p } : null;
           field('title').value = p ? p.name : '';
+          if (p) markTitle(false);
           apply();
           if (!p) setTimeout(() => { const i = $('input', cel); if (i) i.focus(); }, 0);
         },
@@ -3996,41 +4056,83 @@
   }
 
   // ═══════════════════════════════════════════════════════════ memory card
-  function openEventCard(id, anchor) {
+  function openEventCard(id, anchor, opts = {}) {
     const ev = eventById(id);
     if (!ev) return;
     const layer = layerById(ev.layerId);
     const code = ev.colorId ? colorById(ev.colorId) : null;
-    const bits = [whenText(ev), durationText(ev), ageText(ev)].filter(Boolean);
     const cov = coverOf(ev);
     const others = ev.photos.filter((p) => !cov || p.id !== cov.id);
     const who = peopleOf(ev);
     const rel = relatedOf(ev);
-    const html = `<div class="ev-card">
-      ${cov ? `<button type="button" class="card-cover" data-photo="${cov.id}" title="See it large"><img src="${photoUrl(cov.thumb)}" alt=""></button>` : ''}
-      <div class="card-head">${layer ? layerMark(layer, 'lmark card-mark') : `<span class="big-dot" style="background:${evColor(ev)}"></span>`}<h3>${esc(ev.title)}</h3><button type="button" class="x" data-close aria-label="Close">×</button></div>
-      <div class="meta">${bits.map(esc).join(' <span class="sep">·</span> ')}</div>
-      <div class="tags">
-        ${layer ? `<span class="tag">${layerMark(layer, 'lmark sm')}${esc(layer.name)}</span>` : ''}
-        ${code ? `<span class="tag"><i style="background:${code.hex}"></i>${esc(code.name)}</span>` : ''}
-        ${ev.approx ? '<span class="tag plain">≈ approximate dates</span>' : ''}
+    const color = evColor(ev);
+    const flag = flagCc(ev);
+    const dur = durationText(ev);
+    const age = ageText(ev);
+    const per = isPeriod(ev);
+    const locked = isLocked(ev);
+    // The card is a title card: its photo (or a country's flag) fills it down to the buttons and fades out,
+    // and the name, dates and facts sit on the faded part.
+    const hero = cov ? 'photo' : flag ? 'flag' : 'color';
+    // A period gets a short line from start to end (an open end while it's still going on).
+    const span = ev.start && per
+      ? `<svg class="card-span" viewBox="0 0 200 14" preserveAspectRatio="none" aria-hidden="true"><line x1="7" y1="7" x2="193" y2="7" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/><circle cx="193" cy="7" r="6" fill="${ev.ongoing ? 'none' : color}" stroke="${color}" stroke-width="2.5"/><circle cx="7" cy="7" r="6" fill="${color}"/></svg>`
+      : '';
+    const facts = [
+      dur ? `<li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3v4M15.5 3v4"/></svg>${esc(dur)}</li>` : '',
+      age ? `<li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.7-4 3.7-6.3 7.5-6.3s6.8 2.3 7.5 6.3"/></svg>${esc(age[0].toUpperCase() + age.slice(1))}</li>` : '',
+    ].join('');
+    const IC = {
+      close: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>',
+      open: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 3.5h5.5V9M16.5 3.5 10 10M8.5 4.5h-3a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-3"/></svg>',
+      photo: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.5"/><path d="m3.5 14.5 4-4 3 3 2-2 4 4"/></svg>',
+      lock: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="2"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></svg>',
+    };
+    const canPhoto = Store.mode === 'server';
+    const html = `<div class="ev-card hero-${hero}" style="--ev:${color}">
+      <div class="card-stage"><div class="card-hero">
+        <div class="card-media" aria-hidden="true">${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : flag ? `<svg viewBox="0 0 600 340" preserveAspectRatio="xMidYMin slice">${LLFlags.svg(flag, 600, 340)}</svg>` : ''}</div>
+        <div class="hero-tools">
+          <div class="hero-row">
+            ${locked ? `<button type="button" class="hero-btn lock" data-unlock aria-label="Locked in place. Click to unlock." title="Locked in place. Click to unlock.">${IC.lock}</button>` : ''}
+            <button type="button" class="hero-btn" data-close aria-label="Close" title="Close">${IC.close}</button>
+          </div>
+          ${cov ? `<button type="button" class="hero-btn sq" data-photo="${cov.id}" aria-label="See the photo large" title="See the photo large">${IC.open}</button>` : ''}
+          ${canPhoto ? `<button type="button" class="hero-btn sq" data-cover-pick aria-haspopup="dialog" aria-label="${cov ? 'Change the photo' : 'Add a photo'}" title="${cov ? 'Change the photo' : 'Add a photo'}">${IC.photo}</button>` : ''}
+        </div>
+        <div class="cover-pick" data-cover-panel hidden></div>
+        <div class="hero-text">
+          <div class="hero-main">
+            ${layer ? `<p class="card-layer">${layerMark(layer, 'lmark card-mark')}<i class="card-layer-sep"></i><span>${esc(layer.name)}</span></p>` : ''}
+            <h3>${esc(ev.title)}</h3>
+            <p class="card-when">${esc(whenText(ev))}</p>
+            ${span}
+          </div>
+          ${facts ? `<ul class="card-facts">${facts}</ul>` : ''}
+        </div>
+        <button type="button" class="card-more" data-card-more hidden aria-label="Show the details" title="Notes, people and more"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 8 4.5 4.5L14.5 8"/></svg></button></div>
+        <div class="card-body">
+          ${code ? `<div class="tags"><span class="tag"><i style="background:${code.hex}"></i>${esc(code.name)}</span></div>` : ''}
+          ${who.length || (ev.tags || []).length ? `<div class="tags who">${who.map((p) => `<button type="button" class="tag person" data-person="${p.id}" title="Light up every memory with ${esc(p.name)}">${esc(p.name)}</button>`).join('')}${(ev.tags || []).map((t) => `<button type="button" class="tag hash" data-tag="${esc(t)}" title="Light up every memory tagged #${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+          ${ev.place && !isCountryLayer(layer) ? `<div class="card-place"><span class="pin">⌖</span><button type="button" class="link-btn" data-place>${esc(ev.place.name)}</button></div>` : ''}
+          ${others.length ? `<div class="card-photos">${others.map((p) => `<button type="button" data-photo="${p.id}" title="See it large"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : ''}
+          ${ev.notes ? `<p class="notes">${esc(ev.notes)}</p>` : ''}
+          ${rel.length ? `<div class="card-related"><span class="lbl">Linked</span>${rel.map((x) => `<button type="button" data-rel="${x.id}"><i style="background:${evColor(x)}"></i><span>${esc(x.title)}</span><small>${esc(whenText(x))}</small></button>`).join('')}</div>` : ''}
+          ${ev.links.length ? `<ul class="card-links">${ev.links.map((l) => `<li><span class="lk-ico">${ICON.link}</span><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.label || linkLabel(l.url))}</a></li>`).join('')}</ul>` : ''}
+        </div>
       </div>
-      ${who.length || (ev.tags || []).length ? `<div class="tags who">${who.map((p) => `<button type="button" class="tag person" data-person="${p.id}" title="Light up every memory with ${esc(p.name)}">${esc(p.name)}</button>`).join('')}${(ev.tags || []).map((t) => `<button type="button" class="tag hash" data-tag="${esc(t)}" title="Light up every memory tagged #${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
-      ${ev.place ? `<div class="card-place"><span class="pin">⌖</span><button type="button" class="link-btn" data-place>${esc(ev.place.name)}</button></div>` : ''}
-      ${others.length ? `<div class="card-photos">${others.map((p) => `<button type="button" data-photo="${p.id}" title="See it large"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : ''}
-      ${ev.notes ? `<p class="notes">${esc(ev.notes)}</p>` : ''}
-      ${rel.length ? `<div class="card-related"><span class="lbl">Linked</span>${rel.map((x) => `<button type="button" data-rel="${x.id}"><i style="background:${evColor(x)}"></i><span>${esc(x.title)}</span><small>${esc(whenText(x))}</small></button>`).join('')}</div>` : ''}
-      ${ev.links.length ? `<ul class="card-links">${ev.links.map((l) => `<li><span class="lk-ico">${ICON.link}</span><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.label || linkLabel(l.url))}</a></li>`).join('')}</ul>` : ''}
-      <div class="pop-actions">
-        <button type="button" class="btn ghost danger" data-del>Delete</button>
+      <div class="card-actions">
+        <button type="button" class="btn ghost danger" data-del title="Delete (Del key)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M5.5 6l.8 10a1.5 1.5 0 0 0 1.5 1.4h4.4a1.5 1.5 0 0 0 1.5-1.4l.8-10M8.5 9v5M11.5 9v5"/></svg>Delete</button>
         <span class="sp"></span>
-        ${ev.start ? '<button type="button" class="btn" data-zoom>Zoom in</button>' : ''}
-        <button type="button" class="btn primary" data-edit>Edit</button>
+        ${ev.start ? '<button type="button" class="btn outline" data-zoom><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.3 12.3 4.2 4.2"/></svg>Zoom in</button>' : ''}
+        <button type="button" class="btn primary" data-edit>${ICON.pencil}Edit</button>
       </div>
+      <input type="file" accept="image/*" hidden data-cover-file>
     </div>`;
-    openPopover(html, anchor, 'pop-card');
+    openPopover(html, anchor, 'pop-card pop-dark');
     S.sel = id;
     requestRender();
+    const again = (extra) => openEventCard(id, S.popAnchor, extra);
     $('[data-close]', pop).addEventListener('click', closePopover);
     $('[data-del]', pop).addEventListener('click', () => deleteEvent(id));
     $('[data-edit]', pop).addEventListener('click', () => openEventForm(ev, {}, S.popAnchor));
@@ -4048,7 +4150,92 @@
         zoomToEvent(ev);
       });
     }
-    $('[data-edit]', pop).focus();
+    // The card is 16:9; details (people, notes, links…) are below the title card, a scroll away.
+    const stage = $('.card-stage', pop);
+    const body = $('.card-body', pop);
+    const more = $('[data-card-more]', pop);
+    if (body.children.length) {
+      more.hidden = false;
+      more.addEventListener('click', () => stage.scrollTo({ top: body.offsetTop - 8, behavior: 'smooth' }));
+      stage.addEventListener('scroll', () => more.classList.toggle('gone', stage.scrollTop > 20), { passive: true });
+    }
+    const unlockBtn = $('[data-unlock]', pop);
+    if (unlockBtn) {
+      unlockBtn.addEventListener('click', () => {
+        if (ev.locked) {
+          setLocked([ev], false);
+          again();
+        } else toast(`Every memory on “${layer ? layer.name : 'this layer'}” is locked. Right-click the layer to unlock it.`);
+      });
+    }
+
+    // Changing the card's photo: pick one of the memory's own photos, upload a new one, or show none
+    // (a country then shows its flag again).
+    const panel = $('[data-cover-panel]', pop);
+    const fileIn = $('[data-cover-file]', pop);
+    const setCover = (photoId) => {
+      ev.cover = photoId;
+      ev.noCover = !photoId;
+      ev.updatedAt = nowIso();
+      commit(photoId ? `Change the photo of “${shortName(ev.title)}”` : `Remove the photo from “${shortName(ev.title)}”’s card`);
+      again();
+    };
+    function drawPanel() {
+      panel.innerHTML = `<p class="cover-pick-h">${cov ? 'Change the photo' : 'Add a photo'}</p>
+        ${ev.photos.length ? `<div class="cover-pick-grid">${ev.photos.map((p) => `<button type="button" data-cover="${p.id}" class="${cov && cov.id === p.id ? 'on' : ''}" aria-label="Use this photo" title="Use this photo"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : '<p class="cover-pick-note">This memory has no photos yet.</p>'}
+        <button type="button" class="btn small" data-cover-upload>${IC.photo}Upload a photo…</button>
+        ${cov ? `<button type="button" class="link-btn small" data-cover-none>${flag ? 'Show the flag instead' : 'No photo on the card'}</button>` : ''}`;
+    }
+    const pickBtn = $('[data-cover-pick]', pop);
+    if (pickBtn) {
+      const toggle = (open) => {
+        panel.hidden = !open;
+        pickBtn.setAttribute('aria-expanded', String(open));
+        if (open) {
+          drawPanel();
+          const first = $('button', panel);
+          if (first) first.focus();
+        }
+        positionPopover();
+      };
+      pickBtn.addEventListener('click', () => toggle(panel.hidden));
+      panel.addEventListener('click', (e) => {
+        const c = e.target.closest('[data-cover]');
+        if (c) return setCover(c.dataset.cover);
+        if (e.target.closest('[data-cover-none]')) return setCover(null);
+        if (e.target.closest('[data-cover-upload]')) fileIn.click();
+      });
+      panel.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          toggle(false);
+          pickBtn.focus();
+        }
+      });
+      fileIn.addEventListener('change', async () => {
+        const f = fileIn.files && fileIn.files[0];
+        fileIn.value = '';
+        if (!f) return;
+        const up = $('[data-cover-upload]', panel);
+        if (up) {
+          up.disabled = true;
+          up.textContent = 'Uploading…';
+        }
+        try {
+          const photo = await uploadPhoto(f);
+          ev.photos.push(photo);
+          setCover(photo.id);
+        } catch (err) {
+          toast(`Couldn’t add “${f.name}”: ${err.message}`);
+          if (up) {
+            up.disabled = false;
+            up.textContent = 'Upload a photo…';
+          }
+        }
+      });
+      if (opts.pick) toggle(true);
+    }
+    if (!opts.pick) $('[data-edit]', pop).focus();
   }
 
   // ═══════════════════════════════════════════════════════════ picking several, duplicate, right-click menu
@@ -4412,11 +4599,15 @@
       if (ev.start) items.push({ label: 'Zoom in', fn: () => zoomToEvent(ev) });
       items.push({ sep: true });
     }
-    items.push({ label: 'Color', sub: colorChoices(evs) });
+    if (!evs.every((x) => isCountryLayer(layerById(x.layerId)))) items.push({ label: 'Color', sub: colorChoices(evs) });
     items.push({ label: 'Move to layer', sub: layerChoices(evs) });
     const tc = tagChoices(evs);
     if (tc.length) items.push({ label: 'Tag or person', sub: tc });
     items.push({ label: many ? `Duplicate ${evs.length} memories` : 'Duplicate', fn: () => duplicateMany(evs, anchor) });
+    const layerLocked = evs.every((x) => (layerById(x.layerId) || {}).locked);
+    if (layerLocked) items.push({ label: 'Locked with its layer', disabled: true, fn: () => {} });
+    else if (evs.every((x) => x.locked)) items.push({ label: many ? `Unlock ${evs.length} memories` : 'Unlock position', fn: () => setLocked(evs, false) });
+    else items.push({ label: many ? `Lock ${evs.length} memories in place` : 'Lock position', fn: () => setLocked(evs, true) });
     items.push({ sep: true });
     if (!many) items.push({ label: S.multi.has(id) ? 'Remove from selection' : 'Select (Shift + click)', fn: () => toggleMulti(id) });
     else items.push({ label: 'Clear the selection', fn: () => setMulti([]) });
@@ -4436,6 +4627,7 @@
     if (x >= S.layout.g && !l.folded) items.push({ label: 'Add a memory here', fn: () => openEventForm(null, { layerId, t: tAtX(x) }, anchor) });
     if (x >= S.layout.g && typeof addChapterAt === 'function') items.push({ label: 'Start a chapter here', fn: () => addChapterAt(tAtX(x), anchor) });
     items.push({ label: l.folded ? 'Unfold this layer' : 'Fold this layer', fn: () => toggleFold(l) });
+    items.push({ label: l.locked ? 'Unlock this layer' : 'Lock this layer’s memories in place', fn: () => setLayerLock(l, !l.locked) });
     items.push({ label: 'Edit this layer', fn: () => openLayerEditor(l.id, anchor) });
     openCtx(items, anchor);
   }
@@ -4470,6 +4662,18 @@
     if (evEl) memoryMenu(evEl.dataset.ev, e);
     else laneMenu(lane.dataset.lane || lane.dataset.layerLabel, e);
   });
+
+  // Locking: a locked memory (or every memory on a locked layer) can't be dragged to a new place or time.
+  function setLocked(evs, on) {
+    evs.forEach((x) => (x.locked = on));
+    commit(`${on ? 'Lock' : 'Unlock'} ${whatOf(evs)}`);
+    toast(on ? `${evs.length === 1 ? 'Locked' : `Locked ${evs.length} memories`} — ${evs.length === 1 ? 'it stays' : 'they stay'} where ${evs.length === 1 ? 'it is' : 'they are'}` : `Unlocked ${whatOf(evs)}`);
+  }
+  function setLayerLock(l, on) {
+    l.locked = on;
+    commit(`${on ? 'Lock' : 'Unlock'} the “${l.name}” layer`);
+    toast(on ? `Every memory on “${l.name}” is locked in place` : `Memories on “${l.name}” can be moved again`);
+  }
 
   function deleteEvent(id) {
     const ev = eventById(id);
@@ -5235,6 +5439,7 @@
         <button type="button" class="btn small" data-move="1">↓ Move down</button>
         <button type="button" class="btn small" data-fold-btn>${init.folded ? 'Unfold' : 'Fold to a strip'}</button>
         <button type="button" class="btn small" data-hide>${init.hidden ? 'Show layer' : 'Hide layer'}</button>
+        <button type="button" class="btn small" data-lock aria-pressed="${!!init.locked}" title="Locked memories can’t be dragged by accident">${init.locked ? 'Unlock positions' : 'Lock positions'}</button>
       </div>`}
       <p class="form-err" hidden></p>
       <div class="pop-actions">
@@ -5253,6 +5458,7 @@
         showFormErr(form, target ? 'A layer needs a name.' : '');
         return false;
       }
+      field('name').classList.remove('invalid');
       showFormErr(form, '');
       // A line icon also stores its emoji, so older builds and plain-text lists still show something.
       const rec = { name, icon: glyph ? GLYPHS[glyph].emoji : field('icon').value.trim(), glyph, color: field('color').value, kind, size };
@@ -5375,12 +5581,27 @@
     });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (!apply() && field('name').value.trim() === '' && (target || field('icon').value)) {
-        showFormErr(form, 'Give the layer a name.');
+      // No name yet: say so and keep the form open, so the layer isn't lost.
+      if (!field('name').value.trim()) {
+        showFormErr(form, 'Give this layer a name before you press Done.');
+        field('name').classList.add('invalid');
+        field('name').focus();
         return;
       }
+      apply();
       closePopover();
     });
+    field('name').addEventListener('input', () => {
+      if (field('name').value.trim()) field('name').classList.remove('invalid');
+    });
+    const lockBtn = $('[data-lock]', form);
+    if (lockBtn) {
+      lockBtn.addEventListener('click', () => {
+        setLayerLock(target, !target.locked);
+        lockBtn.textContent = target.locked ? 'Unlock positions' : 'Lock positions';
+        lockBtn.setAttribute('aria-pressed', String(!!target.locked));
+      });
+    }
     field('name').focus();
   }
 
@@ -5649,6 +5870,8 @@
           .map((v) => `<button type="button" data-v="${v}" class="${(st.theme || 'auto') === v ? 'on' : ''}">${v === 'auto' ? 'Match system' : v === 'light' ? 'Light' : 'Dark'}</button>`)
           .join('')}</div></div>
         ${storageBoxHtml()}
+        <div class="field"><span>Backup <em>— your timeline and all your photos in one file</em></span>
+          <div class="settings-backup"><button type="button" class="btn small" data-backup>Back up everything</button><button type="button" class="btn small" data-restore>Restore from backup…</button></div></div>
         <p class="app-version" data-version hidden></p>
         ${updateRowHtml()}
         <p class="form-err" hidden></p>
@@ -5704,6 +5927,15 @@
       })
     );
     modalOnClose = () => apply();
+    $('[data-backup]', form).addEventListener('click', () => {
+      apply();
+      exportData();
+    });
+    $('[data-restore]', form).addEventListener('click', () => {
+      if (!apply()) return;
+      closeModal(true);
+      $('#importFile').click();
+    });
     $('[data-erase]', form).addEventListener('click', async () => {
       apply();
       const ok = await confirmErase();
@@ -5728,7 +5960,7 @@
       openModal(
         `<h2>Start over with an empty timeline?</h2>
         <p class="erase-warn"><b>Everything on your timeline will be deleted:</b> ${n ? `all ${plural(n, 'memory', 'memories')}` : 'your layers'}${extra}, and your layers and color codes go back to the starting set. Only your name, birthday and timeline years are kept.</p>
-        ${n ? `<label class="check erase-backup"><input type="checkbox" data-backup checked><span>Save a backup file first <em>(recommended)</em><small>You can bring everything back later with ⋯ → Restore from backup.</small></span></label>` : ''}
+        ${n ? `<label class="check erase-backup"><input type="checkbox" data-backup checked><span>Save a backup file first <em>(recommended)</em><small>You can bring everything back later with Settings → Restore from backup.</small></span></label>` : ''}
         <div class="modal-actions"><span class="sp"></span>
           <button type="button" class="btn" data-no>Cancel</button>
           <button type="button" class="btn danger" data-yes>${n ? 'Back up and erase' : 'Erase everything'}</button>
@@ -5770,6 +6002,7 @@
         <p class="about-tag">Your life, layer by layer.</p>
         <p class="about-credit">Created by Ali Chehade Farhat</p>
         <p class="about-link">${local ? '<a href="#" data-whatsnew>What’s new</a> · ' : ''}<a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">LifeLine on GitHub</a></p>
+        <p class="about-data">Map from Natural Earth. Places from <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a> (CC BY 4.0).</p>
         <p class="about-note">${local ? 'Your memories and photos stay on this computer. Nothing is sent anywhere.' : 'Start LifeLine with <code>Start LifeLine.cmd</code> to keep your memories safely in files.'}</p>
         <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>Done</button><span class="sp"></span></div>
       </div>`);
@@ -5840,7 +6073,7 @@
       <h3 class="help-h">Add memories</h3>
       <ul class="help-tips">
         <li><b>Click anywhere on a layer</b> to add a memory at that point in time. Everything you type is saved as you go — there’s no Save button to forget.</li>
-        <li><b>Can’t remember when?</b> Leave the year empty and the memory waits in <b>Unplaced</b>. Only know the year? That’s enough — month and day are optional, and you can mark dates as approximate.</li>
+        <li><b>Can’t remember when?</b> Leave the year empty and the memory waits in <b>Unplaced</b>. Only know the year? That’s enough — month and day are optional.</li>
         <li><b>Photos:</b> drop a whole batch on the timeline (or ⋯ → Add photos) and each lands on the day it was taken — with its place, if your phone recorded it. Photos taken close together become one memory.</li>
         <li><b>Chapters</b> are the big stretches of your life (“University”, “Canada”). Add them in the strip under the dates, or right-click the timeline; click one to zoom to it.</li>
         <li><b>People and tags:</b> add them in a memory’s form. Click a person or a tag (on a memory or in the bar under the timeline) to light up everything with them.</li>
@@ -5861,7 +6094,7 @@
       <h3 class="help-h">See and keep your story</h3>
       <ul class="help-tips">
         <li><b>Play</b> shows your life as a slideshow — all of it, a chapter, a layer, or the times with one person. <b>⋯ → Your life in numbers</b> has your life in weeks and where the time went.</li>
-        <li><b>⋯ → Back up everything</b> saves your timeline and all your photos in one file. <b>Restore from backup</b> puts it all back.</li>
+        <li><b>Settings → Back up everything</b> saves your timeline and all your photos in one file. <b>Restore from backup</b> puts it all back.</li>
       </ul>
       <h3 class="help-h">Keyboard shortcuts</h3>
       <div class="help-grid">
@@ -6367,12 +6600,18 @@
       d.ev = null; // nothing to move: scroll the timeline instead
       return false;
     }
+    if (isLocked(ev)) {
+      d.ev = null;
+      const l = layerById(ev.layerId);
+      toast(l && l.locked && !ev.locked ? `The “${l.name}” layer is locked. Right-click it to unlock.` : `“${shortName(ev.title)}” is locked in place. Right-click it to unlock.`);
+      return false;
+    }
     if (d.edge && !isPeriod(ev)) d.edge = null;
     d.mode = d.edge ? 'edge' : 'move';
     d.orig = { ...ev };
     // Dragging one of several picked memories moves them all (in time; they keep their layers).
     d.group = d.mode === 'move' && S.multi.size > 1 && S.multi.has(ev.id)
-      ? selectedEvents().filter((x) => x.start && x.id !== ev.id).map((x) => ({ ev: x, orig: { ...x } }))
+      ? selectedEvents().filter((x) => x.start && x.id !== ev.id && !isLocked(x)).map((x) => ({ ev: x, orig: { ...x } }))
       : null;
     d.t0 = timeAtPx(d.x - lanesSvg.getBoundingClientRect().left);
     d.b0 = extent(ev).b;
@@ -6413,7 +6652,11 @@
       }
       const py = d.cy - box.top;
       const ln = d.group ? null : laneAtY(py);
-      if (ln) {
+      if (ln && ln.layer.locked && ln.layer.id !== o.layerId) {
+        // A locked layer takes no new memories by dragging.
+        ev.layerId = o.layerId;
+        S.evDrag.row = 0;
+      } else if (ln) {
         ev.layerId = ln.layer.id;
         S.evDrag.row = ln.layer.id === o.layerId ? 0 : clamp(Math.floor((py - ln.y - LANE_PAD) / (ln.stride || ln.M.rowH)), 0, ln.rows - 1);
       }
@@ -6734,7 +6977,9 @@
       const edge = e.target.closest('[data-edge]');
       const hint = edge
         ? `↔ Drag to change when it ${edge.dataset.edge === 'start' ? 'started' : 'ended'}`
-        : 'Click to open · double-click to edit · drag to move';
+        : isLocked(eventById(evEl.dataset.ev))
+          ? 'Locked in place · click to open · double-click to edit'
+          : 'Click to open · double-click to edit · drag to move';
       showTooltip(evEl.dataset.ev, e, e.pointerType === 'mouse' ? hint : '');
     } else hideTooltip();
   });
@@ -6858,6 +7103,12 @@
       deleteMany(selectedEvents());
       return;
     }
+    // Delete removes the memory that's selected (or open in its card) straight away; Undo brings it back.
+    if (e.key === 'Delete' && S.sel && eventById(S.sel) && (pop.hidden || $('.ev-card', pop)) && !T.on) {
+      e.preventDefault();
+      deleteEvent(S.sel);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[zy]$/i.test(e.key)) {
       e.preventDefault();
       if (e.key.toLowerCase() === 'y' || e.shiftKey) redo();
@@ -6918,11 +7169,27 @@
     toast($('#savePill').title);
     if (Store.failed && !Store.blocked) Store.flush();
   });
-  $('#menuBtn').addEventListener('click', () => (menu.hidden = !menu.hidden));
+  const closeHelpSub = () => {
+    const sub = $('.menu-sub', menu);
+    sub.classList.remove('open');
+    $('[data-sub]', sub).setAttribute('aria-expanded', 'false');
+  };
+  $('#menuBtn').addEventListener('click', () => {
+    menu.hidden = !menu.hidden;
+    closeHelpSub();
+  });
   menu.addEventListener('click', (e) => {
+    const sb = e.target.closest('[data-sub]');
+    if (sb) {
+      const open = sb.parentElement.classList.toggle('open');
+      sb.setAttribute('aria-expanded', String(open));
+      if (open) $('.inner button', sb.parentElement).focus();
+      return;
+    }
     const b = e.target.closest('[data-act]');
     if (!b) return;
     menu.hidden = true;
+    closeHelpSub();
     const act = b.dataset.act;
     if (act === 'settings') openSettings();
     else if (act === 'export') exportData();
@@ -7050,7 +7317,7 @@
       default:
         return {
           title: 'You’re all set',
-          body: 'Add memories whenever they come back to you, in any order. To see this tour again, open the ⋯ menu and choose “Show me around”.',
+          body: 'Add memories whenever they come back to you, in any order. To see this tour again, open the ⋯ menu and choose Help → Show me around.',
           next: 'Finish',
         };
     }
@@ -7127,7 +7394,7 @@
       if (!l) {
         // Nowhere to put a memory.
         tourEnd('quiet');
-        return toast('Add a layer first. Then choose “Show me around” in the ⋯ menu.');
+        return toast('Add a layer first. Then choose Help → Show me around in the ⋯ menu.');
       }
       if (l.hidden) {
         l.hidden = false; // her memory must land somewhere she can see

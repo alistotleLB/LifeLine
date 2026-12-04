@@ -281,6 +281,15 @@ kbd {
 .menu button:hover { background: var(--hover); }
 .menu button kbd { margin-left: auto; font-size: 12px; }
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 6px 4px; }
+/* Help opens a small menu beside the main one (to the left: the main menu sits at the window's right edge). */
+.menu-sub { position: relative; }
+.menu-sub > button b { margin-left: auto; color: var(--faint); font-weight: 600; }
+.menu.inner { display: none; top: -6px; right: calc(100% + 4px); min-width: 210px; }
+.menu-sub:hover > .menu.inner, .menu-sub.open > .menu.inner { display: block; }
+@media (max-width: 560px) {
+  .menu.inner { position: static; box-shadow: none; border: 0; padding: 0 0 0 12px; }
+}
+.settings-backup { display: flex; flex-wrap: wrap; gap: 8px; }
 
 
 /* ───── Layout ───── */
@@ -557,7 +566,6 @@ body.resizing, body.resizing * { cursor: row-resize !important; user-select: non
   padding: 14px 16px 14px;
   animation: pop-in 0.14s ease-out;
 }
-.popover.pop-card { width: 370px; }
 .popover.pop-form { width: 424px; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(4px) scale(0.985); } to { opacity: 1; transform: none; } }
 .pop-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
@@ -828,13 +836,140 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .sp { flex: 1; }
 
 /* Event card */
-.ev-card .card-head { display: flex; align-items: flex-start; gap: 10px; }
-.ev-card h3 { margin: 0; flex: 1; font-size: 18px; line-height: 1.3; font-weight: 700; word-break: break-word; }
+/* A title card: the photo (or a country's flag) fills the card down to the buttons and fades into it;
+   the name, dates and facts sit on the faded part. A strip in the memory's color runs down the left. */
+/* A memory card is a 16:9 title card; what's behind it is dimmed and softly blurred. */
+.popover.pop-card { width: 600px; padding: 0; aspect-ratio: 16 / 9; min-height: 300px; overflow: hidden; display: flex; }
+.pop-dim { position: fixed; inset: 0; z-index: 58; background: rgba(8, 10, 14, 0.34); backdrop-filter: blur(2px); animation: dim-in 0.16s ease-out; }
+@keyframes dim-in { from { opacity: 0; } to { opacity: 1; } }
+/* A card with a photo or flag is always dark, so its white text stays readable in light mode too. */
+.popover.pop-dark {
+  --panel: #171a1f; --panel-2: #1f2329; --input: #121418; --hover: rgba(255, 255, 255, 0.08);
+  --text: #f1eee9; --muted: #b3b8c0; --faint: #9aa0a9; --border: rgba(255, 255, 255, 0.14);
+  --accent: #a9b1ff; --accent-ink: #10131a; --accent-soft: #2a2f52; --danger: #ff6f66; --danger-ink: #10131a;
+  color-scheme: dark;
+  background: var(--panel);
+  color: var(--text);
+  border-color: #2e333b;
+}
+.ev-card { position: relative; display: flex; flex-direction: column; width: 100%; min-height: 0; }
+.ev-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--ev); z-index: 5; }
+.card-stage { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+/* No scroll bars on the card: the wheel (or the ⌄ button) still scrolls to the details. */
+.card-stage::-webkit-scrollbar, .cover-pick-grid::-webkit-scrollbar { display: none; }
+.card-hero { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; padding: 20px 22px 10px 28px; }
+.card-media { position: absolute; inset: 0; overflow: hidden; }
+.card-media img, .card-media svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+/* The fade: clear at the top, then a long, smooth darkening so the text below reads on any photo. */
+.card-media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom,
+    rgba(23, 26, 31, 0) 0%, rgba(23, 26, 31, 0) 28%, rgba(23, 26, 31, 0.35) 42%, rgba(23, 26, 31, 0.68) 56%,
+    rgba(23, 26, 31, 0.86) 70%, rgba(23, 26, 31, 0.96) 85%, #171a1f 100%);
+}
+.hero-color .card-media {
+  background:
+    radial-gradient(120% 90% at 85% 0%, color-mix(in srgb, var(--ev) 92%, #fff 8%) 0%, transparent 60%),
+    linear-gradient(160deg, var(--ev) 0%, color-mix(in srgb, var(--ev) 62%, #101216) 45%, #171a1f 100%);
+}
+.hero-color .card-media::after {
+  background: linear-gradient(to bottom, rgba(23, 26, 31, 0) 0%, rgba(23, 26, 31, 0.15) 35%, rgba(23, 26, 31, 0.6) 62%, rgba(23, 26, 31, 0.9) 85%, #171a1f 100%);
+}
+.hero-flag .card-media::after {
+  background: linear-gradient(to bottom,
+    rgba(23, 26, 31, 0) 0%, rgba(23, 26, 31, 0.1) 22%, rgba(23, 26, 31, 0.55) 40%, rgba(23, 26, 31, 0.85) 56%,
+    rgba(23, 26, 31, 0.96) 72%, #171a1f 100%);
+}
+.hero-tools { position: absolute; top: 14px; right: 14px; z-index: 4; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.hero-row { display: flex; gap: 8px; }
+.hero-btn {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  background: rgba(14, 16, 20, 0.62);
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+.hero-btn.sq { border-radius: 11px; width: 38px; height: 38px; }
+.hero-btn:hover { background: rgba(14, 16, 20, 0.82); }
+.hero-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.hero-text { position: relative; z-index: 1; display: flex; align-items: flex-end; gap: 22px; }
+.hero-main { flex: 1; min-width: 0; }
+.card-layer { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.card-layer .card-mark { width: 22px; height: 22px; stroke-width: 2; color: var(--ev); }
+.card-layer-sep { width: 1px; height: 20px; background: currentColor; opacity: 0.3; }
+.ev-card h3 { margin: 0; font-size: 28px; line-height: 1.15; font-weight: 750; letter-spacing: -0.01em; word-break: break-word; }
+.card-when { margin: 6px 0 0; font-size: 17px; font-weight: 650; }
+.card-span { display: block; width: min(210px, 75%); height: 14px; margin: 14px 0 4px; overflow: visible; }
+.card-facts { list-style: none; margin: 0 0 4px; padding: 4px 0 4px 22px; border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; font-size: 16px; font-weight: 500; white-space: nowrap; }
+.card-facts li { display: flex; align-items: center; gap: 10px; }
+.card-facts svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pop-dark .card-stage h3, .pop-dark .card-when, .pop-dark .card-layer, .pop-dark .card-facts { text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5); }
+.card-body { position: relative; z-index: 1; padding: 14px 22px 6px 28px; }
+.card-body:empty { display: none; }
+.card-body .tags, .card-body .card-photos, .card-body .card-links, .card-body .notes, .card-body .card-related { margin-left: 0; }
+.card-body .card-place { margin: 0 0 12px; }
+.card-body .tags.who { margin-top: 0; }
+.card-actions { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 22px 0 28px; padding: 14px 0 18px; border-top: 1px solid var(--border); }
+.card-more {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: 34px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--muted);
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.card-more:hover { background: rgba(255, 255, 255, 0.18); color: var(--text); }
+.card-more.gone { opacity: 0; pointer-events: none; }
+.card-more svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.card-actions .btn { height: 46px; padding: 0 20px; border-radius: 13px; font-size: 16px; font-weight: 600; gap: 10px; }
+.card-actions .btn svg { width: 20px; height: 20px; }
+.card-actions .btn.ghost.danger { padding: 0 12px; margin-left: -12px; }
+.card-actions .btn.outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+.card-actions .btn.outline:hover { background: var(--hover); }
+/* Choosing the card's photo. */
+.cover-pick {
+  position: absolute;
+  top: 64px;
+  right: 64px;
+  z-index: 6;
+  width: 250px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.cover-pick-h { margin: 0; font-size: 13px; font-weight: 700; }
+.cover-pick-note { margin: 0; font-size: 13px; color: var(--muted); }
+.cover-pick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; width: 100%; max-height: 180px; overflow-y: auto; scrollbar-width: none; }
+.cover-pick-grid button { aspect-ratio: 1; padding: 0; border: 2px solid transparent; border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--panel-2); }
+.cover-pick-grid button.on { border-color: var(--accent); }
+.cover-pick-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+@media (max-width: 500px) {
+  .hero-text { flex-direction: column; align-items: stretch; gap: 12px; }
+  .card-facts { flex-direction: row; flex-wrap: wrap; border-left: 0; padding-left: 0; }
+}
 .big-dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 4px; flex: none; }
-/* A memory card leads with its layer's icon: a round dot only ever means a color code. */
-.card-head .card-mark { width: 16px; height: 16px; margin: 4px -2px 0 0; stroke-width: 2; }
-.ev-card .meta { margin: 6px 0 10px 24px; color: var(--muted); font-size: 14px; }
-.ev-card .sep { color: var(--faint); margin: 0 2px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px 24px; }
 .tag {
   display: inline-flex;
@@ -850,19 +985,6 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .tag i { width: 9px; height: 9px; border-radius: 50%; }
 .tag .lmark { margin-left: -1px; }
 .tag.plain { color: var(--muted); padding-left: 9px; }
-.card-cover {
-  display: block;
-  width: calc(100% + 32px);
-  margin: -14px -16px 12px;
-  padding: 0;
-  border: 0;
-  height: 210px;
-  border-radius: 13px 13px 0 0;
-  overflow: hidden;
-  cursor: zoom-in;
-  background: var(--panel-2);
-}
-.card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .card-photos { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px 24px; }
 .card-photos button {
   width: 58px;
@@ -1581,3 +1703,13 @@ button.tag:hover { border-color: var(--accent); }
 }
 /* "I don’t remember" gets its own row so Skip tour and Next stay in their usual places. */
 .tour-actions [data-tour="alt"] { order: -1; flex-basis: 100%; }
+
+/* A required name or title that's still missing after Done. */
+input.invalid, .place-field.invalid .chip-input input { border-color: var(--danger) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent) !important; }
+.title-in.invalid { border-bottom-color: var(--danger) !important; }
+.title-in.invalid::placeholder, input.invalid::placeholder { color: var(--danger); }
+
+/* Small drawn flags beside places. */
+.flag-ico { width: 21px; height: 14px; border-radius: 2.5px; vertical-align: -2px; flex: none; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); }
+.about-data { margin: 0 0 6px; font-size: 12px; color: var(--faint); }
+.card-more[hidden] { display: none; }

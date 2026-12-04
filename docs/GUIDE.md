@@ -25,7 +25,7 @@ The browser version uses the `data` folder next to `server.js`. In both:
 
 Everything stays on this computer. The server only accepts connections from this machine.
 
-**To back up everything, use ⋯ → Back up everything.** It downloads one `.zip` file with your timeline and all your photos. **⋯ → Restore from backup…** puts it all back (on this computer or a new one). Copying the whole `data` folder works too.
+**To back up everything, use ⋯ → Settings → Back up everything.** It downloads one `.zip` file with your timeline and all your photos. **Settings → Restore from backup…** puts it all back (on this computer or a new one). Copying the whole `data` folder works too.
 
 > If you open `public/index.html` directly instead of using `Start LifeLine.cmd`, memories are saved inside that browser only, and photos and the map can’t be used.
 
@@ -67,7 +67,7 @@ Everything stays on this computer. The server only accepts connections from this
 | Mark memories with a meaning | **Color codes** in the bar under the timeline: a code shows as a small dot on the memory. Click one to highlight only those memories; right-click to edit it |
 | Save something you can't date yet | Leave the year empty — it waits in **Unplaced** |
 
-Dates can be as fuzzy as your memory: a year alone is fine, month and day are optional, and you can mark dates as approximate. Memories are either **moments** (a dot, or the photo) or **periods of time** (a bar, which can be "still ongoing").
+Dates can be as fuzzy as your memory: a year alone is fine, and month and day are optional. Memories are either **moments** (a dot, or the photo) or **periods of time** (a bar, which can be "still ongoing").
 
 When you drag, the zoom decides the step: a year at a time when you're zoomed out, then a month, then a day as you zoom in. The label next to your mouse says which. Dragging a year-only memory while zoomed in gives it a month (or day). Hold a memory near the edge of the timeline to scroll further.
 

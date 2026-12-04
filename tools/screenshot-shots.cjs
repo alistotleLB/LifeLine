@@ -13,4 +13,10 @@ module.exports = [
   { name: '04-life-in-numbers', steps: async (t) => menu(t, 'stats') },
   { name: '05-snapshot', steps: async (t) => t.click('#snapBtn', { wait: 1800 }) },
   { name: '06-dark-mode', dark: true, steps: async (t) => t.key('f') },
+  // Check-only screens (taken with --out, never in the README).
+  { name: '11-country-card', check: true, dark: true, steps: async (t) => { await t.key('f'); await t.ev(`(() => { const el = [...document.querySelectorAll('#lanes [data-ev]')].find((g) => /^United Kingdom/.test(g.getAttribute('aria-label') || '')); el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 1; })()`); await t.sleep(700); } },
+  { name: '12-help-menu', check: true, steps: async (t) => { await t.click('#menuBtn'); await t.click('#menu [data-sub]'); } },
+  { name: '13-settings', check: true, steps: async (t) => menu(t, 'settings') },
+  { name: '14-title-warning', check: true, steps: async (t) => { await t.click('#addBtn', { wait: 700 }); await t.click('.ev-form [type=submit]'); } },
+  { name: '15-small-window', check: true, small: true, steps: async (t) => t.key('f') },
 ];

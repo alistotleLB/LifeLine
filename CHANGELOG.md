@@ -2,6 +2,15 @@
 
 Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last number, new features raise the middle one, and a big change, such as a new saved-file layout that older versions can't open, raises the first. 1.0.0 is the first Windows app published on GitHub.
 
+## 1.4.0 (4 December 2026)
+
+- Countries as flags: each country on your timeline is drawn as its flag, stretched along the whole bar.
+- Find more places: about 195,000 towns and regions, from El Nido to Palawan, all without the internet.
+- Lock memories in place: lock one memory or a whole layer so nothing gets dragged by accident; a small padlock shows which.
+- A new memory card: a wide card filled by your photo (or the flag, or the memory's own colour), with the dates, how long it lasted and your age. Change the photo right from the card.
+- Fewer slips: press Delete to remove the selected memory, and a memory or layer with no name is never lost.
+- General performance and stability improvements.
+
 ## 1.3.0 (30 November 2026)
 
 - Choose where your memories live: Settings shows the folder, opens it in File Explorer, and can move everything to another folder, such as OneDrive or a USB drive.

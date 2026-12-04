@@ -25,7 +25,9 @@ How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md). The README screen
 electron/            the Windows desktop app (main.cjs, preload.cjs, quiet.cjs)
 server.js            tiny local server that saves your timeline and photos
 public/              the app itself (index.html, app.js, styles.css)
-public/map/          the world map and list of towns (from Natural Earth, public domain)
+public/map/          the world map (Natural Earth, public domain) and the list of towns and regions
+                     (GeoNames cities1000, CC BY 4.0; rebuild with node tools/build-places.cjs <folder>)
+public/flags.js      the offline flag library (flags drawn stretched along a Country bar)
 tests/run.cjs        all checks (npm test)
 scripts/publish.cjs  builds and uploads a release to GitHub
 tools/               README screenshots (headless Edge)
