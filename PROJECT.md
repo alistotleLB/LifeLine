@@ -1,8 +1,28 @@
 # LifeLine: where things stand
 
-*Updated 4 December 2026*
+*Updated 6 December 2026*
 
 ## Now
+
+- **Version 1.6.0, 6 Dec 2026: a lighter Undo that remembers, plus the technical audit fixes. Not committed or released yet.** (The audit fixes were first numbered 1.5.2; that was never released, so they go out in 1.6.0.)
+  - **Undo, Ali's choice of A, B and E** (he turned down Undo/Redo buttons and an "earlier versions" list for now):
+    - **A:** each step keeps only what it changed. At 5,000 memories, 100 steps take about 104 KB instead of 378 MB. A change takes 4 ms to record and an undo about 70 ms.
+    - **B:** an undo or redo brings the memory it changed into view and makes it glow for a moment. The message says where a moved memory is now.
+    - **E:** the history is saved in `undo-history.json` next to the timeline, so Ctrl+Z works after reopening.
+    - Codex (Astra) reviewed it; its real points were fixed: undo no longer tidies away people or cuts chapter notes; a damaged history can't lose a memory; the history file always matches the timeline's version; the server refuses a history from a window that has fallen behind; a cancelled form edit doesn't join the step before it.
+    - Found on the way: chapter notes longer than 4,000 characters were cut on every load. Fixed.
+    - New `undo` test.
+    - Note for Ali: after Start over, the old timeline stays in the undo history (so Undo can bring it back) until 100 newer steps push it out, as it does in the daily backups for 30 days.
+- **The audit fixes (first numbered 1.5.2):** The first full technical audit (two Opus helpers plus my own review of the server, desktop shell and scripts; report in the session) found one serious hole and a list of smaller problems. All are fixed:
+  - **Security:** a shared timeline could hide a script in its ids, which then ran inside LifeLine on every start (reproduced). The loader now replaces unsafe or repeated ids, and the server sends a strict Content-Security-Policy. The desktop app only moves memories to a folder you actually picked, and refuses page permissions except copying to the clipboard.
+  - **Loading:** a file the server can't read shows "couldn't be opened" instead of a fresh Welcome. Bad dates are dropped. A numeric `updatedAt` no longer causes a false "Changed in another window".
+  - **Backups** hold only photos still in use.
+  - **Saving:** a refused file swap is retried instead of written in place.
+  - **Smaller fixes:** photo import and map dialogs closed mid-way, an interrupted zoom that could hang the tour, a drag stuck to the mouse after Alt-Tab, place search (now top 8, towns from the second letter), a stalled update download, the close-time save in the browser version, leftover code.
+  - **Speed:** only rows near the view are drawn, and the Whole life strip is reused. Measured with the demo plus made-up memories: a scroll step at 1,075 memories went from 28 ms to 13 ms, and at 5,075 from 160 ms to 35 ms.
+  - **Tests:** new `safety` check (crafted file, unreadable file, nothing blocked by the policy, lost mouse release); server check covers the policy, numeric stamps and backups leaving out unused photos. Tests 8/8, and the new checks fail on 1.5.1's code.
+  - Codex (Astra) reviewed the fixes; its real points were fixed too: the close-time save sends both the confirmed and the on-its-way version (the server accepts either), a failed daily copy no longer fails the save, closing during a photo import asks first, each file write has its own temporary file, a refresh never replaces a newer save, a stalled update says "couldn't check", the moved-to folder must match the pick exactly, Tab draws the next memory before moving to it, and dates like 2020-00 are dropped.
+  - Not done: Windows log-off with a change not yet saved (the page saves 120 ms after each change, so only a change in the last instant could be lost). Undo still keeps up to 100 full copies of the timeline.
 
 - **Version 1.5.1 RELEASED 4 Dec 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.5.1), fix-only, so What's new is the one general line. Tests 7/7; the published latest.yml sha512 matches the installer. Ali saw the old fade in his installed 1.5.0, which is why this went out. Not checked: an installed copy offering the update. What it changed: the dark fade behind a country's name on its flag is much smoother: it stays even under the words, then eases out along a cosine curve over a long stretch (at least 110 px), with no visible edge.
 

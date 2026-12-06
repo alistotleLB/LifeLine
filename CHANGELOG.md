@@ -2,6 +2,14 @@
 
 Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last number, new features raise the middle one, and a big change, such as a new saved-file layout that older versions can't open, raises the first. 1.0.0 is the first Windows app published on GitHub.
 
+## 1.6.0 (6 December 2026)
+
+- Undo remembers: Ctrl+Z still works after you close LifeLine and open it again.
+- See what Undo did: the memory it changed comes into view and glows for a moment.
+- Faster with a long life: scrolling, zooming and searching stay smooth with thousands of memories.
+- Safer backups: a backup holds only the photos your timeline still uses, and a timeline someone sends you can never run anything inside LifeLine.
+- General performance and stability improvements.
+
 ## 1.5.1 (4 December 2026)
 
 - General performance and stability improvements.

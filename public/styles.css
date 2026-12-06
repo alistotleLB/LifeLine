@@ -329,7 +329,6 @@ kbd {
 .lmark.sm.emo { font-size: 12px; }
 .lmark.sm.ldot { width: 9px; height: 9px; margin: 0; }
 .list .cdot { width: 10px; height: 10px; margin: 0 4px; border-radius: 50%; flex: none; }
-.list .chbar { width: 14px; height: 6px; margin: 0 2px; border-radius: 3px; flex: none; }
 .list .name small { display: block; font-size: 12px; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; }
 .list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .list .count { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -514,6 +513,13 @@ svg text { font-family: var(--font); }
 #lanes .ev:hover .flag-words, #lanes .ev:focus-visible .flag-words, #lanes .flag-label.on .flag-words { transform: none; }
 @media (prefers-reduced-motion: reduce) { #lanes .flag-label, #lanes .flag-words { transition: none; } }
 #lanes .ev.dragging .shape { filter: brightness(1.08) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.32)); }
+/* What an undo or redo just changed: a glow that fades, so you can see where it happened. */
+#lanes .ev.flash .shape { animation: undo-glow 1.7s ease-out forwards; }
+@keyframes undo-glow {
+  0%, 45% { filter: drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 7px var(--accent)); }
+  100% { filter: none; }
+}
+@media (prefers-reduced-motion: reduce) { #lanes .ev.flash .shape { animation: none; filter: drop-shadow(0 0 3px var(--accent)); } }
 #lanes .edge { cursor: ew-resize; }
 #lanes .edge-grip { opacity: 0; transition: opacity 0.12s; }
 #lanes .ev:hover .edge-grip { opacity: 0.7; }
@@ -975,7 +981,6 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
   .hero-text { flex-direction: column; align-items: stretch; gap: 12px; }
   .card-facts { flex-direction: row; flex-wrap: wrap; border-left: 0; padding-left: 0; }
 }
-.big-dot { width: 14px; height: 14px; border-radius: 50%; margin-top: 4px; flex: none; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px 24px; }
 .tag {
   display: inline-flex;

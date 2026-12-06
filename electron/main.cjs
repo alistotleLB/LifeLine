@@ -144,6 +144,9 @@ async function boot() {
   win.webContents.on('will-redirect', guard);
   // The page's "leave site?" prompt: the app has already waited for the save (see 'close').
   win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
+  // The page never needs the camera, microphone, location or notifications; only copying a
+  // snapshot to the clipboard is allowed.
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'clipboard-sanitized-write'));
 
   win.once('ready-to-show', () => quiet.showWindow(win));
   win.on('close', (e) => {
@@ -203,11 +206,17 @@ let storageBusy = false;
 function setUpStorage() {
   const fromSender = (e) => win && e.sender === win.webContents;
   const appDirs = app.isPackaged ? [path.dirname(process.execPath), process.resourcesPath] : [];
-  const describe = (target) => ({
-    target,
-    existing: storage.timelineInfo(target),
-    problem: storage.problemWith(target, { current: folderMissing ? null : folder.dataDir, appDirs }),
-  });
+  // Only a folder the user actually picked (or the standard one) can be applied, so nothing
+  // running in the page can make LifeLine copy the memories somewhere else.
+  const offered = new Set();
+  const describe = (target) => {
+    offered.add(path.resolve(target));
+    return {
+      target,
+      existing: storage.timelineInfo(target),
+      problem: storage.problemWith(target, { current: folderMissing ? null : folder.dataDir, appDirs }),
+    };
+  };
   ipcMain.handle('storage-get', (e) =>
     fromSender(e) ? { dataDir: folder.dataDir, custom: folder.custom, defaultDir: storage.defaultDir(USER_DATA), missing: folderMissing } : null,
   );
@@ -227,6 +236,7 @@ function setUpStorage() {
   // mode: 'move' | 'replace' | 'use'. Saves first, copies and checks, then restarts LifeLine on the new folder.
   ipcMain.handle('storage-apply', async (e, { target, mode }) => {
     if (!fromSender(e) || storageBusy || typeof target !== 'string' || !['move', 'replace', 'use'].includes(mode)) return { error: 'Not now.' };
+    if (!offered.has(path.resolve(target))) return { error: 'Choose the folder again.' };
     const d = describe(target);
     if (d.problem) return { error: d.problem };
     if (folderMissing && mode !== 'use') return { error: 'Not now.' };
@@ -272,12 +282,20 @@ function restart() {
 // The page shows this state in About and Settings, and a toast when an update is ready.
 let update = { status: 'dev' };
 let autoUpdater = null;
+let updateChangedAt = 0;
 function setUpdate(next) {
   update = { ...next };
+  updateChangedAt = Date.now();
   if (win && !win.isDestroyed()) win.webContents.send('update-state', update);
 }
 function checkForUpdates() {
-  if (!autoUpdater || update.status === 'downloading' || update.status === 'ready') return;
+  if (!autoUpdater || update.status === 'ready') return;
+  if (update.status === 'downloading') {
+    // A download that has gone quiet for 30 minutes has stalled. Say so (About then offers
+    // "Check for updates"), rather than show "Downloading" for ever.
+    if (Date.now() - updateChangedAt > 30 * 60 * 1000) setUpdate({ status: 'error' });
+    return;
+  }
   setUpdate({ status: 'checking' });
   autoUpdater
     .checkForUpdates()

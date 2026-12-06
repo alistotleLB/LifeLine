@@ -281,6 +281,30 @@
     const d = new Date();
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   }
+  // A stored date LifeLine can draw: a real year (1800 to 2200), month and day, or '' when it isn't one.
+  function cleanD(v) {
+    const p = parseD(v);
+    const m = /^\d{4}(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/.exec(String(v || ''));
+    if (!p || !m || p.y < 1800 || p.y > 2200 || (m[1] !== undefined && (p.m < 1 || p.m > 12)) || (m[2] !== undefined && p.d < 1)) return '';
+    if (p.d && new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDate() !== p.d) return '';
+    return String(v);
+  }
+  // Ids go into the page's markup, so only plain ones are kept. Anything else, or a repeat,
+  // gets a new id; fix.ref(old) gives the id that replaced an old one, for links between lists.
+  const ID_OK = /^[A-Za-z0-9_-]{1,64}$/;
+  function idFixer() {
+    const seen = new Set();
+    const map = new Map();
+    const fix = (raw) => {
+      const s = raw == null ? '' : String(raw);
+      const id = ID_OK.test(s) && !seen.has(s) ? s : uid();
+      seen.add(id);
+      if (s && !map.has(s)) map.set(s, id);
+      return id;
+    };
+    fix.ref = (raw) => (raw == null ? null : map.get(String(raw)) ?? null);
+    return fix;
+  }
   const yearOrNull = (v) => {
     const n = parseInt(v, 10);
     return n >= 1800 && n <= 2200 ? n : null;
@@ -304,6 +328,9 @@
     multi: new Set(), // memories picked with Shift + click (or a Shift + drag box)
     tq: null, // the time you searched for ("2011", "age 15"), as { a, b, label }
     filter: null, // { type: 'person' | 'tag', id } — highlights only those memories
+    keepEv: null, // a memory being brought into view: always drawn, even far down a long timeline
+    importing: false, // photos are being uploaded and turned into memories
+    flash: null, // memories an undo or redo just changed: they glow for a moment
   };
 
   const chapterById = (id) => S.data.chapters.find((c) => c.id === id);
@@ -324,6 +351,10 @@
     const n = new Map();
     for (const ev of S.data.events) for (const id of ev.people || []) n.set(id, (n.get(id) || 0) + 1);
     return n;
+  }
+  function peopleWithMemories() {
+    const n = personCounts();
+    return S.data.people.filter((p) => n.get(p.id));
   }
   // "Known since 2009 · 17 years" — from the first and last memories with someone.
   function personSpan(id) {
@@ -360,7 +391,7 @@
     const st = d.settings && typeof d.settings === 'object' ? d.settings : {};
     out.settings = {
       name: String(st.name || '').slice(0, 60),
-      birth: parseD(st.birth) ? String(st.birth) : '',
+      birth: cleanD(st.birth),
       theme: ['auto', 'light', 'dark'].includes(st.theme) ? st.theme : 'auto',
       startYear: yearOrNull(st.startYear),
       endYear: yearOrNull(st.endYear),
@@ -370,15 +401,20 @@
     if (typeof st.tourDone === 'boolean') out.settings.tourDone = st.tourDone;
     // The last version whose What's new was shown (or skipped on a fresh start).
     if (/^\d+\.\d+\.\d+$/.test(st.seenVersion || '')) out.settings.seenVersion = st.seenVersion;
+    const layerId = idFixer();
+    const colorId = idFixer();
+    const chapterId = idFixer();
+    const personId = idFixer();
+    const eventId = idFixer();
     if (Array.isArray(d.layers)) {
       out.layers = d.layers
         .filter((l) => l && typeof l === 'object')
         .map((l) => ({
-          id: String(l.id || uid()),
+          id: layerId(l.id),
           name: String(l.name || 'Layer').slice(0, 60),
           icon: String(l.icon || '').slice(0, 8),
           // The built-in line icon. Files made before this field existed get one matched from their emoji or name.
-          glyph: GLYPHS[l.glyph] ? l.glyph : l.glyph === undefined ? guessGlyph(l.icon, l.name) : '',
+          glyph: Object.hasOwn(GLYPHS, l.glyph) ? l.glyph : l.glyph === undefined ? guessGlyph(l.icon, l.name) : '',
           color: isHex(l.color) ? l.color : '#7d8796',
           kind: l.kind === 'period' ? 'period' : 'moment',
           // A layer of countries: each memory on it is a country, picked from the map's list.
@@ -394,68 +430,68 @@
     if (Array.isArray(d.colors)) {
       out.colors = d.colors
         .filter((c) => c && typeof c === 'object')
-        .map((c) => ({ id: String(c.id || uid()), name: String(c.name || 'Color').slice(0, 40), hex: isHex(c.hex) ? c.hex : '#7d8796' }));
+        .map((c) => ({ id: colorId(c.id), name: String(c.name || 'Color').slice(0, 40), hex: isHex(c.hex) ? c.hex : '#7d8796' }));
     }
     out.chapters = (Array.isArray(d.chapters) ? d.chapters : [])
-      .filter((c) => c && typeof c === 'object' && parseD(c.start))
+      .filter((c) => c && typeof c === 'object' && cleanD(c.start))
       .map((c) => {
-        const end = parseD(c.end) && dEnd(String(c.end)) > dStart(String(c.start)) ? String(c.end) : '';
+        const end = cleanD(c.end) && dEnd(String(c.end)) > dStart(String(c.start)) ? String(c.end) : '';
         return {
-          id: String(c.id || uid()),
+          id: chapterId(c.id),
           name: String(c.name || 'Chapter').slice(0, 80),
           start: String(c.start),
           end,
           ongoing: !end && !!c.ongoing,
           color: isHex(c.color) ? c.color : '#7b62e0',
-          notes: String(c.notes || '').slice(0, 4000),
+          notes: String(c.notes || ''),
         };
       });
     out.people = (Array.isArray(d.people) ? d.people : [])
       .filter((p) => p && typeof p === 'object' && String(p.name || '').trim())
-      .map((p) => ({ id: String(p.id || uid()), name: String(p.name).trim().slice(0, 60) }));
-    const personIds = new Set(out.people.map((p) => p.id));
-    const layerIds = new Set(out.layers.map((l) => l.id));
+      .map((p) => ({ id: personId(p.id), name: String(p.name).trim().slice(0, 60) }));
     out.events = d.events
       .filter((e) => e && typeof e === 'object')
       .map((e) => {
-        const start = parseD(e.start) ? String(e.start) : '';
-        const end = start && parseD(e.end) ? String(e.end) : '';
+        const start = cleanD(e.start);
+        const end = start && cleanD(e.end) && dEnd(String(e.end)) > dStart(start) ? String(e.end) : '';
+        const photoId = idFixer();
         const photos = (Array.isArray(e.photos) ? e.photos : [])
           .filter((p) => p && PHOTO_NAME.test(p.file) && PHOTO_NAME.test(p.thumb))
-          .map((p) => ({ id: String(p.id || uid()), file: p.file, thumb: p.thumb, w: Number(p.w) || 0, h: Number(p.h) || 0 }));
+          .map((p) => ({ id: photoId(p.id), file: p.file, thumb: p.thumb, w: Number(p.w) || 0, h: Number(p.h) || 0 }));
+        const cover = photoId.ref(e.cover);
         const links = (Array.isArray(e.links) ? e.links : [])
           .map((l) => ({ url: cleanUrl(l && l.url), label: String((l && l.label) || '').slice(0, 120) }))
           .filter((l) => l.url);
         return {
-          id: String(e.id || uid()),
-          layerId: layerIds.has(String(e.layerId)) ? String(e.layerId) : out.layers[0].id,
+          id: eventId(e.id),
+          layerId: layerId.ref(e.layerId) || out.layers[0].id,
           title: String(e.title || 'Untitled').slice(0, 200),
           start,
           end,
           ongoing: !!start && !!e.ongoing && !end,
           approx: !!start && !!e.approx, // kept from older files, no longer shown or offered
           locked: !!e.locked, // can't be dragged
-          colorId: e.colorId ? String(e.colorId) : null,
+          colorId: colorId.ref(e.colorId),
           hex: isHex(e.hex) ? e.hex : null,
           notes: String(e.notes || ''),
           photos,
-          cover: photos.some((p) => p.id === e.cover) ? String(e.cover) : null,
+          cover: photos.some((p) => p.id === cover) ? cover : null,
           noCover: !!e.noCover && photos.length > 0, // the card and bar show no photo (a country shows its flag)
           links,
-          people: [...new Set((Array.isArray(e.people) ? e.people : []).map(String))].filter((id) => personIds.has(id)),
+          people: [...new Set((Array.isArray(e.people) ? e.people : []).map(personId.ref).filter(Boolean))],
           tags: cleanTags(e.tags),
-          related: [...new Set((Array.isArray(e.related) ? e.related : []).map(String))],
+          related: Array.isArray(e.related) ? e.related : [],
           place: cleanPlace(e.place),
-          createdAt: e.createdAt || nowIso(),
-          updatedAt: e.updatedAt || nowIso(),
+          createdAt: typeof e.createdAt === 'string' ? e.createdAt : nowIso(),
+          updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : nowIso(),
         };
       });
-    const eventIds = new Set(out.events.map((e) => e.id));
-    for (const e of out.events) e.related = e.related.filter((id) => id !== e.id && eventIds.has(id));
+    for (const e of out.events) e.related = [...new Set(e.related.map(eventId.ref).filter((id) => id && id !== e.id))];
     const usedPeople = new Set(out.events.flatMap((e) => e.people));
     out.people = out.people.filter((p) => usedPeople.has(p.id)); // nobody left who isn't in a memory
-    out.createdAt = d.createdAt || out.createdAt;
-    out.updatedAt = d.updatedAt || out.updatedAt;
+    if (typeof d.createdAt === 'string' && d.createdAt) out.createdAt = d.createdAt;
+    // Compared as text with the server's copy to spot a save from another window.
+    if (d.updatedAt != null && d.updatedAt !== '') out.updatedAt = String(d.updatedAt);
     return out;
   }
 
@@ -523,7 +559,6 @@
     return c.ongoing ? `${y1}–now` : y1 === y2 ? String(y1) : `${y1}–${y2}`;
   }
   const sortedChapters = () => [...S.data.chapters].sort((p, q) => dStart(p.start) - dStart(q.start));
-  const eventsIn = (r) => S.data.events.filter((ev) => overlaps(ev, r));
 
   function birthMs() {
     return parseD(S.data.settings.birth) ? dStart(S.data.settings.birth) : null;
@@ -745,8 +780,14 @@
           try {
             return JSON.parse(txt);
           } catch {
-            throw new Error('Your saved timeline file (data/lifeline.json) could not be read.');
+            throw new Error('Your saved timeline file (lifeline.json) could not be read.');
           }
+        }
+        // The server is there but couldn't read the file (locked by another program, for example).
+        // Never fall back to an empty timeline in this browser: that looks as if everything is gone.
+        if (r && r.status !== 404) {
+          this.mode = 'server';
+          throw new Error(`LifeLine couldn’t read your saved timeline just now (error ${r.status}). Close LifeLine and open it again in a minute.`);
         }
       }
       this.mode = 'local';
@@ -777,6 +818,7 @@
       this.saving = true;
       this.dirty = false;
       const stamp = S.data.updatedAt;
+      this.pending = stamp; // the version the server will hold once this save lands
       const json = JSON.stringify(S.data);
       let conflict = false;
       try {
@@ -842,10 +884,16 @@
       clearTimeout(this.timer);
       const json = JSON.stringify(S.data);
       if (this.mode !== 'server') {
-        if (lsSet(LS_DATA, json)) this.dirty = false;
+        if (lsSet(LS_DATA, json)) {
+          this.dirty = false;
+          this.base = S.data.updatedAt;
+        }
         return;
       }
-      const url = `api/data?base=${encodeURIComponent(this.base || '')}`;
+      // A save still on its way may or may not have replaced the server's copy by the time this
+      // one arrives, so either version counts as "not changed by another window".
+      const bases = this.saving ? [this.base, this.pending] : [this.base];
+      const url = `api/data?${bases.map((b) => `base=${encodeURIComponent(b || '')}`).join('&')}`;
       if (navigator.sendBeacon && navigator.sendBeacon(url, new Blob([json], { type: 'application/json' }))) {
         this.base = S.data.updatedAt;
         this.dirty = false;
@@ -856,14 +904,18 @@
     async refresh() {
       if (this.mode !== 'server' || this.dirty || this.saving || this.blocked) return;
       if (!pop.hidden || !modal.hidden || S.evDrag) return; // you're in the middle of something
+      const before = this.base;
       try {
         const r = await fetch('api/data', { cache: 'no-store' });
         if (!r.ok || r.status === 204) return;
         const raw = await r.json();
-        if ((raw.updatedAt || '') === this.base || this.dirty || !pop.hidden || S.evDrag) return;
+        // A save from this window that landed meanwhile is newer than what was just read.
+        if (this.base !== before) return;
+        if (String(raw.updatedAt ?? '') === this.base || this.dirty || this.saving || !pop.hidden || !modal.hidden || S.evDrag) return;
         S.data = normalize(raw);
-        this.base = raw.updatedAt || '';
-        histReset(); // another window changed it: older steps no longer apply
+        this.base = String(raw.updatedAt ?? '');
+        histReset(); // another window changed it: older steps no longer apply…
+        HistFile.load(3); // …but that window's own history, saved with its version, does
         applyTheme();
         renderAll();
       } catch {
@@ -925,52 +977,187 @@
   function commit(label = 'Change', group = null) {
     S.data.updatedAt = nowIso();
     histRecord(label, group);
+    HistFile.changed(); // even with nothing to undo: the history must match the new version
     Store.schedule();
     renderAll();
   }
 
   // ═══════════════════════════════════════════════════════════ undo & redo
-  // Every change can be undone (Ctrl+Z) and redone (Ctrl+Y), many steps back.
+  // Every change can be undone (Ctrl+Z) and redone (Ctrl+Y), many steps back, even after LifeLine
+  // was closed (HistFile). A step keeps only what it changed: each memory, layer, chapter, person
+  // and color code is a record, kept as JSON text, and a step holds those records before and after.
   const HIST_MAX = 100;
+  const LISTS = ['layers', 'colors', 'chapters', 'people', 'events'];
   const Hist = { past: [], future: [], cur: null, group: null };
-  const stateOf = () => JSON.stringify({ ...S.data, updatedAt: '' });
+
+  // The timeline cut into records: { top, settings, lists: { events: { ids, rec: Map(id → JSON) }, … } }.
+  function snap(d) {
+    const top = {};
+    for (const k of Object.keys(d)) if (k !== 'settings' && k !== 'updatedAt' && !LISTS.includes(k)) top[k] = d[k];
+    const lists = {};
+    for (const k of LISTS) {
+      const ids = [];
+      const rec = new Map();
+      for (const r of Array.isArray(d[k]) ? d[k] : []) {
+        let id = String(r && r.id);
+        while (rec.has(id)) id += '+'; // ids are unique, but a record is never lost if one isn't
+        ids.push(id);
+        rec.set(id, JSON.stringify(r));
+      }
+      lists[k] = { ids, rec };
+    }
+    return { top: JSON.stringify(top), settings: JSON.stringify(d.settings || {}), lists };
+  }
+  const copySnap = (s) => ({ top: s.top, settings: s.settings, lists: Object.fromEntries(LISTS.map((k) => [k, { ids: s.lists[k].ids.slice(), rec: new Map(s.lists[k].rec) }])) });
+  function unsnap(s) {
+    const d = JSON.parse(s.top);
+    d.settings = JSON.parse(s.settings);
+    for (const k of LISTS) d[k] = s.lists[k].ids.map((id) => JSON.parse(s.lists[k].rec.get(id)));
+    return d;
+  }
+  // What changed from a to b, or null when nothing did. Per list, ch holds
+  // [id, before, after, place before, place after] (null and -1 = not there), and order holds
+  // both orders, only when records the two share swapped places.
+  function diffSnaps(a, b) {
+    const d = { lists: {} };
+    let any = false;
+    if (a.top !== b.top) (d.top = [a.top, b.top]), (any = true);
+    if (a.settings !== b.settings) (d.settings = [a.settings, b.settings]), (any = true);
+    for (const k of LISTS) {
+      const A = a.lists[k];
+      const B = b.lists[k];
+      const ch = [];
+      let atB = null; // where each record sits in b, worked out only when needed
+      const placeInB = (id) => {
+        if (!atB) atB = new Map(B.ids.map((x, i) => [x, i]));
+        return atB.get(id);
+      };
+      A.ids.forEach((id, i) => {
+        const s = A.rec.get(id);
+        const t = B.rec.get(id);
+        if (t !== s) ch.push([id, s, t ?? null, i, t == null ? -1 : placeInB(id)]);
+      });
+      for (const id of B.ids) if (!A.rec.has(id)) ch.push([id, null, B.rec.get(id), -1, placeInB(id)]);
+      const keptA = A.ids.filter((id) => B.rec.has(id));
+      const keptB = B.ids.filter((id) => A.rec.has(id));
+      const moved = keptA.length !== keptB.length || keptA.some((id, i) => id !== keptB[i]);
+      if (ch.length || moved) {
+        d.lists[k] = moved ? { ch, order: [A.ids.slice(), B.ids.slice()] } : { ch };
+        any = true;
+      }
+    }
+    return any ? d : null;
+  }
+  // Moves snapshot s along step d: back to how it was before (back = true), or forward again.
+  function applyDiff(s, d, back) {
+    const v = back ? 1 : 2; // where each record's wanted text is
+    const was = back ? 2 : 1;
+    const place = back ? 3 : 4;
+    if (d.top) s.top = d.top[back ? 0 : 1];
+    if (d.settings) s.settings = d.settings[back ? 0 : 1];
+    for (const k of Object.keys(d.lists)) {
+      const list = s.lists[k];
+      const L = d.lists[k];
+      if (!list) continue;
+      for (const c of L.ch) {
+        if (c[v] == null) list.rec.delete(c[0]);
+        else list.rec.set(c[0], c[v]);
+      }
+      let ids;
+      if (L.order) ids = L.order[back ? 0 : 1].slice();
+      else {
+        // Take out the records that go, then put back the ones that return, each at its place.
+        const gone = new Set(L.ch.filter((c) => c[v] == null).map((c) => c[0]));
+        ids = list.ids.filter((id) => !gone.has(id));
+        const come = L.ch.filter((c) => c[v] != null && c[was] == null).sort((x, y) => x[place] - y[place]);
+        for (const c of come) ids.splice(c[place], 0, c[0]);
+      }
+      // Every record exactly once: a step that doesn't fit (a damaged history file) is refused
+      // rather than allowed to lose a memory.
+      if (ids.length !== list.rec.size || new Set(ids).size !== ids.length || ids.some((id) => !list.rec.has(id))) throw new Error('this step no longer fits');
+      list.ids = ids;
+    }
+    return s;
+  }
+  // Ids go into the page's markup: a step may only bring back plain ones (see idFixer).
+  function idsSafe(d) {
+    const ok = (v) => v == null || v === '' || ID_OK.test(String(v));
+    for (const k of LISTS) for (const r of d[k]) if (!r || !ID_OK.test(String(r.id))) return false;
+    for (const e of d.events) {
+      if (!ok(e.layerId) || !ok(e.colorId) || !ok(e.cover)) return false;
+      if (![...(e.people || []), ...(e.related || [])].every(ok)) return false;
+      if (!(e.photos || []).every((p) => p && ID_OK.test(String(p.id)) && PHOTO_NAME.test(p.file) && PHOTO_NAME.test(p.thumb))) return false;
+    }
+    return true;
+  }
+
   function histReset() {
     Hist.past = [];
     Hist.future = [];
-    Hist.cur = S.data ? stateOf() : null;
+    Hist.cur = S.data ? snap(S.data) : null;
     Hist.group = null;
+  }
+  // A change that isn't an Undo step (the tour finished, What's new seen): keep the history in step.
+  function histSync() {
+    if (Hist.cur) Hist.cur = snap(S.data);
+    HistFile.changed(); // the timeline's version moved on: the history must say so too
   }
   function histRecord(label, group) {
     if (Hist.cur == null) return histReset();
-    const now = stateOf();
-    if (now === Hist.cur) return;
+    const now = snap(S.data);
+    const d = diffSnaps(Hist.cur, now);
+    if (!d) return;
     const last = Hist.past[Hist.past.length - 1];
-    if (group && Hist.group === group && last) {
-      if (last.state === now) Hist.past.pop(); // the step undid itself (a new memory discarded, say)
-      else last.label = label;
+    let whole;
+    try {
+      // Still the same step (typing in a form)? It then runs from where it began to here.
+      whole = group && Hist.group === group && last ? diffSnaps(applyDiff(copySnap(Hist.cur), last.diff, true), now) : undefined;
+    } catch {
+      whole = undefined;
+    }
+    if (whole === null) {
+      Hist.past.pop(); // the step undid itself (a new memory discarded, say)
+      group = null; // so the next change doesn't join the step before it
+    } else if (whole) {
+      last.diff = whole;
+      last.label = label;
     } else {
-      Hist.past.push({ state: Hist.cur, label });
+      Hist.past.push({ label, diff: d });
       if (Hist.past.length > HIST_MAX) Hist.past.shift();
     }
     Hist.cur = now;
     Hist.future = [];
     Hist.group = group;
+    HistFile.changed();
   }
   const histBreak = () => (Hist.group = null); // the next change starts a new step
-  const canUndo = () => Hist.past.length > 0;
   const canRedo = () => Hist.future.length > 0;
-  function restoreState(json) {
+  // Puts the timeline where step e started (back) or ended. A step read from a damaged history
+  // file that doesn't fit, or would bring back an unsafe id, is refused.
+  function stepTo(e, back) {
     const tourDone = S.data.settings.tourDone; // Undo never brings the tour back
     const seenVersion = S.data.settings.seenVersion; // …or What's new
-    S.data = JSON.parse(json);
+    let data;
+    try {
+      data = unsnap(applyDiff(Hist.cur, e.diff, back));
+      if (!idsSafe(data)) throw new Error('unsafe id');
+    } catch {
+      histReset();
+      HistFile.changed();
+      toast('That step can’t be undone any more.');
+      return false;
+    }
+    S.data = data;
     if (tourDone !== undefined) S.data.settings.tourDone = tourDone;
     if (seenVersion !== undefined) S.data.settings.seenVersion = seenVersion;
     if (S.filter && S.filter.type === 'color' && !colorById(S.filter.id)) S.filter = null;
     S.multi = new Set([...S.multi].filter((id) => eventById(id)));
     S.data.updatedAt = nowIso();
+    Hist.cur = snap(S.data);
     Store.schedule();
     applyTheme();
     renderAll();
+    return true;
   }
   // Finish whatever is open first, so the step being undone is the one you just made.
   function settleForHistory() {
@@ -982,19 +1169,181 @@
     settleForHistory();
     const e = Hist.past.pop();
     if (!e) return toast('Nothing to undo');
-    Hist.future.push({ state: Hist.cur, label: e.label });
-    Hist.cur = e.state;
-    restoreState(e.state);
-    toast(`Undid: ${e.label}`, canRedo() ? { label: 'Redo', fn: redo } : null);
+    if (!stepTo(e, true)) return;
+    Hist.future.push(e);
+    HistFile.changed();
+    toast(`Undid: ${e.label}${showChange(e, true)}`, canRedo() ? { label: 'Redo', fn: redo } : null);
   }
   function redo() {
     settleForHistory();
     const e = Hist.future.pop();
     if (!e) return toast('Nothing to redo');
-    Hist.past.push({ state: Hist.cur, label: e.label });
-    Hist.cur = e.state;
-    restoreState(e.state);
-    toast(`Redid: ${e.label}`, { label: 'Undo', fn: undo });
+    if (!stepTo(e, false)) return;
+    Hist.past.push(e);
+    HistFile.changed();
+    toast(`Redid: ${e.label}${showChange(e, false)}`, { label: 'Undo', fn: undo });
+  }
+
+  // After an undo or redo, the memories it changed come into view and glow for a moment, so you
+  // can see what happened. Returns a few words for the message ("— now May 2015") when one moved.
+  let flashTimer = 0;
+  function showChange(e, back) {
+    const L = e.diff.lists.events;
+    if (!L) return '';
+    const now = back ? 1 : 2;
+    const evs = L.ch
+      .filter((c) => c[now] != null)
+      .map((c) => eventById(c[0]))
+      .filter((ev) => ev && ev.start && layerById(ev.layerId) && !layerById(ev.layerId).hidden);
+    if (!evs.length || evs.length > 50) return '';
+    S.flash = new Set(evs.map((ev) => ev.id));
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      S.flash = null;
+      requestRender();
+    }, 1800);
+    const first = evs[0];
+    const scrollTo = () => {
+      S.keepEv = first.id;
+      render();
+      const el = lanesSvg.querySelector(`[data-ev="${CSS.escape(first.id)}"]`);
+      if (!el) return;
+      const wr = lanesWrap.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      if (r.top < wr.top || r.bottom > wr.bottom) lanesWrap.scrollTop += r.top - wr.top - wr.height / 3;
+    };
+    const exs = evs.map(extent);
+    if (exs.some((x) => x.b > S.view.start && x.a < S.view.end)) scrollTo();
+    else {
+      const a = Math.min(...exs.map((x) => x.a));
+      const b = Math.max(...exs.map((x) => x.b));
+      const span = S.view.end - S.view.start;
+      const pad = (b - a) * 0.2;
+      const target = b - a < span * 0.7 ? { start: (a + b) / 2 - span / 2, end: (a + b) / 2 + span / 2 } : { start: a - pad, end: b + pad };
+      animateTo(target).then((ok) => ok && scrollTo());
+    }
+    if (evs.length === 1) {
+      const c = L.ch.find((x) => x[0] === first.id);
+      try {
+        const before = c && c[back ? 2 : 1] != null ? JSON.parse(c[back ? 2 : 1]) : null;
+        if (before && (before.start !== first.start || before.end !== first.end || !!before.ongoing !== !!first.ongoing)) return ` — now ${whenText(first)}`;
+      } catch {
+        /* the message just stays short */
+      }
+    }
+    return '';
+  }
+
+  // The history is kept next to the timeline (undo-history.json; in the browser-only mode, in this
+  // browser), so Undo still works after LifeLine was closed. It belongs to one saved version of the
+  // timeline (stamp): if the timeline was changed anywhere else since, the old steps are dropped.
+  const LS_HIST = 'lifeline.history.v1';
+  const HistFile = {
+    dirty: false,
+    busy: false,
+    timer: 0,
+    changed() {
+      this.dirty = true;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.save(), 1500);
+    },
+    // At most about 20 MB (the server takes 25): the oldest steps go first.
+    body() {
+      let past = Hist.past;
+      for (;;) {
+        const json = JSON.stringify({ version: 1, stamp: String(S.data.updatedAt ?? ''), past, future: Hist.future });
+        if (json.length < 20e6 || !past.length) return json;
+        past = past.slice(Math.ceil(past.length / 4));
+      }
+    },
+    // Saved only once the timeline itself is, so the two always match on disk.
+    ready() {
+      return !Store.blocked && Store.base === String(S.data.updatedAt ?? '');
+    },
+    async save() {
+      clearTimeout(this.timer);
+      if (!this.dirty || Store.blocked) return;
+      if (this.busy) {
+        this.timer = setTimeout(() => this.save(), 300);
+        return;
+      }
+      if (!this.ready()) {
+        this.timer = setTimeout(() => this.save(), 600);
+        return;
+      }
+      this.dirty = false;
+      const body = this.body();
+      if (Store.mode !== 'server') {
+        lsSet(LS_HIST, body); // too big for this browser: Undo then lasts until the tab is closed
+        return;
+      }
+      this.busy = true;
+      try {
+        const r = await fetch('api/history', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+        if (r.status === 409) return; // the timeline was changed elsewhere: this history no longer applies
+        if (!r.ok) throw new Error(String(r.status));
+      } catch {
+        this.dirty = true;
+        this.timer = setTimeout(() => this.save(), 5000);
+      } finally {
+        this.busy = false;
+      }
+    },
+    // Closing: save it now (the desktop app waits for this).
+    async flush() {
+      for (let i = 0; i < 20 && (this.busy || (this.dirty && !this.ready() && !Store.blocked)); i++) await new Promise((r) => setTimeout(r, 100));
+      await this.save();
+    },
+    // The browser tab is closing: the browser delivers small histories even after it has gone.
+    flushOnExit() {
+      if (!(this.dirty || this.busy) || !this.ready()) return;
+      const body = this.body();
+      if (Store.mode !== 'server') lsSet(LS_HIST, body);
+      else if (body.length < 60000 && navigator.sendBeacon) navigator.sendBeacon('api/history', new Blob([body], { type: 'application/json' }));
+    },
+    // tries: when another window has just saved, its history follows a moment later.
+    async load(tries = 0) {
+      let txt = null;
+      if (Store.mode === 'server') {
+        try {
+          const r = await fetch('api/history', { cache: 'no-store' });
+          if (r.status === 200) txt = await r.text();
+        } catch {
+          txt = null;
+        }
+      } else txt = lsGet(LS_HIST);
+      if (!txt || Store.blocked) return;
+      try {
+        const h = JSON.parse(txt);
+        if (!h || h.version !== 1) return;
+        if (String(h.stamp) !== String(S.data.updatedAt ?? '')) {
+          if (tries > 0) setTimeout(() => !Hist.past.length && !Hist.future.length && this.load(tries - 1), 2000);
+          return;
+        }
+        if (!Array.isArray(h.past) || !Array.isArray(h.future) || ![...h.past, ...h.future].every(validStep)) return;
+        if (Hist.past.length || Hist.future.length) return; // something was already changed meanwhile
+        Hist.past = h.past.slice(-HIST_MAX);
+        Hist.future = h.future.slice(-HIST_MAX);
+      } catch {
+        /* an unreadable history: start a fresh one */
+      }
+    },
+  };
+  // A step read from disk must have the shape LifeLine writes, or it isn't used at all.
+  function validStep(e) {
+    const str = (x) => typeof x === 'string';
+    const pair = (p) => Array.isArray(p) && p.length === 2 && str(p[0]) && str(p[1]);
+    const d = e && e.diff;
+    if (!e || !str(e.label) || e.label.length > 300 || !d || typeof d !== 'object' || !d.lists || typeof d.lists !== 'object') return false;
+    if ((d.top && !pair(d.top)) || (d.settings && !pair(d.settings))) return false;
+    for (const [k, L] of Object.entries(d.lists)) {
+      if (!LISTS.includes(k) || !L || !Array.isArray(L.ch)) return false;
+      for (const c of L.ch) {
+        if (!Array.isArray(c) || c.length !== 5 || !str(c[0]) || !(c[1] === null || str(c[1])) || !(c[2] === null || str(c[2])) || !Number.isInteger(c[3]) || !Number.isInteger(c[4])) return false;
+      }
+      if (L.order && !(Array.isArray(L.order) && L.order.length === 2 && L.order.every((o) => Array.isArray(o) && o.every(str)))) return false;
+    }
+    return true;
   }
   const shortName = (s) => (s.length > 40 ? `${s.slice(0, 39)}…` : s);
 
@@ -1474,7 +1823,7 @@
       // No room on the right before the edge of the screen: the label goes on the left.
       q.push(labelMarkup(it, x0 - 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1, true));
     } else {
-      q.push(labelMarkup(it, x1 + 8, cy, it.labelMax != null ? Math.min(LABEL_MAX, it.labelMax) : LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
+      q.push(labelMarkup(it, x1 + 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
     }
     // The color code sits on the bar's top-right corner.
     if (it.code) q.push(badgeMarkup(Math.max(x1 - 3, x0 + 3), top + 1, clamp(M.barH * 0.2, 3.5, 5.5), it.code, t));
@@ -1484,17 +1833,16 @@
 
   // A memory on a folded layer: a thin bar or a small dot.
   function foldedMarkup(it, cy, M, t, sel) {
-    const op = '';
     if (it.period) {
       const w = Math.max(3, it.x1 - it.x0);
       return (
         (sel ? `<rect x="${r1(it.x0 - 3)}" y="${r1(cy - 6)}" width="${r1(w + 6)}" height="12" rx="6" fill="none" stroke="${t.text}" stroke-width="2"/>` : '') +
-        `<rect class="shape" x="${r1(it.x0)}" y="${r1(cy - M.barH / 2)}" width="${r1(w)}" height="${M.barH}" rx="${M.rx}" fill="${it.color}"${op}/>`
+        `<rect class="shape" x="${r1(it.x0)}" y="${r1(cy - M.barH / 2)}" width="${r1(w)}" height="${M.barH}" rx="${M.rx}" fill="${it.color}"/>`
       );
     }
     return (
       (sel ? `<circle cx="${r1(it.x)}" cy="${cy}" r="${M.dotR + 3.5}" fill="none" stroke="${t.text}" stroke-width="2"/>` : '') +
-      `<circle class="shape" cx="${r1(it.x)}" cy="${cy}" r="${M.dotR}" fill="${it.color}" stroke="${t.panel}" stroke-width="1.5"${op}/>`
+      `<circle class="shape" cx="${r1(it.x)}" cy="${cy}" r="${M.dotR}" fill="${it.color}" stroke="${t.panel}" stroke-width="1.5"/>`
     );
   }
 
@@ -1637,7 +1985,7 @@
       const h1 = it.flip ? (it.period ? it.x1v : it.x + it.half + 3) : it.cap ? Math.max(it.o1, it.x0 + it.capW) : it.o1;
       const kb = !snapshot && cls === 'ev' ? ` tabindex="0" role="button" aria-label="${esc(`${ev.title || 'Untitled'}, ${whenText(ev)}, ${ln.layer.name} layer`)}"` : '';
       return (
-        `<g class="${cls}" data-ev="${ev.id}"${kb}${it.full ? ' data-full="1"' : ''}${it.dim ? ' opacity="0.16"' : ''}>` +
+        `<g class="${cls}${!snapshot && S.flash && S.flash.has(ev.id) ? ' flash' : ''}" data-ev="${ev.id}"${kb}${it.full ? ' data-full="1"' : ''}${it.dim ? ' opacity="0.16"' : ''}>` +
         `<rect x="${r1(h0)}" y="${r1(cy - M.rowH / 2 + 1)}" width="${r1(h1 - h0)}" height="${M.rowH - 2 + (it.cap ? ln.capH : 0)}" fill="transparent"/>` +
         shape +
         (!snapshot && it.period && cls === 'ev' && !isLocked(ev) ? edgeMarkup(it, cy, M, it.flag ? null : inkFor(it.color)) : '') +
@@ -1645,10 +1993,25 @@
       );
     };
     const visible = (it) => !(it.o1 < g - 4 || it.o0 > W + 4);
+    // On screen, only rows near the part of the timeline you can see are drawn (opts.band, in
+    // pixels from the top), so a long life stays quick. Selected and focused memories always are.
+    const band = snapshot ? null : opts.band;
+    const keep = (it) => it.ev.id === S.sel || S.multi.has(it.ev.id) || it.ev.id === S.keepEv || it.ev.id === opts.focused || !!(S.flash && S.flash.has(it.ev.id));
+    const inBand = (ln, it) => {
+      if (!band || ln.folded) return !band || (ln.y + ln.h >= band.y0 && ln.y <= band.y1);
+      const top = ln.y + LANE_PAD + it.row * ln.stride;
+      return top + ln.stride + (it.cap ? ln.capH : 0) >= band.y0 && top <= band.y1;
+    };
+    L.culled = false;
     for (const ln of L.lanes) {
       markFlips(ln, g, W);
       for (const it of ln.items) {
-        if (visible(it)) p.push(itemMarkup(ln, it, !snapshot && (S.sel === it.ev.id || S.multi.has(it.ev.id)), 'ev'));
+        if (!visible(it)) continue;
+        if (!inBand(ln, it) && !keep(it)) {
+          L.culled = true;
+          continue;
+        }
+        p.push(itemMarkup(ln, it, !snapshot && (S.sel === it.ev.id || S.multi.has(it.ev.id)), 'ev'));
       }
     }
     // The memory you're dragging, on top of everything else.
@@ -1761,13 +2124,26 @@
     }
     const xt = xOf(Date.now());
     if (xt >= g && xt <= W) p.push(`<line x1="${r1(xt)}" x2="${r1(xt)}" y1="${top - 3}" y2="${bot + 2}" stroke="${t.today}" stroke-width="1.5"/>`);
+    p.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="0" y2="${OV_H}" stroke="${t.border}"/>`);
+    const win = `<rect id="ovShadeL" y="0" height="${OV_H}" fill="${t.panel}" opacity="0.6"/>` +
+      `<rect id="ovShadeR" y="0" height="${OV_H}" fill="${t.panel}" opacity="0.6"/>` +
+      `<rect id="ovWin" y="1.5" height="${OV_H - 3}" rx="4" fill="${t.accent}" fill-opacity="0.07" stroke="${t.accent}" stroke-width="1.5"/>`;
+    return { still: p.join(''), win };
+  }
+  // The "you are here" window on the Whole life strip.
+  function placeOverviewWindow(W, g) {
+    const R = S.ovRange;
+    const xOf = (v) => g + ((v - R.start) / (R.end - R.start)) * (W - g);
     const vx0 = clamp(xOf(S.view.start), g, W);
     const vx1 = clamp(xOf(S.view.end), g, W);
-    p.push(`<rect x="${g}" y="0" width="${r1(Math.max(0, vx0 - g))}" height="${OV_H}" fill="${t.panel}" opacity="0.6"/>`);
-    p.push(`<rect x="${r1(vx1)}" y="0" width="${r1(Math.max(0, W - vx1))}" height="${OV_H}" fill="${t.panel}" opacity="0.6"/>`);
-    p.push(`<rect x="${r1(vx0)}" y="1.5" width="${r1(Math.max(3, vx1 - vx0))}" height="${OV_H - 3}" rx="4" fill="${t.accent}" fill-opacity="0.07" stroke="${t.accent}" stroke-width="1.5"/>`);
-    p.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="0" y2="${OV_H}" stroke="${t.border}"/>`);
-    return p.join('');
+    const set = (id, x, w) => {
+      const el = overviewSvg.querySelector(id);
+      el.setAttribute('x', r1(x));
+      el.setAttribute('width', r1(w));
+    };
+    set('#ovShadeL', g, Math.max(0, vx0 - g));
+    set('#ovShadeR', vx1, Math.max(0, W - vx1));
+    set('#ovWin', vx0, Math.max(3, vx1 - vx0));
   }
 
   // ═══════════════════════════════════════════════════════════ rendering
@@ -1808,6 +2184,9 @@
     }
   }
 
+  const BAND = 700; // pixels drawn above and below what you can see
+  let lanesBand = null;
+  let ovStill = '';
   function render() {
     if (!S.data || !S.view) return;
     const W = Math.max(240, lanesWrap.clientWidth);
@@ -1819,15 +2198,33 @@
     const focusedEv = lanesSvg.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.ev : null;
     setSvg(axisSvg, W, AXIS_H, axisMarkup(L, t, false));
     setSvg(chaptersSvg, W, L.ch.h, chaptersMarkup(L, t, false));
-    setSvg(lanesSvg, W, Math.max(L.height, 1), lanesMarkup(L, t));
+    const top = lanesWrap.scrollTop;
+    lanesBand = { y0: top - BAND, y1: top + lanesWrap.clientHeight + BAND };
+    setSvg(lanesSvg, W, Math.max(L.height, 1), lanesMarkup(L, t, { band: lanesBand, focused: focusedEv }));
+    if (!L.culled) lanesBand = null; // everything is drawn: scrolling needs no redraw
     if (focusedEv) {
-      const again = lanesSvg.querySelector(`[data-ev="${focusedEv}"]`);
+      const again = lanesSvg.querySelector(`[data-ev="${CSS.escape(focusedEv)}"]`);
       if (again) again.focus({ preventScroll: true });
     }
-    setSvg(overviewSvg, W, OV_H, overviewMarkup(L, t));
+    const ov = overviewMarkup(L, t);
+    if (ov.still !== ovStill || +overviewSvg.getAttribute('width') !== W || !overviewSvg.querySelector('#ovWin')) {
+      setSvg(overviewSvg, W, OV_H, ov.still + ov.win);
+      ovStill = ov.still;
+    }
+    placeOverviewWindow(W, L.g);
     $('#emptyState').hidden = L.lanes.length > 0;
     updateCursor();
   }
+  // Scrolling down a long timeline draws the next rows before they come into view.
+  lanesWrap.addEventListener(
+    'scroll',
+    () => {
+      if (!lanesBand) return;
+      const top = lanesWrap.scrollTop;
+      if (top < lanesBand.y0 + BAND / 2 || top + lanesWrap.clientHeight > lanesBand.y1 - BAND / 2) requestRender();
+    },
+    { passive: true },
+  );
 
   function renderAll() {
     renderLensBar();
@@ -2112,15 +2509,21 @@
   }
 
   let animId = 0;
+  // An animation that is cut short still settles its promise (with false), so nothing waits for ever.
+  let animDone = null;
   function stopAnim() {
     cancelAnimationFrame(animId);
     animId = 0;
+    const done = animDone;
+    animDone = null;
+    if (done) done(false);
   }
   function animateTo(target, ms = 380) {
     stopAnim();
     const from = { ...S.view };
     const t0 = performance.now();
     return new Promise((resolve) => {
+      animDone = resolve;
       const tick = (now) => {
         const k = Math.min(1, (now - t0) / ms);
         const e = 1 - (1 - k) ** 3;
@@ -2128,7 +2531,8 @@
         if (k < 1) animId = requestAnimationFrame(tick);
         else {
           animId = 0;
-          resolve();
+          animDone = null;
+          resolve(true);
         }
       };
       animId = requestAnimationFrame(tick);
@@ -2427,14 +2831,21 @@
     const id = (Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^a-z0-9]/g, '').slice(0, 20);
     let ext = PHOTO_EXT[file.type];
     let full = file;
-    if (!ext) {
-      // A format the browser can read but not show reliably: keep a JPG copy instead.
-      full = await resizeToJpeg(bmp, 3200, 0.9);
-      ext = 'jpg';
+    let thumb;
+    const w = bmp.width;
+    const h = bmp.height;
+    try {
+      if (w * h > 150e6) throw new Error('it is too big to open (over 150 megapixels)');
+      if (!ext) {
+        // A format the browser can read but not show reliably: keep a JPG copy instead.
+        full = await resizeToJpeg(bmp, 3200, 0.9);
+        ext = 'jpg';
+      }
+      thumb = await resizeToJpeg(bmp, 640, 0.85);
+    } finally {
+      if (bmp.close) bmp.close();
     }
-    const thumb = await resizeToJpeg(bmp, 640, 0.85);
-    const photo = { id, file: `${id}.${ext}`, thumb: `${id}.thumb.jpg`, w: bmp.width, h: bmp.height };
-    if (bmp.close) bmp.close();
+    const photo = { id, file: `${id}.${ext}`, thumb: `${id}.thumb.jpg`, w, h };
     await putPhoto(photo.file, full, ext === 'jpg' ? 'image/jpeg' : file.type);
     await putPhoto(photo.thumb, thumb, 'image/jpeg');
     return photo;
@@ -2807,11 +3218,24 @@
     // Accents don't matter ("Sao Paulo" finds São Paulo); a place's plain-letters name is searched too.
     const qp = ql.normalize('NFD').replace(/[̀-ͯ]/g, '');
     const pscore = (k) => (k === qp || k.startsWith(`${qp}|`) || k.endsWith(`|${qp}`) ? 0 : k.startsWith(qp) || k.includes(`|${qp}`) ? 1 : k.includes(qp) ? 2 : 9);
-    for (const c of mapData.places) {
-      if (!c[7].includes(qp)) continue;
-      const s = pscore(c[7]);
-      if (s < 9) out.push({ s, pop: c[6], place: { name: cityName(c), lat: c[4], lon: c[5], cc: c[3] }, sub: [c[8] ? 'Region' : '', c[1] !== c[0] ? c[1] : '', c[2]].filter(Boolean).join(', ') });
+    // One letter matches most of the 195,000 towns: offer countries only until there's a second.
+    // Otherwise keep just the best 8 while scanning, instead of collecting every match.
+    const best = [];
+    const worse = (a, b) => a.s - b.s || b.pop - a.pop; // > 0 when b ranks above a
+    if (qp.length > 1) {
+      for (const c of mapData.places) {
+        if (!c[7].includes(qp)) continue;
+        const s = pscore(c[7]);
+        if (s >= 9) continue;
+        const hit = { s, pop: c[6], c };
+        if (best.length === 8 && worse(hit, best[7]) >= 0) continue;
+        let i = best.length < 8 ? best.length : 7;
+        while (i > 0 && worse(best[i - 1], hit) > 0) i--;
+        best.splice(i, 0, hit);
+        if (best.length > 8) best.pop();
+      }
     }
+    for (const { s, pop, c } of best) out.push({ s, pop, place: { name: cityName(c), lat: c[4], lon: c[5], cc: c[3] }, sub: [c[8] ? 'Region' : '', c[1] !== c[0] ? c[1] : '', c[2]].filter(Boolean).join(', ') });
     return out.sort((a, b) => a.s - b.s || b.pop - a.pop).slice(0, 8);
   }
   // Windows shows flag emoji as two plain letters, so flags only appear elsewhere.
@@ -2885,7 +3309,7 @@
   function mapScopes() {
     return [{ label: 'Your whole life', sc: {} }]
       .concat(sortedChapters().map((c) => ({ label: `Chapter: ${c.name}`, sc: { chapter: c.id } })))
-      .concat(S.data.people.filter((p) => personCounts().get(p.id)).map((p) => ({ label: `With ${p.name}`, sc: { filter: { type: 'person', id: p.id } } })))
+      .concat(peopleWithMemories().map((p) => ({ label: `With ${p.name}`, sc: { filter: { type: 'person', id: p.id } } })))
       .concat(S.data.layers.filter((l) => !l.hidden).map((l) => ({ label: `Layer: ${l.name}`, sc: { layer: l.id } })));
   }
   function mapEvents(sc) {
@@ -2893,7 +3317,12 @@
     return base.filter((e) => e.place && e.place.lat != null);
   }
   async function openMap(opts = {}) {
-    openModal('<div class="map-view"><div class="snap-head"><h2>Your map</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div><div class="snap-loading">Unfolding the map…</div></div>', { wide: true });
+    // Closing while the map is still loading must bring the memory form back too.
+    const onClose = () => {
+      hideTooltip();
+      if (opts.pick && opts.onCancel) opts.onCancel();
+    };
+    openModal('<div class="map-view"><div class="snap-head"><h2>Your map</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div><div class="snap-loading">Unfolding the map…</div></div>', { wide: true, onClose });
     const root = $('.map-view', modalCard);
     modalCard.classList.add('map-card');
     try {
@@ -3132,10 +3561,7 @@
         fitPins();
       });
     }
-    modalOnClose = () => {
-      hideTooltip();
-      if (picking && opts.onCancel) opts.onCancel();
-    };
+    modalOnClose = onClose;
   }
 
   function dayRangeText(a, b) {
@@ -3161,6 +3587,7 @@
     for (const f of imgs) items.push({ file: f, meta: await readPhotoMeta(f), url: URL.createObjectURL(f) });
     if (!card.isConnected) return items.forEach((i) => URL.revokeObjectURL(i.url));
     for (const it of items) if (it.meta.lat != null) it.place = await nearestPlace(it.meta.lat, it.meta.lon);
+    if (!card.isConnected) return items.forEach((i) => URL.revokeObjectURL(i.url));
     let layer = layerById(layerId) || layerById(S.lastLayerId) || S.data.layers.find((l) => l.name.toLowerCase() === 'events') || S.data.layers[0];
     let gap = 3;
     let groups = [];
@@ -3235,6 +3662,8 @@
       const todo = groups.map((g, i) => ({ g, title: (titles.get(i) ?? g.title).trim() || g.title })).filter((x) => x.g.inc);
       const total = todo.reduce((n, x) => n + x.g.items.length, 0);
       $$('button, input, select', card).forEach((el) => (el.disabled = true));
+      modal.dataset.locked = '1'; // Esc and the backdrop can't close it halfway through
+      S.importing = true;
       const status = $('[data-status]', card);
       let done = 0;
       let failed = 0;
@@ -3273,10 +3702,14 @@
           updatedAt: nowIso(),
         });
       }
-      closeModal();
+      S.importing = false;
+      if (card.isConnected) closeModal();
       if (!made.length) return toast('No photos could be added.');
+      // The layer may have been deleted (in another window) while the photos were uploading.
+      const target = layerById(layer.id) || S.data.layers[0];
+      for (const m of made) m.layerId = target.id;
       S.data.events.push(...made);
-      layer.hidden = false;
+      target.hidden = false;
       commit(`Add ${plural(made.length, 'memory', 'memories')} from photos`);
       const msg = `Added ${plural(made.length, 'memory', 'memories')} with ${plural(total - failed, 'photo', 'photos')}${failed ? ` (${failed} couldn’t be read)` : ''}`;
       const placed = made.filter((m) => m.start);
@@ -4681,6 +5114,18 @@
       e.preventDefault();
       e.stopPropagation();
       memoryMenu(evEl.dataset.ev, kbAt(evEl));
+    } else if (e.key === 'Tab' && S.layout) {
+      // Far down a long timeline the next memory may not be drawn yet: draw it, then go to it.
+      const L = S.layout;
+      const order = [];
+      for (const ln of L.lanes) for (const it of ln.items) if (!it.ghost && !(it.o1 < L.g - 4 || it.o0 > L.width + 4)) order.push(it.ev.id);
+      const next = order[order.indexOf(evEl.dataset.ev) + (e.shiftKey ? -1 : 1)];
+      if (!next || lanesSvg.querySelector(`[data-ev="${CSS.escape(next)}"]`)) return;
+      e.preventDefault();
+      S.keepEv = next;
+      render();
+      const el = lanesSvg.querySelector(`[data-ev="${CSS.escape(next)}"]`);
+      if (el) el.focus();
     }
   });
   lanesWrap.addEventListener('contextmenu', (e) => {
@@ -4754,9 +5199,10 @@
       const pad = (ex.b - ex.a) * 0.2;
       target = { start: ex.a - pad, end: ex.b + pad };
     }
-    await animateTo(target);
+    if (!(await animateTo(target))) return; // you scrolled or zoomed away meanwhile
+    S.keepEv = id;
     render();
-    const el = lanesSvg.querySelector(`[data-ev="${id}"] .shape`);
+    const el = lanesSvg.querySelector(`[data-ev="${CSS.escape(id)}"] .shape`);
     if (!el) return;
     const wr = lanesWrap.getBoundingClientRect();
     let r = el.getBoundingClientRect();
@@ -4772,13 +5218,6 @@
   const playerEl = $('#player');
   let PL = { speed: 1 }; // the speed you chose is kept between plays
   const PL_SPEEDS = [['Slow', 1.6], ['Normal', 1], ['Fast', 0.55]];
-  function playScopeLabel(sc) {
-    if (sc.chapter) return chapterById(sc.chapter)?.name || 'A chapter';
-    if (sc.filter && sc.filter.type === 'person') return `With ${personById(sc.filter.id)?.name || 'someone'}`;
-    if (sc.filter && sc.filter.type === 'tag') return `#${sc.filter.id}`;
-    if (sc.layer) return layerById(sc.layer)?.name || 'A layer';
-    return 'Your whole life';
-  }
   function playList(sc) {
     let evs = S.data.events.filter((e) => e.start && layerById(e.layerId) && !layerById(e.layerId).hidden);
     if (sc.chapter) {
@@ -4798,7 +5237,7 @@
     closePopover();
     hideCtx();
     if (!modal.hidden) closeModal();
-    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0, t0: 0, left: 0 };
+    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0 };
     playerEl.hidden = false;
     document.body.classList.add('playing');
     drawPlayerFrame();
@@ -4820,7 +5259,7 @@
   function drawPlayerFrame() {
     const scopes = [{ label: 'Your whole life', sc: {} }]
       .concat(sortedChapters().map((c) => ({ label: `Chapter: ${c.name}`, sc: { chapter: c.id } })))
-      .concat(S.data.people.filter((p) => personCounts().get(p.id)).map((p) => ({ label: `With ${p.name}`, sc: { filter: { type: 'person', id: p.id } } })))
+      .concat(peopleWithMemories().map((p) => ({ label: `With ${p.name}`, sc: { filter: { type: 'person', id: p.id } } })))
       .concat(S.data.layers.filter((l) => !l.hidden).map((l) => ({ label: `Layer: ${l.name}`, sc: { layer: l.id } })));
     const cur = JSON.stringify(PL.sc);
     playerEl.innerHTML = `<div class="pl-bg"></div><div class="pl-slides"></div>
@@ -6078,7 +6517,7 @@
     if (!S.data || S.data.settings.seenVersion === v) return;
     S.data.settings.seenVersion = v;
     S.data.updatedAt = nowIso();
-    if (Hist.cur != null) Hist.cur = stateOf(); // not an Undo step
+    histSync(); // not an Undo step
     Store.schedule();
   }
   // fresh: a brand-new timeline (welcome screen), so there is nothing "new" to show yet.
@@ -6116,7 +6555,7 @@
         <li><b>Double-click a memory</b> to edit it. <b>Right-click</b> it to change its color or layer, tag it, duplicate it or delete it.</li>
         <li><b>Drag a memory</b> to move it to another time or layer. <b>Drag either end of a bar</b> to change when it started or ended. It moves a year at a time when you’re zoomed out, and a month or a day at a time as you zoom in. Press Esc mid-drag to put it back.</li>
         <li><b>Pick several</b> with <b>Shift + click</b>, or <b>Shift + drag</b> a box around them. Then change them all from the bar at the bottom, or drag one to move them all.</li>
-        <li><b>Undo anything</b> with Ctrl + Z — many steps back. Ctrl + Y puts it back again.</li>
+        <li><b>Undo anything</b> with Ctrl + Z — many steps back, even after closing LifeLine. Ctrl + Y puts it back again.</li>
       </ul>
       <h3 class="help-h">Move around</h3>
       <ul class="help-tips">
@@ -6416,7 +6855,18 @@
     }
     S.data = data;
     S.filter = null;
-    Store.blocked = false; // a good backup is the way out of a "couldn't read your file" state
+    // Nothing picked or searched in the old timeline carries over.
+    S.multi = new Set();
+    S.search = '';
+    S.tq = null;
+    searchIn.value = '';
+    searchResults.hidden = true;
+    renderSelBar();
+    renderFilterBar();
+    // A good backup is the way out of a "couldn't read your file" state. You chose to replace
+    // that file, so this save mustn't be refused as "changed in another window".
+    if (Store.blocked) Store.force = true;
+    Store.blocked = false;
     applyTheme();
     commit('Restore a backup');
     fitLife(false);
@@ -6828,6 +7278,9 @@
   });
 
   window.addEventListener('pointermove', (e) => {
+    // The mouse button was let go where LifeLine couldn't see it (another window took focus):
+    // stop, as if the drag had been cancelled, rather than keep following the pointer.
+    if ((drag || resize || ovDrag) && e.pointerType === 'mouse' && !(e.buttons & 1)) return cancelPointer();
     if (resize) {
       const size = clamp(Math.round((resize.size + (e.clientY - resize.y) / resize.rows) / 2) * 2, SIZE_MIN, SIZE_MAX);
       if (size !== resize.layer.size) {
@@ -6919,14 +7372,21 @@
     }
     handleLaneClick(e, d);
   });
-  window.addEventListener('pointercancel', () => {
-    if (resize) commit(`Resize the “${resize.layer.name}” layer`);
+  function cancelPointer() {
+    if (resize) {
+      commit(`Resize the “${resize.layer.name}” layer`);
+      hideTooltip();
+    }
     if (drag && drag.mode) endEvDrag(true);
     drag = null;
     ovDrag = null;
     resize = null;
     selBox.hidden = true;
     document.body.classList.remove('panning', 'resizing');
+  }
+  window.addEventListener('pointercancel', cancelPointer);
+  window.addEventListener('blur', () => {
+    if (drag || resize || ovDrag) cancelPointer();
   });
 
   let lastEvClick = {};
@@ -7262,6 +7722,10 @@
   // Desktop app: called before the window closes. Saves an open form and waits until
   // the last change is on disk. Returns false when it couldn't be saved.
   window.__lifelinePrepareToClose = async () => {
+    if (S.importing) {
+      toast('Your photos are still being added. Close LifeLine again to stop and quit anyway.');
+      return false;
+    }
     if (S.popOnClose) closePopover();
     for (let i = 0; i < 40 && (Store.dirty || Store.saving) && !Store.blocked; i++) {
       if (!Store.saving) await Store.flush();
@@ -7270,6 +7734,7 @@
     }
     const ok = !Store.dirty && !Store.saving;
     if (!ok) toast('Your last change isn’t saved yet. Close LifeLine again to quit anyway.');
+    else await HistFile.flush();
     return ok;
   };
 
@@ -7284,6 +7749,7 @@
   window.addEventListener('pagehide', () => {
     if (S.popOnClose) closePopover();
     Store.flushOnExit();
+    HistFile.flushOnExit();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') Store.flush();
@@ -7309,7 +7775,7 @@
     if (!S.data || S.data.settings.tourDone === v) return;
     S.data.settings.tourDone = v;
     S.data.updatedAt = nowIso();
-    if (Hist.cur != null) Hist.cur = stateOf(); // not an Undo step
+    histSync(); // not an Undo step
     Store.schedule();
   }
   // The layer a tour memory goes on: Events, else the first visible layer that isn't Country.
@@ -7483,8 +7949,9 @@
         const pad = (ex.b - ex.a) * 0.2;
         target = { start: ex.a - pad, end: ex.b + pad };
       }
-      await animateTo(target);
+      if (!(await animateTo(target))) return; // something else moved the view meanwhile
     }
+    S.keepEv = ev.id;
     render();
     const el = lanesSvg.querySelector(`[data-ev="${CSS.escape(ev.id)}"]`);
     if (!el) return;
@@ -7685,6 +8152,22 @@
     true
   );
 
+  // Tests: change the timeline, undo, redo and look at the history without clicking through the UI.
+  window.__lifelineUndo = {
+    data: () => S.data,
+    change(fn, label = 'Test change', group = null) {
+      fn(S.data);
+      commit(label, group);
+    },
+    undo: () => undo(),
+    redo: () => redo(),
+    steps: () => ({ past: Hist.past.length, future: Hist.future.length, bytes: JSON.stringify(Hist.past).length + JSON.stringify(Hist.future).length }),
+    flash: () => (S.flash ? [...S.flash] : []),
+    save: async () => {
+      await Store.flush();
+      await HistFile.flush();
+    },
+  };
   window.__lifelineTour = {
     start: () => tourStart(),
     stop: () => tourEnd('quiet'),
@@ -7705,7 +8188,7 @@
     if (raw) {
       try {
         S.data = normalize(raw);
-        Store.base = raw.updatedAt || '';
+        Store.base = String(raw.updatedAt ?? '');
       } catch (err) {
         loadErr = err;
       }
@@ -7718,6 +8201,7 @@
     const first = !raw && !loadErr;
     if (first) S.data = freshData();
     histReset();
+    if (raw && !loadErr) await HistFile.load(); // Undo carries on from the last time
     applyTheme();
     const v = loadView() || lifeRange();
     S.view = { start: v.start, end: v.end };
@@ -7730,7 +8214,7 @@
       openModal(
         `<h2>Your saved memories couldn’t be opened</h2>
         <p>${esc(loadErr.message)} LifeLine won’t save anything until this is sorted out, so nothing gets overwritten.</p>
-        <p>${Store.mode === 'server' ? 'Daily backups are kept in <code>LifeLine\\data\\backups</code>. Use <b>Import backup</b> (in the ⋯ menu) to load the most recent one.' : 'If you have an exported backup file, use <b>Import backup</b> in the ⋯ menu.'}</p>
+        <p>${Store.mode === 'server' ? 'Daily copies are kept in the <code>backups</code> folder next to your timeline. If closing and reopening LifeLine doesn’t help, use <b>Settings → Restore from backup</b>.' : 'If you have a backup file, use <b>Settings → Restore from backup</b>.'}</p>
         <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`,
         { locked: true }
       );

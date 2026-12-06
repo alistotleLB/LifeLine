@@ -27,11 +27,24 @@ const DATA_DIR = process.env.LIFELINE_DATA_DIR
 const DATA_FILE = path.join(DATA_DIR, 'lifeline.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const PHOTO_DIR = path.join(DATA_DIR, 'photos');
+const HISTORY_FILE = path.join(DATA_DIR, 'undo-history.json'); // Undo's steps, so it works after closing
 const KEEP_BACKUPS = 30; // one backup per day, last 30 days
 const MAX_JSON = 25 * 1024 * 1024;
 const MAX_PHOTO = 40 * 1024 * 1024;
 const PHOTO_NAME = /^[a-z0-9]{6,40}(?:\.thumb)?\.(?:jpe?g|png|webp|gif|avif|bmp)$/;
 const OPEN_BROWSER = process.argv.includes('--open');
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -92,14 +105,23 @@ function readBody(req, limit) {
   });
 }
 
+// Writes the whole file next to the old one, then swaps it in, so a crash never leaves half a file.
+// Windows sometimes refuses the swap for a moment (antivirus, OneDrive, the file being read):
+// try again for about two seconds, then fail, so the page shows the problem and saves again later.
+let tmpSeq = 0;
 async function writeAtomic(file, data) {
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${process.pid}-${++tmpSeq}.tmp`; // its own, so two writes never share one
   await fsp.writeFile(tmp, data);
-  try {
-    await fsp.rename(tmp, file);
-  } catch {
-    await fsp.writeFile(file, data);
-    await fsp.rm(tmp, { force: true });
+  for (let i = 0; ; i++) {
+    try {
+      return await fsp.rename(tmp, file);
+    } catch (err) {
+      if (i >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 50 * (i + 1)));
+    }
   }
 }
 
@@ -128,18 +150,25 @@ function freeze(on) {
 
 // Saves are queued so two requests can never interleave their writes.
 let queue = Promise.resolve();
-function save(obj, base, force) {
+// bases: the versions this window last saw (usually one). If the file on disk is none of them,
+// another window saved since, so the save is refused instead of overwriting.
+function save(obj, bases, force) {
   const job = queue.then(async () => {
-    // If another window saved since this one loaded, refuse instead of overwriting.
-    if (!force && base !== undefined) {
+    if (!force && bases.length) {
       const current = await readCurrent();
-      if (current && (current.updatedAt || '') !== base) return 'conflict';
+      if (current && !bases.includes(String(current.updatedAt ?? ''))) return 'conflict';
     }
     const json = JSON.stringify(obj, null, 2);
     await fsp.mkdir(BACKUP_DIR, { recursive: true });
     await writeAtomic(DATA_FILE, json);
-    await fsp.writeFile(path.join(BACKUP_DIR, `lifeline-${localDay()}.json`), json, 'utf8');
-    await pruneBackups();
+    // The timeline is saved. The daily copy is a bonus: if it fails, the save still counts
+    // (otherwise the page would retry and trip over its own save as "another window").
+    try {
+      await writeAtomic(path.join(BACKUP_DIR, `lifeline-${localDay()}.json`), json);
+      await pruneBackups();
+    } catch (err) {
+      console.error(`  Daily copy not saved: ${err.message}`);
+    }
     return 'ok';
   });
   queue = job.catch(() => {});
@@ -177,14 +206,54 @@ async function handleData(req, res, query) {
     if (!obj || typeof obj !== 'object' || !Array.isArray(obj.layers) || !Array.isArray(obj.events)) {
       return send(res, 400, 'Not a LifeLine timeline');
     }
-    const base = req.headers['x-lifeline-base'] ?? (query.has('base') ? query.get('base') : undefined);
+    const header = req.headers['x-lifeline-base'];
+    const bases = header !== undefined ? [String(header)] : query.getAll('base');
     const force = req.headers['x-lifeline-force'] === '1';
-    const result = await save(obj, base, force);
+    const result = await save(obj, bases, force);
     if (result === 'conflict') return send(res, 409, 'Changed in another window');
     return send(res, 200, JSON.stringify({ ok: true, savedAt: new Date().toISOString() }), MIME['.json']);
   }
 
   return send(res, 405, 'Method not allowed');
+}
+
+// GET/PUT /api/history: the page's Undo steps. They belong to one saved version of the timeline
+// (the page checks that), so this only keeps the file.
+async function handleHistory(req, res) {
+  if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
+  if (req.method === 'GET') {
+    try {
+      return send(res, 200, await fsp.readFile(HISTORY_FILE, 'utf8'), MIME['.json']);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+  }
+  if (req.method !== 'PUT' && req.method !== 'POST') return send(res, 405, 'Method not allowed');
+  if (frozen) return send(res, 503, 'LifeLine is moving your memories to another folder');
+  if (!String(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, 'Expected JSON');
+  let body;
+  let stamp;
+  try {
+    body = await readBody(req, MAX_JSON);
+    const h = JSON.parse(body.toString('utf8'));
+    if (!h || typeof h !== 'object' || !Array.isArray(h.past) || !Array.isArray(h.future)) throw new Error('Not an undo history');
+    stamp = h.stamp;
+  } catch (err) {
+    return send(res, err.status || 400, err.status ? err.message : 'Not an undo history');
+  }
+  // In the save queue, and only for the timeline as it is on disk: a late write from a window
+  // that has fallen behind never replaces the history of a newer version.
+  const job = queue.then(async () => {
+    const current = await readCurrent();
+    if (!current || String(current.updatedAt ?? '') !== String(stamp)) return 'conflict';
+    await writeAtomic(HISTORY_FILE, body);
+    return 'ok';
+  });
+  queue = job.catch(() => {});
+  if ((await job) === 'conflict') return send(res, 409, 'The timeline has changed since');
+  return send(res, 200, JSON.stringify({ ok: true }), MIME['.json']);
 }
 
 // PUT /api/photos/<name> stores one photo (or its thumbnail) in data/photos.
@@ -227,11 +296,33 @@ const README_TXT = (day) =>
   'This file holds your whole timeline (lifeline.json) and all your photos (the photos folder).\r\n\r\n' +
   'To restore it: open LifeLine, click the ⋯ menu → Restore from backup…, and choose this .zip file.\r\n';
 
+// The photo files the timeline still uses, or null when the timeline can't be read (then every
+// photo goes into the backup, to be safe). Photos of deleted memories stay on disk, so Undo can
+// bring them back, but they never go into a backup.
+function photosInUse(json) {
+  let data;
+  try {
+    data = JSON.parse(json.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!data || !Array.isArray(data.events)) return null;
+  const used = new Set();
+  for (const ev of data.events) {
+    for (const p of Array.isArray(ev && ev.photos) ? ev.photos : []) {
+      if (p && typeof p.file === 'string') used.add(p.file);
+      if (p && typeof p.thumb === 'string') used.add(p.thumb);
+    }
+  }
+  return used;
+}
+
 async function backupContents() {
   const json = await fsp.readFile(DATA_FILE);
+  const used = photosInUse(json);
   let names = [];
   try {
-    names = (await fsp.readdir(PHOTO_DIR)).filter((n) => PHOTO_NAME.test(n)).sort();
+    names = (await fsp.readdir(PHOTO_DIR)).filter((n) => PHOTO_NAME.test(n) && (!used || used.has(n))).sort();
   } catch {
     names = [];
   }
@@ -428,7 +519,8 @@ async function handleStatic(req, res, pathname) {
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': "frame-ancestors 'none'",
+    // Only LifeLine's own files may run or be fetched, so text hidden in a shared timeline can never run as code.
+    'Content-Security-Policy': CSP,
   });
   res.end(req.method === 'HEAD' ? undefined : body);
 }
@@ -442,6 +534,7 @@ const server = http.createServer(async (req, res) => {
     else if (pathname === '/api/version') fromThisMachine(req) ? send(res, 200, JSON.stringify({ version: VERSION }), 'application/json; charset=utf-8') : send(res, 403, 'Forbidden');
     else if (pathname === '/api/where') fromThisMachine(req) ? send(res, 200, JSON.stringify({ dataDir: DATA_DIR }), MIME['.json']) : send(res, 403, 'Forbidden');
     else if (pathname === '/api/whats-new') await handleWhatsNew(req, res, searchParams);
+    else if (pathname === '/api/history') await handleHistory(req, res);
     else if (pathname === '/api/backup.zip') await handleBackup(req, res, searchParams);
     else if (pathname.startsWith('/api/photos/')) await handlePhotoUpload(req, res, pathname.slice(12));
     else if (pathname.startsWith('/photos/')) await handlePhoto(req, res, pathname.slice(8));

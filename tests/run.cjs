@@ -3,7 +3,7 @@
  * LifeLine checks. Nothing opens on screen and your real data is never touched.
  *
  *   npm test                         every check
- *   npm test -- --only server        one check (syntax, server, storage, missing, tour, flags, desktop)
+ *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags, desktop)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -77,6 +77,31 @@ async function server() {
     expect((await request(port, 'GET', '/../package.json')).status !== 200, 'path escape allowed');
     expect(fs.existsSync(path.join(dir, 'lifeline.json')), 'no file written');
     expect(fs.readdirSync(path.join(dir, 'backups')).length === 1, 'no daily backup');
+    // The page may only run LifeLine's own scripts.
+    const home = await new Promise((resolve) => http.get({ host: '127.0.0.1', port, path: '/', headers: { Host: `localhost:${port}` } }, (res) => { res.resume(); resolve(res.headers); }));
+    expect(/script-src 'self'/.test(home['content-security-policy'] || ''), 'the page has no content security policy');
+    // A stamp saved as a number still matches the same stamp sent back as text.
+    const t3 = { updatedAt: 5, layers: [], events: [] };
+    expect((await request(port, 'PUT', '/api/data', { body: JSON.stringify(t3), headers: { ...json, 'x-lifeline-force': '1' } })).status === 200, 'forced save failed');
+    expect((await request(port, 'PUT', '/api/data', { body: JSON.stringify({ ...t3, updatedAt: 'c' }), headers: { ...json, 'x-lifeline-base': '5' } })).status === 200, 'a numeric stamp was taken for another window');
+    // The close-time save may name two versions (one confirmed, one still on its way): either counts.
+    expect((await request(port, 'POST', '/api/data?base=old&base=c', { body: JSON.stringify({ ...t3, updatedAt: 'c' }), headers: json })).status === 200, 'a close-time save with two versions was refused');
+    expect((await request(port, 'POST', '/api/data?base=old&base=older', { body: JSON.stringify({ ...t3, updatedAt: 'z' }), headers: json })).status === 409, 'a stale close-time save was accepted');
+    // Backups hold only the photos the timeline still uses.
+    const img = { 'Content-Type': 'image/jpeg' };
+    for (const n of ['keep01.jpg', 'keep01.thumb.jpg', 'gone01.jpg', 'gone01.thumb.jpg']) {
+      expect((await request(port, 'PUT', `/api/photos/${n}`, { body: 'x'.repeat(50), headers: img })).status === 200, `photo ${n} not stored`);
+    }
+    const t4 = { updatedAt: 'd', layers: [], events: [{ id: 'e1', photos: [{ id: 'p1', file: 'keep01.jpg', thumb: 'keep01.thumb.jpg' }] }] };
+    expect((await request(port, 'PUT', '/api/data', { body: JSON.stringify(t4), headers: { ...json, 'x-lifeline-base': 'c' } })).status === 200, 'save with a photo failed');
+    // The undo history is kept only for the timeline as it is on disk.
+    const hist = (stamp) => JSON.stringify({ version: 1, stamp, past: [], future: [] });
+    expect((await request(port, 'PUT', '/api/history', { body: hist('d'), headers: json })).status === 200, 'the undo history was not saved');
+    expect((await request(port, 'PUT', '/api/history', { body: hist('old'), headers: json })).status === 409, 'an undo history for an older timeline replaced the newer one');
+    expect(JSON.parse((await request(port, 'GET', '/api/history')).body).stamp === 'd', 'the undo history did not read back');
+    const zip = (await request(port, 'GET', '/api/backup.zip')).body;
+    expect(zip.includes('photos/keep01.jpg') && zip.includes('photos/keep01.thumb.jpg'), 'a photo in use is missing from the backup');
+    expect(!zip.includes('gone01'), 'a photo no memory uses went into the backup');
   } finally {
     child.kill();
   }
@@ -469,6 +494,204 @@ async function tour() {
   }
 }
 
+// ---------- safety: files that are odd, broken or crafted to attack ----------
+async function safety() {
+  const browser = require('./browser.cjs');
+  // 1. A shared timeline with script hidden in its ids, a numeric stamp, bad dates and a repeated id.
+  const bad = (n) => `x${n}"><img src=x onerror="window.__xss=(window.__xss||[]).concat('${n}')">`;
+  const dir = tmpDir('safety');
+  const lid = bad('layer');
+  fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify({
+    app: 'LifeLine', version: 2, updatedAt: 5,
+    settings: { name: 'Sample', birth: '1990', theme: 'auto', tourDone: true, seenVersion: VERSION },
+    layers: [{ id: lid, name: 'Life', color: '#336699', kind: 'moment' }, { id: 'l2', name: 'Work', color: '#2aa7bf', kind: 'period' }],
+    colors: [{ id: bad('color'), name: 'Code', hex: '#e05577' }],
+    chapters: [{ id: bad('chapter'), name: 'School', start: '2005', end: '2010', color: '#7b62e0' }],
+    people: [{ id: bad('person'), name: 'Sam' }],
+    events: [
+      { id: bad('event'), layerId: lid, title: 'Hello', start: '2010-05-01', colorId: bad('color'), people: [bad('person')] },
+      { id: 'twin', layerId: 'l2', title: 'First twin', start: '2012-01-01', end: '2013-01-01' },
+      { id: 'twin', layerId: 'l2', title: 'Second twin', start: '2014-01-01', end: '2015-01-01' },
+      { id: 'bad-month', layerId: 'l2', title: 'Month 13', start: '2020-13' },
+      { id: 'tiny-year', layerId: 'l2', title: 'Year 50', start: '0050' },
+    ],
+  }));
+  let b = await browser.open({ dataDir: dir, width: 1400, height: 900 });
+  try {
+    await b.waitFor(`document.querySelectorAll('#lanes [data-ev]').length >= 3`, 8000).catch(() => { throw new Error('the timeline did not draw'); });
+    await browser.sleep(500);
+    expect(!(await b.ev('window.__xss')), 'script hidden in a timeline file ran');
+    const ids = await b.ev(`[...document.querySelectorAll('[data-ev],[data-lane]')].map((e) => e.dataset.ev || e.dataset.lane)`);
+    expect(ids.every((id) => /^[A-Za-z0-9_-]+$/.test(id)), `unsafe ids reached the page: ${ids.join(', ')}`);
+    const twins = await b.ev(`[...document.querySelectorAll('#lanes [data-ev]')].map((e) => e.dataset.ev).filter((id) => id === 'twin').length`);
+    expect(twins === 1, `a repeated id was kept (${twins} memories have it)`);
+    const labels = await b.ev(`document.querySelector('#lanes').textContent`);
+    expect(!/undefined/.test(labels), 'a bad date was drawn as "undefined"');
+    // The first change saves normally: a numeric stamp is not "changed in another window".
+    await b.click('#lanes .lane-hide');
+    await browser.sleep(900);
+    const modalText = await b.ev(`document.querySelector('#modal').hidden ? '' : document.querySelector('#modal').innerText`);
+    expect(!/another window/.test(modalText), 'the first save was refused as changed in another window');
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'lifeline.json'), 'utf8'));
+    expect(typeof saved.updatedAt === 'string' && saved.updatedAt !== '5', 'the change was not saved');
+    expect(saved.events.find((e) => e.title === 'Hello').people.length === 1, 'a fixed id lost its link to a person');
+    expect(saved.events.find((e) => e.title === 'Hello').colorId, 'a fixed id lost its link to a color code');
+    // 2. Nothing the page uses is blocked by the security policy.
+    await b.ev(`window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI)); 1`);
+    for (const act of ['stats', 'map', 'settings', 'about']) {
+      await b.ev(`document.querySelector('#modal [data-close]')?.click(); document.querySelector('#menu [data-act="${act}"]').click(); 1`);
+      await browser.sleep(act === 'map' ? 2500 : 500);
+    }
+    const blocked = await b.ev('window.__csp');
+    expect(!blocked.length, `the security policy blocked: ${blocked.join(' | ')}`);
+    // 3. A drag whose mouse button was let go out of sight stops instead of following the pointer.
+    await b.ev(`document.querySelector('#modal [data-close]')?.click(); 1`);
+    const at = await b.ev(`(() => { const r = document.querySelector('#lanes [data-ev="twin"] .shape').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await b.ev(`(() => {
+      const fire = (type, x, buttons) => window.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: ${at.y}, buttons, button: 0, pointerType: 'mouse', bubbles: true }));
+      document.querySelector('#lanes [data-ev="twin"] .shape').dispatchEvent(new PointerEvent('pointerdown', { clientX: ${at.x}, clientY: ${at.y}, buttons: 1, button: 0, pointerType: 'mouse', bubbles: true }));
+      fire('pointermove', ${at.x} + 40, 1);
+      fire('pointermove', ${at.x} + 80, 0);
+      return 1;
+    })()`);
+    await browser.sleep(200);
+    expect(!(await b.ev(`document.body.classList.contains('moving')`)), 'a drag kept following the mouse after its button was let go');
+    expect(!b.errors.length, `the page reported errors: ${b.errors.join(' | ').slice(0, 400)}`);
+  } finally {
+    await b.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 3. A timeline the server can't read shows a warning, never a fresh "Welcome".
+  const dir2 = tmpDir('safety-read');
+  fs.mkdirSync(path.join(dir2, 'lifeline.json')); // a folder where the file should be: reading it fails
+  b = await browser.open({ dataDir: dir2, width: 1200, height: 800 });
+  try {
+    await b.waitFor(`!document.querySelector('#modal').hidden`, 8000).catch(() => { throw new Error('no dialog after a failed read'); });
+    const text = await b.ev(`document.querySelector('#modal').innerText`);
+    expect(/couldn’t be opened/.test(text) && !/Welcome/.test(text), `a failed read showed the wrong dialog: ${text.slice(0, 120)}`);
+  } finally {
+    await b.close();
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+}
+
+// ---------- undo: steps keep only what changed, survive closing, and show what they changed ----------
+async function undoCheck() {
+  const browser = require('./browser.cjs');
+  const dir = tmpDir('undo');
+  const demo = JSON.parse(fs.readFileSync(path.join(ROOT, 'demo/demo-timeline.json'), 'utf8'));
+  demo.settings = { ...demo.settings, tourDone: true, seenVersion: VERSION };
+  // A long life (about 1,000 memories), so a full copy per step would show in the size check.
+  const extra = [];
+  for (let i = 0; i < 1000; i++) extra.push({ ...demo.events[i % demo.events.length], id: `x${i}`, title: `Extra memory ${i}` });
+  demo.events = demo.events.concat(extra);
+  fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify(demo));
+  const fullSize = fs.statSync(path.join(dir, 'lifeline.json')).size;
+  const b = await browser.open({ dataDir: dir, width: 1400, height: 900 });
+  // The timeline as text with sorted keys and no save stamp, to compare states exactly.
+  const state = () => b.ev(`(() => { const sort = (v) => Array.isArray(v) ? v.map(sort) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v; return JSON.stringify(sort({ ...__lifelineUndo.data(), updatedAt: '' })); })()`);
+  const change = (code, label, group) => b.ev(`__lifelineUndo.change((d) => { ${code} }, ${JSON.stringify(label)}${group ? `, ${JSON.stringify(group)}` : ''}); 1`);
+  try {
+    await b.waitFor(`window.__lifelineUndo && document.querySelectorAll('#lanes [data-ev]').length > 5`, 10000).catch(() => { throw new Error('the timeline did not draw'); });
+    const states = [await state()];
+    const steps = [
+      ['d.events[0].title = "Renamed"', 'Rename'],
+      ['d.events[1].start = "1999-03"; d.events[1].end = "2001"', 'Move'],
+      ['d.events.splice(2, 1)', 'Delete one'],
+      ['d.events.push({ ...JSON.parse(JSON.stringify(d.events[3])), id: "new1", title: "Added at the end" })', 'Add'],
+      ['d.events.splice(5, 0, { ...JSON.parse(JSON.stringify(d.events[6])), id: "new2", title: "Added in the middle" })', 'Insert'],
+      ['d.layers.reverse()', 'Reorder layers'],
+      ['d.chapters.pop()', 'Delete a chapter'],
+      ['d.settings.name = "Someone else"', 'Rename the life'],
+      ['d.events.splice(10, 3)', 'Delete three'],
+    ];
+    for (const [code, label] of steps) {
+      await change(code, label);
+      states.push(await state());
+    }
+    // Typing in a form: many changes, one step.
+    for (const t of ['A', 'Ab', 'Abc']) await change(`d.events[4].title = "${t}"`, 'Edit a memory', 'form-1');
+    states.push(await state());
+    const n = states.length - 1;
+    const st = await b.ev('__lifelineUndo.steps()');
+    expect(st.past === n, `expected ${n} undo steps, found ${st.past}`);
+    expect(st.bytes < fullSize / 4, `the history is too big: ${st.bytes} bytes for ${n} steps of a ${fullSize}-byte timeline`);
+    for (let i = n - 1; i >= 0; i--) {
+      await b.ev('__lifelineUndo.undo(); 1');
+      expect((await state()) === states[i], `undo did not bring back the state before step ${i + 1}`);
+    }
+    for (let i = 1; i <= n; i++) {
+      await b.ev('__lifelineUndo.redo(); 1');
+      expect((await state()) === states[i], `redo did not bring back the state after step ${i}`);
+    }
+    // Undoing one thing never tidies away something else: a person left in no memory stays,
+    // so undoing the unlink brings the link back.
+    const withPerson = await b.ev(`(() => { const d = __lifelineUndo.data(); const e = d.events.find((x) => x.people && x.people.length); return e ? { id: e.id, person: e.people[0] } : null; })()`);
+    expect(withPerson, 'the demo has no memory with a person');
+    await b.ev(`(() => { const d = __lifelineUndo.data(); const p = '${withPerson.person}'; __lifelineUndo.change(() => { for (const e of d.events) e.people = (e.people || []).filter((x) => x !== p); }, 'Unlink'); return 1; })()`);
+    const linked = await state();
+    await change('d.events[0].title = "Another rename"', 'Rename again');
+    await b.ev('__lifelineUndo.undo(); 1');
+    expect((await state()) === linked, 'undoing a rename changed something else (a person was tidied away)');
+    await b.ev('__lifelineUndo.undo(); 1');
+    expect(await b.ev(`__lifelineUndo.data().events.find((x) => x.id === '${withPerson.id}').people.includes('${withPerson.person}')`), 'undoing the unlink did not bring the person back');
+    expect((await state()) === states[n], 'undoing the unlink did not restore the timeline exactly');
+    // A form edit that ends where it began leaves no step, and the next change is a step of its own.
+    const stepsBefore = (await b.ev('__lifelineUndo.steps()')).past;
+    const t0 = await b.ev('__lifelineUndo.data().events[7].title');
+    await change('d.events[7].title = "Typing"', 'Edit', 'form-2');
+    await change(`d.events[7].title = ${JSON.stringify(t0)}`, 'Edit', 'form-2');
+    expect((await b.ev('__lifelineUndo.steps()')).past === stepsBefore, 'an edit that changed nothing left a step');
+    await change('d.events[8].title = "Separate"', 'Edit', 'form-2');
+    expect((await b.ev('__lifelineUndo.steps()')).past === stepsBefore + 1, 'a change joined an unrelated earlier step');
+    await b.ev('__lifelineUndo.undo(); 1');
+    expect((await state()) === states[n], 'undo after a cancelled edit went too far');
+    // Undo shows what it changed: a memory moved far out of view comes back into view and glows.
+    await b.ev(`(() => { const d = __lifelineUndo.data(); const e = d.events.find((x) => x.id === 'x5'); __lifelineUndo.change(() => { e.start = '1850'; e.end = '1851'; }, 'Move “Extra memory 5”'); return 1; })()`);
+    await b.ev('__lifelineUndo.undo(); 1');
+    const toastText = await b.ev(`document.querySelector('#toast').textContent`);
+    expect(/Undid: Move “Extra memory 5” — now /.test(toastText), `the undo message doesn't say where the memory is now: ${toastText}`);
+    expect((await b.ev('__lifelineUndo.flash()')).includes('x5'), 'the memory an undo changed does not glow');
+    await browser.sleep(700);
+    const onScreen = await b.ev(`(() => { const el = document.querySelector('#lanes [data-ev="x5"] .shape'); if (!el) return false; const r = el.getBoundingClientRect(); const w = document.querySelector('#lanesWrap').getBoundingClientRect(); return r.right > w.left && r.left < w.right && r.bottom > w.top && r.top < w.bottom; })()`);
+    expect(onScreen, 'the memory an undo changed is not brought into view');
+    // Closing and opening again: Undo carries on.
+    await b.ev('__lifelineUndo.save()');
+    const before = await b.ev('__lifelineUndo.steps()');
+    expect(fs.existsSync(path.join(dir, 'undo-history.json')), 'the undo history was not saved');
+    await b.reload();
+    await b.waitFor(`window.__lifelineUndo && __lifelineUndo.steps().past > 0`, 8000).catch(() => { throw new Error('Undo was forgotten after reopening'); });
+    const after = await b.ev('__lifelineUndo.steps()');
+    expect(after.past === before.past && after.future === before.future, `reopening changed the history: ${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+    expect((await state()) === states[n], 'reopening did not load the same timeline');
+    await b.ev('__lifelineUndo.undo(); 1');
+    expect((await state()) === states[n - 1], 'undo after reopening did not bring back the right state');
+    // A damaged history file never loses a memory: a step that doesn't fit is refused.
+    await b.ev('__lifelineUndo.save()');
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'lifeline.json'), 'utf8'));
+    const count = saved.events.length;
+    fs.writeFileSync(path.join(dir, 'undo-history.json'), JSON.stringify({ version: 1, stamp: saved.updatedAt, future: [],
+      past: [{ label: 'Damaged', diff: { lists: { events: { ch: [], order: [['x1'], ['x1']] } } } }] }));
+    await b.reload();
+    await b.waitFor(`window.__lifelineUndo && __lifelineUndo.steps().past === 1`, 8000).catch(() => { throw new Error('the test history was not loaded'); });
+    await b.ev('__lifelineUndo.undo(); 1');
+    expect((await b.ev('__lifelineUndo.data().events.length')) === count, 'a damaged undo step lost memories');
+    expect(/can’t be undone/.test(await b.ev(`document.querySelector('#toast').textContent`)), 'a damaged undo step gave no message');
+    // A timeline changed somewhere else since: the old steps no longer apply and are dropped.
+    await b.ev('__lifelineUndo.save()');
+    const file = JSON.parse(fs.readFileSync(path.join(dir, 'lifeline.json'), 'utf8'));
+    file.updatedAt = 'changed-elsewhere';
+    fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify(file));
+    await b.reload();
+    await browser.sleep(1200);
+    expect((await b.ev('__lifelineUndo.steps()')).past === 0, 'old undo steps were kept for a timeline changed elsewhere');
+    expect(!b.errors.length, `the page reported errors: ${b.errors.join(' | ').slice(0, 400)}`);
+  } finally {
+    await b.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---------- flags: a country shows its flag alone; its name comes in on hover, inside the bar ----------
 async function flags() {
   // Every flag draws at every bar shape, from a sliver to a wide card, with no impossible sizes.
@@ -536,7 +759,7 @@ async function flags() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, tour, flags, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

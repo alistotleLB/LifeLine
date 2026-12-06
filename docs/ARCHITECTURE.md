@@ -9,17 +9,35 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 
 ## server.js
 
-- Has no dependencies. It listens on 127.0.0.1 only and refuses requests whose Host or Origin isn't this machine.
-- `GET/PUT /api/data` holds the whole timeline as one JSON file. Saves are queued, written atomically, and refused with 409 when another window saved first. A daily copy goes to `backups/`, and the last 30 are kept.
+- Has no dependencies. It listens on 127.0.0.1 only and refuses requests whose Host or Origin isn't this machine. Pages are served with a strict Content-Security-Policy (`CSP` in server.js: only LifeLine's own scripts run; inline styles, `data:` and `blob:` images are allowed), so nothing hidden in a timeline file can run as code.
+- `GET/PUT /api/data` holds the whole timeline as one JSON file. Saves are queued, written atomically (`writeAtomic` retries a refused swap for about 2 s, then fails, so the page shows the problem and retries; it never writes over the file in place), and refused with 409 when another window saved first (the `updatedAt` stamps are compared as text). A daily copy goes to `backups/`, and the last 30 are kept.
+- Backups (`/api/backup.zip`, `--backup-to`) hold `lifeline.json` and only the photos it still uses (`photosInUse`). Photos of deleted memories stay in `photos/` so Undo works, but never go into a backup.
 - `/api/photos/*`, `/photos/*`, `/api/backup.zip`, `/api/version` (read from `package.json`, the only place the version lives).
 - `/api/whats-new?v=` returns that version's items from `CHANGELOG.md`, which is shipped inside the app. The page shows them once after an update (`settings.seenVersion` remembers the last one shown; a fresh timeline just records it). Before an update, the desktop app shows the items from the GitHub release notes' "What's new" list (`whatsNewFromNotes` in `electron/main.cjs`), next to "Restart to update".
 - Run directly, it is the browser version. Required as a module, it exports `start(port)`, `whenIdle()` and `DATA_DIR` for the desktop app.
+
+## Loading a timeline (public/app.js)
+
+- `Store.load`: 200 is the timeline, 204 means none yet, a failed fetch or 404 means the browser-only mode. Any other answer is an error: the "couldn't be opened" dialog shows and saving stays paused, so a locked file never looks like a fresh start.
+- `normalize` checks everything in a loaded or restored file. Ids go into the page's markup, so `idFixer` keeps only plain ones (`[A-Za-z0-9_-]`, up to 64) and gives anything else, or a repeat, a new id; references (an event's layer, colour code, people, related memories and cover photo) follow through `fix.ref`. `cleanD` drops dates the app can't draw (years outside 1800 to 2200, impossible months or days), and an event's end must come after its start.
+
+## Undo and redo (public/app.js, "undo & redo")
+
+- A step keeps only what it changed. `snap` cuts the timeline into records (each layer, colour code, chapter, person and memory, as JSON text, by id, plus `settings` and the top-level fields). `diffSnaps` gives, per list, `ch` = `[id, before, after, place before, place after]` (null and -1 = not there) and, only when records both states share swapped places, `order` = both id orders. `applyDiff` moves a snapshot back or forward along a step; a step that doesn't leave every record exactly once is refused, never allowed to lose one.
+- `histRecord` (from `commit`) adds a step, at most `HIST_MAX` (100). Typing in a form is one step: the step is re-made from where it began. Undo and redo (`stepTo`) don't run `normalize` (it tidies, for example people in no memory); they only check that no unsafe id comes back (`idsSafe`). Tour and What's new changes are not steps (`histSync`).
+- After an undo or redo, `showChange` brings the changed memories into view and gives them the `flash` class (a fading glow, `undo-glow` in styles.css) for 1.8 s; the message adds "— now <dates>" when one memory moved.
+- `HistFile` keeps the history in `undo-history.json` next to the timeline (`GET/PUT /api/history`; in the browser-only mode, localStorage), with the timeline's `updatedAt` as its stamp. It is written about 1.5 s after a change, only once the timeline itself is saved, and on closing. The server only accepts a history whose stamp matches the timeline on disk, and the page drops a history whose stamp doesn't match the timeline it opened. Moving the memories folder takes it along; backups don't include it.
+
+## Drawing the timeline
+
+- `render` rebuilds the axis, chapters, lanes and Whole life strip from markup. On screen, `lanesMarkup` draws only rows within `BAND` (700 px) of what you can see; scrolling near the edge of that band redraws. The selected memories, the focused one and `S.keepEv` (a memory being brought into view by `focusEvent` or the tour) are always drawn. Snapshots draw everything.
+- The Whole life strip's memories are rebuilt only when their markup changes; panning just moves its window (`placeOverviewWindow`).
 
 ## The memories folder (desktop)
 
 `LifeLine.exe --backup-to <file.zip>` saves the same backup as ⋯ → Back up everything (`server.saveBackup`, sharing `writeZip` with `/api/backup.zip`) from the folder in use and quits without a window; exit codes 0 saved, 2 nothing saved yet, 3 folder missing, 4 too big, 1 other. The uninstaller uses it.
 
-`electron/storage.cjs` (plain Node, tested by `npm test -- --only storage`) decides where memories live. `<userData>/folder.json` holds the chosen folder; without it the folder is `<userData>/data`. On start, `main.cjs` reads it before requiring `server.js`. A chosen folder that no longer exists shows `electron/missing-folder.html` and the server isn't started, so nothing is ever created there. Settings → Change folder… (IPC `storage-*`) works like this: pick, then `resolveTarget` (a busy folder gets a `LifeLine` subfolder), then `problemWith` (refuses the same folder, nested folders, or the app's own folder), then the page's own confirm dialog, then save and wait for `whenIdle`, then `switchTo` (copy, check every size, parse lifeline.json; `replace` keeps the other timeline in its backups), then `writeConfig`, then relaunch. Tests use `LIFELINE_TEST_PICK` instead of the folder picker, and put `userData` next to the test data folder.
+`electron/storage.cjs` (plain Node, tested by `npm test -- --only storage`) decides where memories live. `<userData>/folder.json` holds the chosen folder; without it the folder is `<userData>/data`. On start, `main.cjs` reads it before requiring `server.js`. A chosen folder that no longer exists shows `electron/missing-folder.html` and the server isn't started, so nothing is ever created there. Settings → Change folder… (IPC `storage-*`) works like this (`storage-apply` only accepts a folder that `storage-pick` or `storage-describe-default` offered, so nothing in the page can send the memories elsewhere): pick, then `resolveTarget` (a busy folder gets a `LifeLine` subfolder), then `problemWith` (refuses the same folder, nested folders, or the app's own folder), then the page's own confirm dialog, then save and wait for `whenIdle`, then `switchTo` (copy, check every size, parse lifeline.json; `replace` keeps the other timeline in its backups), then `writeConfig`, then relaunch. Tests use `LIFELINE_TEST_PICK` instead of the folder picker, and put `userData` next to the test data folder.
 
 ## electron/
 
@@ -27,7 +45,8 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
   - The single-instance lock.
   - The window, whose size and place are remembered in `window.json`.
   - External links, sent to the normal browser through `setWindowOpenHandler` and `will-navigate`.
-  - Updates through electron-updater and GitHub Releases, checked only in the installed app. When an update is ready, the page shows a toast with "Restart now"; otherwise it installs on quit.
+  - Updates through electron-updater and GitHub Releases, checked only in the installed app. When an update is ready, the page shows a toast with "Restart now"; otherwise it installs on quit. A download that has been quiet for 30 minutes is checked again.
+  - A permission handler refuses everything the page might ask for (camera, location, notifications…) except copying a snapshot to the clipboard.
 - Quitting waits for `server.whenIdle()`, plus 400 ms for the page's last save, so a change made just before closing reaches the disk. The page's "leave site?" prompt is overridden (`will-prevent-unload`) because the app waits for saves itself.
 - `quiet.cjs` is the test-only quiet mode: `LIFELINE_TEST_QUIET=1` in a dev run makes the window unfocusable, see-through and click-through. Packaged builds ignore it.
 - `LIFELINE_TEST_REPORT=<file>`, in dev runs only, makes the app check itself, write a JSON report and quit. `tests/run.cjs` uses this.
@@ -63,7 +82,7 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 
 ## Building and releasing
 
-- `npm test` runs the syntax, server, tour (headless Edge, `tests/browser.cjs`) and quiet desktop checks; `--only <name>` runs one, and `--built` runs the desktop check on the built `app.asar`.
+- `npm test` runs the syntax, server, storage, missing, safety (a crafted timeline file, an unreadable file, the security policy, a lost mouse release), undo (a dozen kinds of change undone and redone exactly, the history's size, reopening, a damaged history file), tour (headless Edge, `tests/browser.cjs`), flags and quiet desktop checks; `--only <name>` runs one, and `--built` runs the desktop check on the built `app.asar`.
 - `npm run dist:win` builds `release/LifeLine-Setup-<v>.exe` (NSIS, per-user, auto-updating), `LifeLine-<v>-portable.exe` and `latest.yml`.
 - `npm run publish` (or `-- --draft`) refuses to run with uncommitted or unpushed work, then builds and uploads to GitHub Releases (alistotleLB/LifeLine).
 - `build/icon.png` is drawn from `public/icon.svg` (512 px, rendered with headless Edge).

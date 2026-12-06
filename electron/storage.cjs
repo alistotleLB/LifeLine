@@ -124,7 +124,7 @@ function listFiles(dir, base = dir) {
  * backups the target already has (replace mode keeps the other timeline's history).
  */
 async function copyData(from, to, { onProgress = () => {}, keepExisting = false } = {}) {
-  let files = listFiles(from).filter((f) => /^lifeline\.json$/i.test(f) || /^(photos|backups)[\\/]/i.test(f));
+  let files = listFiles(from).filter((f) => /^(lifeline|undo-history)\.json$/i.test(f) || /^(photos|backups)[\\/]/i.test(f));
   if (keepExisting) files = files.filter((f) => !(/^backups[\\/]/i.test(f) && fs.existsSync(path.join(to, f))));
   files.sort((a, b) => (/^lifeline\.json$/i.test(a) ? 1 : 0) - (/^lifeline\.json$/i.test(b) ? 1 : 0));
   const total = files.reduce((n, f) => n + fs.statSync(path.join(from, f)).size, 0);
