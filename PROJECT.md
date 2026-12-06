@@ -114,5 +114,5 @@
 ## Known follow-ups
 
 
-- `tests/run.cjs` checks the server and the desktop shell, not the UI flows. The UI checks used for the audit (adding a memory, dragging, undo, the save warning, keyboard use, dialog focus) could be added to it.
+- Done 6 Dec 2026: the UI flows from the audit are now automated checks in `tests/run.cjs` (headless Edge on the demo life): `add`, `drag`, `undokeys` (Ctrl+Z/Ctrl+Y on real changes, and after reopening via `undo-history.json`), `unsaved` (server stopped: Not saved, the warning bar, the leave-page warning, saving once it is back), `keyboard`, `focus` (Tab stays inside About, Settings and Help), plus `backup` (`--backup-to` gives the same .zip as ⋯ → Back up everything; exit codes 2 and 3). Still by hand: hover and press in the installer, screen readers.
 - The app isn't code-signed, so Windows SmartScreen warns on first install.

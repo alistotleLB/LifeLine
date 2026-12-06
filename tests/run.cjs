@@ -3,7 +3,8 @@
  * LifeLine checks. Nothing opens on screen and your real data is never touched.
  *
  *   npm test                         every check
- *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags, desktop)
+ *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
+ *                                    add, drag, undokeys, unsaved, keyboard, focus, backup, desktop)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -44,7 +45,7 @@ function request(port, method, url, { body, headers = {} } = {}) {
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers: { Host: `localhost:${port}`, ...headers } }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('end', () => resolve({ status: res.statusCode, buf: Buffer.concat(chunks), body: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('error', reject);
     if (body) req.write(body);
@@ -758,8 +759,361 @@ async function flags() {
   }
 }
 
+// ---------- UI flows (headless Edge, on the made-up life in demo/): add, drag, undo keys, save warning, keyboard, dialog focus ----------
+// A temp data folder holding the demo timeline, with the tour and What's new already seen.
+function demoDir(name, tweak) {
+  const dir = tmpDir(name);
+  const demo = JSON.parse(fs.readFileSync(path.join(ROOT, 'demo/demo-timeline.json'), 'utf8'));
+  demo.settings = { ...demo.settings, tourDone: true, seenVersion: VERSION };
+  if (tweak) tweak(demo);
+  fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify(demo));
+  return dir;
+}
+const savedFile = (dir, file = 'lifeline.json') => {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')); } catch { return null; }
+};
+async function waitSavedFile(dir, test, what, ms = 8000, file = 'lifeline.json') {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const d = savedFile(dir, file);
+    if (d && test(d)) return d;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`the saved file never showed: ${what}`);
+}
+// Opens the demo life in headless Edge and runs fn(b, dir); always closes Edge and removes the folder.
+async function withDemo(name, fn, opts = {}) {
+  const browser = require('./browser.cjs');
+  const dir = demoDir(name, opts.tweak);
+  const b = await browser.open({ dataDir: dir, width: 1400, height: 900 });
+  try {
+    await b.waitFor(`window.__lifelineUndo && document.querySelectorAll('#lanes [data-ev]').length > 5`, 10000).catch(() => { throw new Error('the timeline did not draw'); });
+    await browser.sleep(300);
+    await fn(b, dir);
+    if (!opts.allowErrors) expect(!b.errors.length, `the page reported errors: ${b.errors.join(' | ').slice(0, 400)}`);
+  } finally {
+    await b.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+const evIn = (d, id) => (d.events || []).find((e) => e.id === id);
+const dayMs = (s) => Date.parse(`${s}-01-01`.slice(0, 10));
+// The widest bar with an end date that sits fully on screen, clear of the layer names on the left.
+const WIDE_BAR = `(() => {
+  const d = __lifelineUndo.data();
+  const w = document.querySelector('#lanesWrap').getBoundingClientRect();
+  let best = null;
+  for (const e of d.events) {
+    const layer = d.layers.find((l) => l.id === e.layerId);
+    if (!e.end || e.ongoing || e.locked || !layer || layer.locked) continue;
+    const el = document.querySelector('#lanes [data-ev="' + CSS.escape(e.id) + '"] .shape');
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 60 || r.left < w.left + 200 || r.right > w.right - 200 || r.top < w.top + 4 || r.bottom > w.bottom - 4) continue;
+    if (!best || r.width > best.w) best = { id: e.id, title: e.title, start: e.start, end: e.end, layerId: e.layerId, x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right, w: r.width };
+  }
+  return best;
+})()`;
+async function wideBar(b) {
+  const bar = await b.ev(WIDE_BAR);
+  expect(bar, 'no memory bar is wide enough on screen to drag');
+  return bar;
+}
+const toastText = (b) => b.ev(`document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent`);
+const memoryCount = (b) => b.ev('__lifelineUndo.data().events.length');
+
+// Adding a memory with the Add button and its form.
+async function addFlow() {
+  await withDemo('add', async (b, dir) => {
+    const before = await memoryCount(b);
+    // Opening the form and closing it with nothing typed adds nothing.
+    await b.click('#addBtn');
+    await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('"Add" did not open the memory form'); });
+    await b.key('Escape');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Esc did not close an empty memory form'); });
+    expect((await memoryCount(b)) === before, 'an empty form that was closed still added a memory');
+    // A real one.
+    await b.click('#addBtn');
+    await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000);
+    await b.click('.ev-form [name="title"]');
+    await b.type('Learned to sail');
+    await b.ev(`(() => { const s = document.querySelector('.ev-form [name="layer"]'); s.value = 'l_hobby'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    await b.click('.ev-form .yr');
+    await b.type('2015');
+    await b.click('.ev-form button[type="submit"]');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('the memory form did not close after Done'); });
+    const d = await waitSavedFile(dir, (x) => x.events.some((e) => e.title === 'Learned to sail'), 'the new memory');
+    const ev = d.events.find((e) => e.title === 'Learned to sail');
+    expect(ev.layerId === 'l_hobby' && String(ev.start).startsWith('2015'), `the new memory was saved as ${JSON.stringify({ layer: ev.layerId, start: ev.start })}`);
+    expect(d.events.length === before + 1, `adding one memory changed the count from ${before} to ${d.events.length}`);
+    expect(await b.ev(`!!document.querySelector('#lanes [data-ev="${ev.id}"]')`), 'the new memory does not appear on the timeline');
+    expect(await b.ev(`document.querySelector('#savePill').classList.contains('saved')`), 'the save pill does not say Saved');
+  });
+}
+
+// Dragging a bar moves it in time; dragging its end changes only when it ended.
+async function dragFlow() {
+  await withDemo('drag', async (b, dir) => {
+    const bar = await wideBar(b);
+    await b.drag({ x: bar.x, y: bar.y }, { x: bar.x + 160, y: bar.y });
+    let d = await waitSavedFile(dir, (x) => evIn(x, bar.id).start !== bar.start, `“${bar.title}” moved`);
+    let e = evIn(d, bar.id);
+    expect(dayMs(e.start) > dayMs(bar.start) && dayMs(e.end) > dayMs(bar.end), `dragging right did not move “${bar.title}” later: ${bar.start}–${bar.end} → ${e.start}–${e.end}`);
+    expect(e.layerId === bar.layerId, 'a sideways drag moved the memory to another layer');
+    expect(/^Moved “/.test(await toastText(b)), `no "Moved" message after the drag: ${await toastText(b)}`);
+    // The end of the bar: only the end date changes.
+    const moved = await b.ev(`(() => { const r = document.querySelector('#lanes [data-ev="${bar.id}"] .shape').getBoundingClientRect(); return { right: r.right, y: r.top + r.height / 2 }; })()`);
+    const was = { start: e.start, end: e.end };
+    await b.drag({ x: moved.right - 3, y: moved.y }, { x: moved.right - 90, y: moved.y });
+    d = await waitSavedFile(dir, (x) => evIn(x, bar.id).end !== was.end, `the end of “${bar.title}” changed`);
+    e = evIn(d, bar.id);
+    expect(e.start === was.start && dayMs(e.end) < dayMs(was.end), `dragging the end changed ${was.start}–${was.end} to ${e.start}–${e.end}`);
+    expect(/is now/.test(await toastText(b)), `no "is now" message after changing the end: ${await toastText(b)}`);
+    // Pressing a bar without moving it opens its card and changes nothing.
+    const now = await b.ev(`(() => { const r = document.querySelector('#lanes [data-ev="${bar.id}"] .shape').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await b.click(now);
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error('clicking a bar did not open its card'); });
+    await new Promise((r) => setTimeout(r, 600));
+    const after = evIn(savedFile(dir), bar.id);
+    expect(after.start === e.start && after.end === e.end, 'clicking a bar changed its dates');
+  });
+}
+
+// Ctrl+Z / Ctrl+Y on real changes, and Undo still working after the page is opened again (undo-history.json).
+async function undoKeys() {
+  await withDemo('undokeys', async (b, dir) => {
+    const bar = await wideBar(b);
+    await b.drag({ x: bar.x, y: bar.y }, { x: bar.x + 160, y: bar.y });
+    const moved = evIn(await waitSavedFile(dir, (x) => evIn(x, bar.id).start !== bar.start, 'the drag'), bar.id);
+    await b.key('z', { ctrl: true });
+    await waitSavedFile(dir, (x) => evIn(x, bar.id).start === bar.start && evIn(x, bar.id).end === bar.end, 'Ctrl+Z putting the bar back');
+    expect(/^Undid: Move “/.test(await toastText(b)), `Ctrl+Z gave the message: ${await toastText(b)}`);
+    await b.key('y', { ctrl: true });
+    await waitSavedFile(dir, (x) => evIn(x, bar.id).start === moved.start && evIn(x, bar.id).end === moved.end, 'Ctrl+Y moving it again');
+    await b.key('z', { ctrl: true, shift: true });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(evIn(savedFile(dir), bar.id).start === moved.start, 'Ctrl+Shift+Z with nothing to redo changed something');
+    await b.key('z', { ctrl: true });
+    await waitSavedFile(dir, (x) => evIn(x, bar.id).start === bar.start, 'the second Ctrl+Z');
+    // Delete a memory from its card with the Delete key.
+    await b.click({ x: bar.x, y: bar.y });
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error('clicking a bar did not open its card'); });
+    await b.key('Delete');
+    let d = await waitSavedFile(dir, (x) => !evIn(x, bar.id), 'the Delete key removing the memory');
+    // The undo history on disk must match the timeline on disk before we reopen.
+    await waitSavedFile(dir, (h) => h.stamp === String(savedFile(dir).updatedAt) && h.past.length >= 1, 'undo-history.json for the latest timeline', 8000, 'undo-history.json');
+    const steps = await b.ev('__lifelineUndo.steps()');
+    await b.reload();
+    await b.waitFor(`window.__lifelineUndo && __lifelineUndo.steps().past === ${steps.past}`, 8000)
+      .catch(async () => { throw new Error(`after reopening, Undo has ${JSON.stringify(await b.ev('window.__lifelineUndo && __lifelineUndo.steps()'))} steps instead of ${steps.past}`); });
+    await b.key('z', { ctrl: true });
+    d = await waitSavedFile(dir, (x) => !!evIn(x, bar.id), 'Ctrl+Z after reopening bringing the deleted memory back');
+    expect(evIn(d, bar.id).title === bar.title && evIn(d, bar.id).start === bar.start, 'the memory came back changed');
+    expect(await b.ev(`!!document.querySelector('#lanes [data-ev="${bar.id}"]')`), 'the memory brought back is not drawn');
+    // Ctrl+Z while typing in a box is the box's own undo, not the timeline's.
+    await b.click('#search');
+    const count = (await b.ev('__lifelineUndo.steps()')).past;
+    await b.key('z', { ctrl: true });
+    expect((await b.ev('__lifelineUndo.steps()')).past === count, 'Ctrl+Z in the search box undid a timeline change');
+  });
+}
+
+// The server goes away: a change shows "Not saved", then a bar across the window, leaving the page warns,
+// and everything saves once the server is back.
+async function unsavedFlow() {
+  await withDemo('unsaved', async (b, dir) => {
+    const bar = await wideBar(b);
+    await b.stopServer();
+    await b.drag({ x: bar.x, y: bar.y }, { x: bar.x + 160, y: bar.y });
+    await b.waitFor(`document.querySelector('#savePill').classList.contains('error')`, 5000).catch(() => { throw new Error('the save pill did not show a problem with the server gone'); });
+    expect(/Not saved/.test(await b.ev(`document.querySelector('#savePill').textContent`)), 'the save pill does not say "Not saved"');
+    expect(evIn(savedFile(dir), bar.id).start === bar.start, 'the file changed although the server was gone');
+    const warns = await b.ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`);
+    expect(warns, 'closing or reloading the page would not warn about the unsaved change');
+    await b.waitFor(`!document.querySelector('#saveBanner').hidden`, 9000).catch(() => { throw new Error('no warning bar across the window after 5 seconds'); });
+    const banner = await b.ev(`document.querySelector('#saveBanner').textContent`);
+    expect(/aren’t saved yet/.test(banner) && /keeps trying/.test(banner), `the warning bar says: ${banner}`);
+    await b.startServer();
+    await waitSavedFile(dir, (x) => evIn(x, bar.id).start !== bar.start, 'the change once the server was back', 12000);
+    await b.waitFor(`document.querySelector('#savePill').classList.contains('saved') && document.querySelector('#saveBanner').hidden`, 5000)
+      .catch(() => { throw new Error('the save pill or the warning bar did not clear after saving'); });
+    expect(!(await b.ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`)), 'the page still warns after everything was saved');
+  }, { allowErrors: true }); // a fetch to a stopped server is expected to fail
+}
+
+// The app without a mouse: shortcuts, Tab to a memory, Enter, the menu key, Esc.
+async function keyboardFlow() {
+  await withDemo('keyboard', async (b, dir) => {
+    const width = (id) => b.ev(`document.querySelector('#lanes [data-ev="${id}"] .shape').getBoundingClientRect().width`);
+    const bar = await wideBar(b);
+    // N opens a new memory with the cursor in its title; Ctrl+Enter saves it.
+    await b.key('n');
+    await b.waitFor(`document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('N did not open a new memory'); });
+    await b.waitFor(`document.activeElement && document.activeElement.name === 'title'`, 2000).catch(() => { throw new Error('N did not put the cursor in the title'); });
+    await b.type('Typed without a mouse');
+    await b.key('Enter', { ctrl: true });
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Ctrl+Enter did not save and close the form'); });
+    await waitSavedFile(dir, (x) => x.events.some((e) => e.title === 'Typed without a mouse'), 'the memory made with the keyboard');
+    // + zooms in, F fits the whole life again.
+    const w0 = await width(bar.id);
+    await b.key('+');
+    await new Promise((r) => setTimeout(r, 700));
+    const w1 = await b.ev(`(() => { const s = document.querySelector('#lanes [data-ev="${bar.id}"] .shape'); return s ? s.getBoundingClientRect().width : Infinity; })()`);
+    expect(w1 > w0 * 1.3, `+ did not zoom in (bar ${Math.round(w0)}px → ${Math.round(w1)}px)`);
+    await b.key('f');
+    await new Promise((r) => setTimeout(r, 700));
+    expect(Math.abs((await width(bar.id)) - w0) < 3, 'F did not show the whole life again');
+    // / jumps to search; Esc leaves it.
+    await b.key('/');
+    expect(await b.ev(`document.activeElement === document.querySelector('#search')`), '/ did not put the cursor in search');
+    await b.key('Escape');
+    expect(await b.ev(`document.activeElement !== document.querySelector('#search')`), 'Esc did not leave the search box');
+    // ? opens the help; Esc closes it.
+    await b.key('?');
+    await b.waitFor(`!document.querySelector('#modal').hidden`, 3000).catch(() => { throw new Error('? did not open the help'); });
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#modal').hidden`, 3000).catch(() => { throw new Error('Esc did not close the help'); });
+    // Tab reaches the memories on the timeline.
+    await b.ev(`document.activeElement && document.activeElement.blur(); 1`);
+    let onMemory = false;
+    for (let i = 0; i < 120 && !onMemory; i++) {
+      await b.key('Tab');
+      onMemory = await b.ev(`!!(document.activeElement && document.activeElement.closest && document.activeElement.closest('#lanes [data-ev]'))`);
+    }
+    expect(onMemory, 'Tab never reached a memory on the timeline');
+    const id = await b.ev(`document.activeElement.closest('[data-ev]').dataset.ev`);
+    const label = await b.ev(`document.activeElement.closest('[data-ev]').getAttribute('aria-label') || ''`);
+    expect(label.length > 3, 'a memory reached with Tab has no name for screen readers');
+    await b.key('Tab');
+    const id2 = await b.ev(`(document.activeElement.closest && document.activeElement.closest('#lanes [data-ev]') || {}).dataset?.ev || ''`);
+    expect(id2 && id2 !== id, 'Tab did not go on to the next memory');
+    await b.key('Enter');
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error('Enter on a memory did not open its card'); });
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 3000).catch(() => { throw new Error('Esc did not close the memory card'); });
+    // The menu key gives the memory's right-click menu, and the arrows move through it.
+    await b.ev(`document.querySelector('#lanes [data-ev="${id2}"]').focus(); 1`);
+    await b.key('ContextMenu');
+    await b.waitFor(`!document.querySelector('#ctxMenu').hidden`, 3000).catch(() => { throw new Error('the menu key did not open the memory menu'); });
+    await b.key('ArrowDown');
+    expect(await b.ev(`document.querySelector('#ctxMenu').contains(document.activeElement)`), 'the arrow keys do not move into the memory menu');
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#ctxMenu').hidden`, 3000).catch(() => { throw new Error('Esc did not close the memory menu'); });
+  });
+}
+
+// Tab and Shift+Tab stay inside an open dialog; Esc closes it.
+async function focusFlow() {
+  await withDemo('focus', async (b) => {
+    const dialogs = [
+      ['About', async () => { await b.click('#menuBtn'); await b.click('#menu [data-sub]'); await b.click('#menu [data-act="about"]'); }],
+      ['Settings', async () => { await b.click('#menuBtn'); await b.click('#menu [data-act="settings"]'); }],
+      ['Help', async () => { await b.key('?'); }],
+    ];
+    for (const [name, open] of dialogs) {
+      await open();
+      await b.waitFor(`!document.querySelector('#modal').hidden && document.querySelector('#modalCard').contains(document.activeElement)`, 3000)
+        .catch(() => { throw new Error(`${name}: the dialog did not open with the focus inside it`); });
+      const stops = await b.ev(`[...document.querySelectorAll('#modalCard button, #modalCard [href], #modalCard input, #modalCard select, #modalCard textarea')].filter((e) => e.offsetParent !== null && !e.disabled).length`);
+      expect(stops >= 1, `${name}: the dialog has no controls`);
+      const seen = new Set();
+      for (const shift of [false, true]) {
+        for (let i = 0; i < stops + 3; i++) {
+          await b.key('Tab', { shift });
+          const where = await b.ev(`(() => { const a = document.activeElement; return { inside: document.querySelector('#modalCard').contains(a), what: a ? (a.textContent || a.getAttribute('aria-label') || a.name || a.tagName).trim().slice(0, 30) : 'nothing' }; })()`);
+          expect(where.inside, `${name}: ${shift ? 'Shift+' : ''}Tab left the dialog (focus went to "${where.what}")`);
+          seen.add(where.what);
+        }
+      }
+      if (stops >= 2) expect(seen.size >= 2, `${name}: Tab did not move between controls`);
+      await b.key('Escape');
+      await b.waitFor(`document.querySelector('#modal').hidden`, 3000).catch(() => { throw new Error(`${name}: Esc did not close the dialog`); });
+    }
+  });
+}
+
+// ---------- backup: LifeLine.exe --backup-to <file> saves the same .zip as ⋯ → Back up everything ----------
+// The files in a .zip, from its table of contents: name, checksum and size of each.
+function zipEntries(buf) {
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  expect(eocd >= 0, 'not a .zip file');
+  const count = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    expect(buf.readUInt32LE(p) === 0x02014b50, 'a damaged .zip table of contents');
+    const n = buf.readUInt16LE(p + 28);
+    out.push(`${buf.subarray(p + 46, p + 46 + n).toString('utf8')} crc=${buf.readUInt32LE(p + 16)} size=${buf.readUInt32LE(p + 24)}`);
+    p += 46 + n + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+  }
+  return out;
+}
+async function backupCheck() {
+  const electronExe = require('electron');
+  const appPath = BUILT ? path.join(ROOT, 'release', 'win-unpacked', 'resources', 'app.asar') : ROOT;
+  const root = tmpDir('backup');
+  const run = (dataDir, out, extraEnv = {}) => new Promise((resolve) => {
+    const child = spawn(electronExe, [appPath, '--backup-to', out], {
+      env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: dataDir, ...extraEnv },
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    const t = setTimeout(() => (child.kill(), resolve('timed out')), 40000);
+    child.on('exit', (code) => (clearTimeout(t), resolve(code)));
+  });
+  const fg = watchForeground(25);
+  let server;
+  try {
+    // The demo life with two photos in use and one left over from a deleted memory.
+    const data = path.join(root, 'life', 'data');
+    fs.mkdirSync(path.join(data, 'photos'), { recursive: true });
+    const demo = JSON.parse(fs.readFileSync(path.join(ROOT, 'demo/demo-timeline.json'), 'utf8'));
+    demo.events[0].photos = [{ id: 'p1', file: 'keep01.jpg', thumb: 'keep01.thumb.jpg' }];
+    fs.writeFileSync(path.join(data, 'lifeline.json'), JSON.stringify(demo));
+    for (const [n, size] of [['keep01.jpg', 4000], ['keep01.thumb.jpg', 300], ['gone01.jpg', 2000]]) fs.writeFileSync(path.join(data, 'photos', n), Buffer.alloc(size, n.length));
+    const out = path.join(root, 'My backup.zip');
+    const code = await run(data, out);
+    expect(code === 0, `--backup-to ended with ${code} instead of 0`);
+    expect(fs.existsSync(out) && !fs.existsSync(`${out}.part`), '--backup-to did not leave a finished .zip');
+    const fromExe = zipEntries(fs.readFileSync(out));
+    // The same folder through ⋯ → Back up everything (GET /api/backup.zip).
+    const port = 4793;
+    server = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env: { ...process.env, LIFELINE_PORT: String(port), LIFELINE_DATA_DIR: data }, stdio: 'pipe', windowsHide: true });
+    await new Promise((resolve, reject) => {
+      server.stdout.on('data', (d) => String(d).includes('LifeLine is running') && resolve());
+      server.on('exit', () => reject(new Error('server stopped')));
+      setTimeout(() => reject(new Error('server did not start')), 8000);
+    });
+    const r = await request(port, 'GET', '/api/backup.zip');
+    expect(r.status === 200, `Back up everything answered ${r.status}`);
+    const fromMenu = zipEntries(r.buf);
+    expect(fromExe.join('\n') === fromMenu.join('\n'), `--backup-to and Back up everything differ:\n    exe:  ${fromExe.join(' | ')}\n    menu: ${fromMenu.join(' | ')}`);
+    expect(fromExe.some((e) => e.startsWith('lifeline.json ')) && fromExe.some((e) => e.startsWith('README.txt ')), `the backup lacks the timeline or its README: ${fromExe.join(' | ')}`);
+    expect(fromExe.some((e) => e.startsWith('photos/keep01.jpg ')) && fromExe.some((e) => e.startsWith('photos/keep01.thumb.jpg ')), 'a photo in use is missing from the --backup-to file');
+    expect(!fromExe.some((e) => e.includes('gone01')), 'a photo no memory uses went into the --backup-to file');
+    // Nothing saved yet: exit code 2 and no file.
+    const empty = path.join(root, 'empty', 'data');
+    fs.mkdirSync(empty, { recursive: true });
+    const out2 = path.join(root, 'empty.zip');
+    const code2 = await run(empty, out2);
+    expect(code2 === 2 && !fs.existsSync(out2) && !fs.existsSync(`${out2}.part`), `with nothing saved, --backup-to ended with ${code2} and ${fs.existsSync(out2) ? 'made' : 'made no'} file`);
+    // The chosen memories folder is gone (a USB drive unplugged): exit code 3.
+    const gone = path.join(root, 'gone');
+    fs.mkdirSync(path.join(gone, 'userdata'), { recursive: true });
+    fs.writeFileSync(path.join(gone, 'userdata', 'folder.json'), JSON.stringify({ dataDir: path.join(gone, 'USB drive', 'LifeLine') }));
+    const code3 = await run(path.join(gone, 'data'), path.join(root, 'gone.zip'), { LIFELINE_TEST_USE_CONFIG: '1' });
+    expect(code3 === 3 && !fs.existsSync(path.join(root, 'gone.zip')), `with the memories folder gone, --backup-to ended with ${code3}`);
+  } finally {
+    if (server) server.kill();
+    fg.kill();
+  }
+  const front = (await fg.stop()).trim();
+  expect(!front.split(',').some((n) => /^electron$/i.test(n.trim())), `a test window came to the front (seen: ${front})`);
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, backup: backupCheck, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();
@@ -770,7 +1124,7 @@ async function flags() {
       results.push([name, `FAILED: ${err.message}`, Date.now() - t]);
     }
   }
-  for (const [n, s, ms] of results) console.log(`  ${s === 'ok' ? '✓' : '✗'} ${n.padEnd(8)} ${s === 'ok' ? '' : s} (${ms} ms)`);
+  for (const [n, s, ms] of results) console.log(`  ${s === 'ok' ? '✓' : '✗'} ${n.padEnd(9)} ${s === 'ok' ? '' : s} (${ms} ms)`);
   const failed = results.filter((r) => r[1] !== 'ok').length;
   console.log(failed ? `\n  ${failed} failed` : `\n  All ${results.length} passed`);
   process.exit(failed ? 1 : 0);

@@ -82,7 +82,7 @@ The page (`public/`) is the same in both. It doesn't know which one it runs in, 
 
 ## Building and releasing
 
-- `npm test` runs the syntax, server, storage, missing, safety (a crafted timeline file, an unreadable file, the security policy, a lost mouse release), undo (a dozen kinds of change undone and redone exactly, the history's size, reopening, a damaged history file), tour (headless Edge, `tests/browser.cjs`), flags and quiet desktop checks; `--only <name>` runs one, and `--built` runs the desktop check on the built `app.asar`.
+- `npm test` runs the syntax, server, storage, missing, safety (a crafted timeline file, an unreadable file, the security policy, a lost mouse release), undo (a dozen kinds of change undone and redone exactly, the history's size, reopening, a damaged history file), tour (headless Edge, `tests/browser.cjs`), flags, the UI flows (add, drag, undokeys, unsaved, keyboard, focus: headless Edge on `demo/demo-timeline.json` in a temp folder; `browser.cjs` can drag, press key combinations and stop and restart the test server), backup (`--backup-to` against `/api/backup.zip`, compared by each file's name, checksum and size, since the zip's timestamps differ) and quiet desktop checks; `--only <name>` runs one, and `--built` runs the desktop check on the built `app.asar`.
 - `npm run dist:win` builds `release/LifeLine-Setup-<v>.exe` (NSIS, per-user, auto-updating), `LifeLine-<v>-portable.exe` and `latest.yml`.
 - `npm run publish` (or `-- --draft`) refuses to run with uncommitted or unpushed work, then builds and uploads to GitHub Releases (alistotleLB/LifeLine).
 - `build/icon.png` is drawn from `public/icon.svg` (512 px, rendered with headless Edge).

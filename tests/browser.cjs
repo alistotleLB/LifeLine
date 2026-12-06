@@ -69,17 +69,29 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
     for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {} }
   };
 
-  try {
+  // The test server; the save-warning check stops it and starts it again on the same port.
+  async function startServer() {
     server = guard(spawn(process.execPath, [path.join(ROOT, 'server.js')], {
       env: { ...process.env, LIFELINE_PORT: String(port), LIFELINE_DATA_DIR: dataDir },
       stdio: 'pipe',
       windowsHide: true,
     }));
+    const s = server;
     await new Promise((resolve, reject) => {
-      server.stdout.on('data', (d) => String(d).includes('LifeLine is running') && resolve());
-      server.on('exit', () => reject(new Error('the test server stopped')));
+      s.stdout.on('data', (d) => String(d).includes('LifeLine is running') && resolve());
+      s.on('exit', () => reject(new Error('the test server stopped')));
       setTimeout(() => reject(new Error('the test server did not start')), 8000);
     });
+  }
+  async function stopServer() {
+    const s = server;
+    server = null;
+    if (!s || s.exitCode !== null) return;
+    await new Promise((resolve) => { s.once('exit', resolve); s.kill(); });
+  }
+
+  try {
+    await startServer();
 
     edge = launch(['--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, `--window-size=${width},${height}`, 'about:blank']);
     let target;
@@ -150,12 +162,33 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
       await sleep(150);
     };
     const type = async (text) => { await cdp('Input.insertText', { text }); await sleep(100); };
-    const keyCodes = { Escape: 27, Enter: 13, Tab: 9, Backspace: 8 };
-    const key = async (name) => {
-      const p = { key: name, code: name, windowsVirtualKeyCode: keyCodes[name] || 0 };
+    // A key press, optionally with Ctrl / Shift / Alt held: key('Escape'), key('z', { ctrl: true }), key('Tab', { shift: true }).
+    const keyCodes = { Escape: 27, Enter: 13, Tab: 9, Backspace: 8, Delete: 46, ContextMenu: 93, F10: 121, ArrowLeft: 37, ArrowRight: 39, ArrowUp: 38, ArrowDown: 40, ' ': 32, '/': 191, '?': 191, '+': 187, '=': 187, '-': 189 };
+    const keyNames = { ' ': 'Space', '/': 'Slash', '?': 'Slash', '+': 'Equal', '=': 'Equal', '-': 'Minus' };
+    const key = async (name, mods = {}) => {
+      const letter = /^[a-z]$/i.test(name);
+      const p = {
+        key: name,
+        code: letter ? `Key${name.toUpperCase()}` : keyNames[name] || name,
+        windowsVirtualKeyCode: letter ? name.toUpperCase().charCodeAt(0) : keyCodes[name] || 0,
+        modifiers: (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.shift ? 8 : 0),
+      };
       await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...p });
       await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...p });
       await sleep(150);
+    };
+    // A real mouse drag from one point to another, in small steps, with the left button held.
+    const drag = async (from, to, steps = 12) => {
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y });
+      await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= steps; i++) {
+        const x = from.x + ((to.x - from.x) * i) / steps;
+        const y = from.y + ((to.y - from.y) * i) / steps;
+        await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+        await sleep(30);
+      }
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(200);
     };
     const shot = async (file) => {
       fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
@@ -165,7 +198,7 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
     const reload = async () => { await loaded(); };
 
     await loaded();
-    return { ev, click, hover, type, key, waitFor, shot, setSize, reload, close, errors, dataDir, port };
+    return { ev, click, hover, type, key, drag, waitFor, shot, setSize, reload, close, stopServer, startServer, errors, dataDir, port };
   } catch (err) {
     await close();
     throw err;
