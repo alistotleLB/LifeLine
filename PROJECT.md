@@ -4,7 +4,7 @@
 
 ## Now
 
-- **Version 1.6.0, 6 Dec 2026: a lighter Undo that remembers, plus the technical audit fixes. Not committed or released yet.** (The audit fixes were first numbered 1.5.2; that was never released, so they go out in 1.6.0.)
+- **Version 1.6.0 RELEASED 6 Dec 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.6.0)**: a lighter Undo that remembers, plus the technical audit fixes.** (The audit fixes were first numbered 1.5.2; that was never released, so they go out in 1.6.0.)
   - **Undo, Ali's choice of A, B and E** (he turned down Undo/Redo buttons and an "earlier versions" list for now):
     - **A:** each step keeps only what it changed. At 5,000 memories, 100 steps take about 104 KB instead of 378 MB. A change takes 4 ms to record and an undo about 70 ms.
     - **B:** an undo or redo brings the memory it changed into view and makes it glow for a moment. The message says where a moved memory is now.
@@ -54,6 +54,8 @@
 - Not checked: Windows display scaling above 100%, screen readers, and the tour inside the installed app (the desktop check only confirms the app still starts).
 
 ## Log
+
+- 6 Dec 2026: 1.6.0 released from the clean worktree ../LifeLine-release (commit a7b75c0) with `npm run publish`. Tests 9/9 (new: safety, undo). Installer 123 MB, portable 108 MB. The published latest.yml says 1.6.0 and its sha512 matches the installer; the README button downloads the 1.6.0 installer. Not checked: an installed 1.5.1 offering the update. README and GUIDE mention that Undo works after closing; screenshots not retaken (nothing on screen changed).
 
 - 4 Dec 2026: 1.5.1 released (smoother fade behind country names). README screenshots retaken.
 
