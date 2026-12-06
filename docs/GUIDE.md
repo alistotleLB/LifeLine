@@ -6,7 +6,7 @@ Everything LifeLine can do, and how. New here? Start with the [quick start](../R
 
 There is no Save button. Every change — each word you type, each photo, each color — is saved to disk within a fraction of a second. The **Saved ✓** badge at the top shows it; if something goes wrong it turns red and keeps retrying.
 
-Every change can be undone: **Ctrl + Z** goes back step by step, **Ctrl + Y** goes forward again.
+Every change can be undone: **Ctrl + Z** goes back step by step, **Ctrl + Y** goes forward again. Undo still works after you close LifeLine and open it again, and the memory it changed comes into view and glows for a moment.
 
 ## Where your memories are saved
 

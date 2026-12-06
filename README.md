@@ -61,7 +61,7 @@ It was made by a TV producer who spends his days on edit timelines and wanted on
 - **Feel the scale of it.** Life in numbers shows your life in weeks, where the time went, and your busiest years.
 - **Take a picture of your whole life.** Snapshot makes one image you can print, frame or send to someone.
 - **Watch it back.** Play turns your life, a chapter or a friendship into a slideshow.
-- **Never lose a thing.** Every change saves instantly, undo goes back step by step, and a daily backup is kept automatically.
+- **Never lose a thing.** Every change saves instantly, undo goes back step by step (even after you close LifeLine), and a daily backup is kept automatically.
 
 ## Screenshots
 
