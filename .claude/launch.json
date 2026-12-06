@@ -2,17 +2,6 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "lifeline",
-      "runtimeExecutable": "node",
-      "runtimeArgs": [
-        "server.js"
-      ],
-      "port": 4747,
-      "env": {
-        "LIFELINE_PORT": "4747"
-      }
-    },
-    {
       "name": "lifeline-demo",
       "runtimeExecutable": "node",
       "runtimeArgs": [
