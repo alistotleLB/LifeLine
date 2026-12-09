@@ -106,7 +106,7 @@ The full list of everything you can do, with shortcuts, is in the **[user guide]
 
 - **Nothing leaves your computer.** No account, no cloud and no tracking. LifeLine only goes online to check for a new version.
 - **Plain files you own, where you want them.** Your timeline is one JSON file with your photos in a folder next to it. **⋯ → Settings** shows where, and **Change folder…** moves everything to a folder you choose, such as OneDrive or a USB drive.
-- **Backups built in.** A copy is kept for each of the last 30 days you used LifeLine. **Settings → Back up everything** makes one `.zip` with all your memories and photos.
+- **Backups built in.** A copy is kept for each of the last 30 days you used LifeLine. **Settings → Back up now** makes one `.zip` with all your memories and photos.
 
 ## FAQ
 
@@ -114,7 +114,7 @@ The full list of everything you can do, with shortcuts, is in the **[user guide]
 
 **Do I need an account or the internet?** Neither. Everything works offline, the world map included.
 
-**How do I move to a new computer?** Choose **Settings → Back up everything** for one `.zip` file, then **Settings → Restore from backup…** on the new computer.
+**How do I move to a new computer?** Choose **Settings → Back up now** for one `.zip` file, then **Settings → Restore from backup…** on the new computer.
 
 **What if I don't remember the exact date?** Put in what you know. A year alone is fine; month and day are optional. Memories you can't date yet wait under **Unplaced**.
 

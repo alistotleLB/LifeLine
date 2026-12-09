@@ -621,7 +621,7 @@
       if (hi != null && lo == null) start = end - 2 * YEAR;
       else end = start + 2 * YEAR;
     }
-    return { start, end, first: lo != null ? lo : a, limitedEnd: hi != null };
+    return { start, end, first: lo != null ? lo : a, last: hi != null ? hi : b, limitedEnd: hi != null };
   }
 
   function viewBounds() {
@@ -956,6 +956,7 @@
     const el = $('#savePill');
     el.className = `save-pill ${state}`;
     updateSaveBanner(state, detail);
+    paintSettingsStatus();
     if (state === 'saving') {
       el.innerHTML = '<span class="spin"></span><span class="lbl">Saving…</span>';
       el.title = 'Saving your changes…';
@@ -2659,10 +2660,13 @@
   }
 
   // ---- Updates (desktop app only) ----
-  // The app checks on start and every few hours, and downloads new versions in the background.
-  // About and Settings show where that stands, with a button; a toast says when one is ready.
+  // The app checks on start and every few hours. With "Download updates automatically" on
+  // (the default) it downloads new versions in the background; off, it only says one exists.
+  // A found update shows "Update available" beside ⋯; it opens the list of changes since the
+  // running version, with Update now and Update later. About and Settings show the status too.
   const Desk = window.lifelineDesktop || null;
   let updateState = { status: Desk ? 'checking' : 'none' };
+  const updateFound = (u) => u.status === 'available' || u.status === 'downloading' || u.status === 'ready';
   function updateRowHtml() {
     if (!Desk) return '';
     return `<div class="update-row" data-update-row>${updateRowInner()}</div>`;
@@ -2675,6 +2679,8 @@
         return `<span class="update-msg"><span class="update-spin" aria-hidden="true"></span>Checking for updates…</span>`;
       case 'latest':
         return `<span class="update-msg">✓ You have the latest version</span>${btn('Check for updates', 'check')}`;
+      case 'available':
+        return `<span class="update-msg">LifeLine ${esc(u.version || '')} is available</span>${btn('See what’s new', 'notes')}${btn('Update now', 'now', true)}`;
       case 'downloading':
         return `<span class="update-msg">Downloading LifeLine ${esc(u.version || '')}… ${u.percent || 0}%</span><span class="update-bar"><i style="width:${u.percent || 0}%"></i></span>`;
       case 'ready':
@@ -2689,29 +2695,108 @@
         return '';
     }
   }
-  function refreshUpdateRows() {
-    for (const row of document.querySelectorAll('[data-update-row]')) row.innerHTML = updateRowInner();
+  // Settings: the "Download updates automatically" switch (not in the portable copy, which never updates).
+  function autoUpdateHtml() {
+    if (!Desk || updateState.status === 'portable') return '';
+    return `<label class="check update-auto"><input type="checkbox" data-update-auto${updateState.autoDownload === false ? '' : ' checked'}><span>Download updates automatically</span></label>`;
   }
+  function refreshUpdateUi() {
+    for (const row of document.querySelectorAll('[data-update-row]')) row.innerHTML = updateRowInner();
+    refreshSettingsUpdate();
+    const btn = $('#updateBtn');
+    if (btn) {
+      btn.hidden = !updateFound(updateState);
+      const tip = updateState.version ? `LifeLine ${updateState.version} is available` : 'Update available';
+      btn.title = tip;
+      btn.setAttribute('aria-label', tip);
+    }
+    const box = $('[data-update-auto]', modalCard);
+    if (box) box.checked = updateState.autoDownload !== false;
+    const dlg = $('[data-update-dialog]', modalCard);
+    if (dlg) {
+      if (!updateFound(updateState)) closeModal(true);
+      else fillUpdateDialog(dlg);
+    }
+  }
+
+  // The dialog behind "Update available": every change since the running version, newest first.
+  function changesHtml(changes) {
+    const list = (changes || []).filter((c) => c && c.items && c.items.length);
+    if (!list.length) return `<p class="whatsnew-empty">See what changed <a href="${REPO_URL}/releases" target="_blank" rel="noopener noreferrer">on GitHub</a>.</p>`;
+    if (list.length === 1) return whatsNewListHtml(list[0].items);
+    return list.map((c) => `<h3 class="update-ver">LifeLine ${esc(c.version)}</h3>${whatsNewListHtml(c.items)}`).join('');
+  }
+  function openUpdateDialog() {
+    if (!updateFound(updateState)) return;
+    openModal(`<div data-update-dialog>
+        <div class="snap-head"><h2 data-update-title></h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <p class="update-since" data-update-since></p>
+        <div class="update-changes" data-update-changes></div>
+        <div data-update-progress></div>
+        <div class="modal-actions"><span class="sp"></span>
+          <button type="button" class="btn" data-close>Update later</button>
+          <button type="button" class="btn primary" data-update-act="now">Update now</button>
+        </div>
+      </div>`, {
+      onClose: () => {
+        if (updateState.installWhenReady) Desk.updateLater();
+      },
+    });
+    fillUpdateDialog($('[data-update-dialog]', modalCard));
+  }
+  let shownChanges = '';
+  function fillUpdateDialog(dlg) {
+    const u = updateState;
+    $('[data-update-title]', dlg).textContent = u.status === 'ready' ? `LifeLine ${u.version || ''} is ready` : `LifeLine ${u.version || ''} is available`;
+    $('[data-update-since]', dlg).textContent = u.current ? `You have ${u.current}. Here’s what’s changed since then:` : 'Here’s what’s changed:';
+    const key = JSON.stringify(u.changes || []);
+    if (key !== shownChanges || !$('[data-update-changes]', dlg).innerHTML) {
+      shownChanges = key;
+      $('[data-update-changes]', dlg).innerHTML = changesHtml(u.changes);
+    }
+    const prog = $('[data-update-progress]', dlg);
+    const now = $('[data-update-act="now"]', dlg);
+    if (u.status === 'downloading') {
+      const pct = u.percent || 0;
+      prog.innerHTML = `<div class="update-row update-row-left"><span class="update-msg">${u.installWhenReady ? 'Downloading… LifeLine restarts when it’s done.' : 'Downloading in the background…'} ${pct}%</span><span class="update-bar"><i style="width:${pct}%"></i></span></div>`;
+      now.disabled = !!u.installWhenReady;
+      now.textContent = u.installWhenReady ? 'Updating…' : 'Update now';
+    } else {
+      prog.innerHTML = `<p class="update-note">${u.status === 'ready' ? 'LifeLine saves your timeline and restarts.' : 'LifeLine downloads it, saves your timeline and restarts.'}</p>`;
+      now.disabled = false;
+      now.textContent = 'Update now';
+    }
+  }
+
   if (Desk) {
     const take = (u) => {
       if (!u) return;
       updateState = u;
-      refreshUpdateRows();
+      refreshUpdateUi();
     };
     Desk.getUpdateState().then(take).catch(() => {});
     Desk.onUpdateState((u) => {
       const wasReady = updateState.status === 'ready';
+      const askedNow = updateState.installWhenReady;
       take(u);
-      if (u.status === 'ready' && !wasReady) {
-        toast(`LifeLine ${u.version} is ready. It installs when you close LifeLine.`, { label: 'See what’s new', fn: () => openWhatsNew({ version: u.version, items: u.notes, ready: true }) });
+      if (u.status === 'ready' && !wasReady && !askedNow) {
+        toast(`LifeLine ${u.version} is ready. It installs when you close LifeLine.`, { label: 'See what’s new', fn: openUpdateDialog });
       }
     });
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-update-act]');
       if (!b) return;
-      if (b.dataset.updateAct === 'restart') Desk.restartToUpdate();
-      else if (b.dataset.updateAct === 'notes') openWhatsNew({ version: updateState.version, items: updateState.notes, ready: true });
+      const act = b.dataset.updateAct;
+      if (act === 'restart') Desk.restartToUpdate();
+      else if (act === 'now') {
+        if (!$('[data-update-dialog]', modalCard)) openUpdateDialog(); // from About or Settings: show what's coming and the progress
+        Desk.updateNow();
+      } else if (act === 'notes') openUpdateDialog();
       else Desk.checkForUpdates().then(take).catch(() => {});
+    });
+    document.addEventListener('change', (e) => {
+      const box = e.target.closest('[data-update-auto]');
+      if (box) Desk.setAutoDownload(box.checked).then(take).catch(() => {});
     });
   }
 
@@ -2721,7 +2806,7 @@
   function openModal(html, opts = {}) {
     closePopover();
     if (modal.hidden) modalOpener = document.activeElement;
-    modalCard.className = `modal-card${opts.wide ? ' wide' : ''}`;
+    modalCard.className = `modal-card${opts.wide ? ' wide' : ''}${opts.cls ? ` ${opts.cls}` : ''}`;
     modalCard.innerHTML = html;
     modal.hidden = false;
     const h = $('h2', modalCard);
@@ -6237,33 +6322,7 @@
       : '<b>You opened LifeLine straight from its file, so memories are saved in this browser only, and photos can’t be added.</b> To keep everything safely in files, start LifeLine with <code>Start LifeLine.cmd</code> — and use <b>Export backup</b> now and then.';
   }
 
-  // ---- Where memories are saved (Settings) ----
-  // The desktop app can show the folder in File Explorer and move everything to another folder.
-  function storageBoxHtml() {
-    if (Store.mode !== 'server') return `<div class="storage-note">${storageNote()}</div>`;
-    const desk = Desk && Desk.storage;
-    return `<div class="storage-box" data-storage>
-        <div class="storage-title">Where your memories are saved</div>
-        <div class="storage-path" data-storage-path>…</div>
-        <p class="storage-sub">Your timeline, photos and a backup for each of the last 30 days. Everything is saved as you go, and nothing is sent anywhere.</p>
-        ${desk ? `<div class="storage-actions">
-          <button type="button" class="btn small" data-storage-act="open">Show in File Explorer</button>
-          <button type="button" class="btn small" data-storage-act="change">Change folder…</button>
-          <button type="button" class="btn small ghost" data-storage-act="default" hidden>Use the standard folder</button>
-        </div>` : ''}
-      </div>`;
-  }
-  async function fillStorageBox() {
-    const box = $('[data-storage]', modalCard);
-    if (!box) return;
-    let info = null;
-    try {
-      info = Desk && Desk.storage ? await Desk.storage.get() : await fetch('api/where', { cache: 'no-store' }).then((r) => r.json());
-    } catch {}
-    $('[data-storage-path]', box).textContent = (info && info.dataDir) || 'Unknown';
-    const def = $('[data-storage-act="default"]', box);
-    if (def) def.hidden = !(info && info.custom);
-  }
+  // ---- Where memories are saved (Settings → Your files) ----
   function storageConfirm(d) {
     const where = `<div class="storage-path">${esc(d.target)}</div>`;
     if (d.problem) {
@@ -6325,54 +6384,267 @@
     });
   }
 
+  // ---- Settings ----
+  // One row per section: its name on the left, its controls on the right. Changes save as you
+  // go, and the header says where saving stands (it follows the save pill in the top bar). On the
+  // desktop, Backup says when and where the last backup file went (main.cjs remembers it), and
+  // Updates shows the updater's state with "Check for updates".
+  const LS_LAST_BACKUP = 'lifeline.lastBackup'; // browser version: when the last backup file was handed over
+  let backupState = { last: null, failed: null }; // desktop: from main.cjs
+  let backupError = ''; // a backup LifeLine couldn't make this session (the reason)
+  let settingsInvalid = false; // a year in Settings that isn't saved yet
+
+  // "today at 14:02", "yesterday at 09:15", "3 December 2026 at 09:15"
+  function whenText(ms) {
+    const d = new Date(ms);
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const ago = Math.round((day(new Date()) - day(d)) / 86400000);
+    if (ago === 0) return `today at ${time}`;
+    if (ago === 1) return `yesterday at ${time}`;
+    return `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })} at ${time}`;
+  }
+  function agoText(ms) {
+    const m = Math.floor((Date.now() - ms) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return `${m} ${m === 1 ? 'minute' : 'minutes'} ago`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} ${h === 1 ? 'hour' : 'hours'} ago`;
+    return whenText(ms);
+  }
+  // A long folder path, shortened in the middle so the drive and the last folders stay visible.
+  function shortPath(p, max = 58) {
+    if (!p || p.length <= max) return p || '';
+    const sep = p.includes('\\') ? '\\' : '/';
+    const parts = p.split(sep);
+    const head = [parts[0]];
+    const tail = [parts[parts.length - 1]];
+    const fits = (h, t) => [...h, '…', ...t].join(sep).length <= max;
+    let i = parts.length - 2;
+    while (i > 0 && fits(head, [parts[i], ...tail])) tail.unshift(parts[i--]);
+    let j = 1;
+    while (j <= i && fits([...head, parts[j]], tail)) head.push(parts[j++]);
+    return [...head, '…', ...tail].join(sep);
+  }
+
+  // Your files: where memories are saved. The desktop app can show the folder and move it.
+  function storageRowHtml() {
+    if (Store.mode !== 'server') return `<div class="storage-note">${storageNote()}</div>`;
+    const desk = Desk && Desk.storage;
+    return `<div data-storage><div class="set-path" data-storage-path>…</div>
+        ${desk ? `<div class="set-acts">
+          <button type="button" class="btn" data-storage-act="open">Show in File Explorer</button>
+          <button type="button" class="link-btn" data-storage-act="change">Move to another folder…</button>
+          <button type="button" class="link-btn" data-storage-act="default" hidden>Use the standard folder</button>
+        </div>` : ''}</div>`;
+  }
+  async function fillStorageBox() {
+    const box = $('[data-storage]', modalCard);
+    if (!box) return;
+    let info = null;
+    try {
+      info = Desk && Desk.storage ? await Desk.storage.get() : await fetch('api/where', { cache: 'no-store' }).then((r) => r.json());
+    } catch {}
+    const full = (info && info.dataDir) || '';
+    const el = $('[data-storage-path]', box);
+    el.textContent = full ? shortPath(full) : 'Unknown';
+    el.title = full;
+    const def = $('[data-storage-act="default"]', box);
+    if (def) def.hidden = !(info && info.custom);
+  }
+
+  // Backup: when (and on the desktop, where) the last backup file went, or why it wasn't made.
+  function lastBackup() {
+    if (Desk && Desk.backup) return backupState.last;
+    const t = Number(lsGet(LS_LAST_BACKUP));
+    return t > 0 ? { at: t } : null;
+  }
+  function backupRowHtml() {
+    const last = lastBackup();
+    const failed = Desk && Desk.backup ? backupState.failed : null;
+    const acts = (label) =>
+      `<div class="set-acts"><button type="button" class="btn" data-backup>${label}</button><button type="button" class="link-btn" data-restore>Restore from backup…</button></div>`;
+    const lastGood = last ? ` Last good backup: ${whenText(last.at)}.` : '';
+    if (failed || backupError) {
+      const what = failed
+        ? `Today’s backup wasn’t made. LifeLine couldn’t save it${failed.folder ? ` to ${esc(shortPath(failed.folder))}` : ''}.`
+        : `The backup wasn’t made: ${esc(backupError)}.`;
+      const fix = failed ? 'Plug the drive in, or pick another place, then try again. Your memories on this computer are safe.' : 'Close LifeLine, open it again, then try again.';
+      return `<p class="set-err"><span aria-hidden="true">⚠</span><span>${what}</span></p><p class="set-note">${fix}${lastGood}</p>${acts('Try again')}`;
+    }
+    if (!last) return `<p class="set-line">No backup yet</p><p class="set-note">Save one to another drive, so your memories are safe if this computer breaks.</p>${acts('Back up now')}`;
+    let where = '';
+    if (last.folder) {
+      where = `<p class="set-note"><span title="${esc(last.folder)}">In ${esc(shortPath(last.folder, 46))}</span> · <button type="button" class="link-btn small" data-backup-show>Show</button></p>`;
+      if (last.sameDrive) where += `<p class="set-note">That’s the same drive as your memories. Another drive is safer.</p>`;
+    }
+    return `<p class="set-line">Last backup: ${whenText(last.at)}</p>${where}${acts('Back up now')}`;
+  }
+  function refreshBackupRow() {
+    const row = $('[data-backup-row]', modalCard);
+    if (row) row.innerHTML = backupRowHtml();
+  }
+  if (Desk && Desk.backup) {
+    Desk.backup.get().then((s) => { if (s) (backupState = s), refreshBackupRow(); }).catch(() => {});
+    Desk.backup.onState((s) => {
+      const before = backupState.last && backupState.last.at;
+      backupState = s || { last: null, failed: null };
+      if (backupState.last && backupState.last.at !== before) {
+        backupError = '';
+        toast(`Backup saved in ${shortPath(backupState.last.folder, 46)}`, { label: 'Show', fn: () => Desk.backup.show() });
+      } else if (backupState.failed && !$('[data-backup-row]', modalCard)) toast('The backup wasn’t saved. Settings → Backup says what to do.');
+      refreshBackupRow();
+    });
+  }
+
+  // Updates (desktop) or just the version (browser).
+  function settingsUpdateHtml() {
+    const u = updateState;
+    const cur = u.current || '';
+    const line = (t) => `<p class="set-line">${t}</p>`;
+    const note = (t) => `<p class="set-note">${t}</p>`;
+    const check = (busy) => `<div class="set-acts"><button type="button" class="link-btn" data-update-act="check"${busy ? ' disabled' : ''}>Check for updates</button></div>`;
+    const btn = (label, act) => `<button type="button" class="btn" data-update-act="${act}">${label}</button>`;
+    const notes = '<button type="button" class="link-btn" data-update-act="notes">See what’s new</button>';
+    const v = esc(u.version || '');
+    switch (u.status) {
+      case 'checking':
+        return line(`LifeLine ${esc(cur)}`) + note('Checking for updates…') + check(true);
+      case 'latest':
+        return line(`LifeLine ${esc(cur)} is up to date`) + (u.checkedAt ? note(`Checked ${agoText(u.checkedAt)}`) : '') + check(false);
+      case 'available':
+        return line(`LifeLine ${v} is available`) + note(`You have ${esc(cur)}.`) + `<div class="set-acts">${btn('Update now', 'now')}${notes}</div>`;
+      case 'downloading':
+        return line(`Downloading LifeLine ${v}… ${u.percent || 0}%`) + `<span class="update-bar set-bar"><i style="width:${u.percent || 0}%"></i></span>` + note('You can keep using LifeLine while it downloads.');
+      case 'ready':
+        return line(`LifeLine ${v} is ready to install`) + note(`You have ${esc(cur)}. LifeLine closes for a moment and opens again.`) + `<div class="set-acts">${btn('Restart to update', 'restart')}${notes}</div>`;
+      case 'error':
+        return line(`LifeLine ${esc(cur)}`) + note('Couldn’t check for updates. Are you online?') + check(false);
+      case 'portable':
+        return line(`LifeLine ${esc(cur)}`) + note(`This portable copy doesn’t update itself. Get new versions on <a href="${REPO_URL}/releases/latest" target="_blank" rel="noopener noreferrer">GitHub</a>.`);
+      default:
+        return line(`LifeLine ${esc(cur)}`) + note('Updates work in the installed app.');
+    }
+  }
+  function refreshSettingsUpdate() {
+    const el = $('[data-set-update]', modalCard);
+    if (el) el.innerHTML = settingsUpdateHtml();
+  }
+  if (Desk) setInterval(refreshSettingsUpdate, 60000); // keeps "Checked 5 minutes ago" true
+
+  // The header: where saving stands, like the save pill in the top bar.
+  function paintSettingsStatus() {
+    const el = document.querySelector('#modalCard [data-set-status]'); // (runs from the save pill, too)
+    if (!el) return;
+    const pill = $('#savePill').classList;
+    let html = '<span class="ok" aria-hidden="true">✓</span>All changes saved';
+    let cls = '';
+    if (settingsInvalid) (html = 'Not saved yet'), (cls = 'wait');
+    else if (pill.contains('error')) (html = '<span aria-hidden="true">!</span>Not saved'), (cls = 'bad');
+    else if (pill.contains('saving')) (html = 'Saving…'), (cls = 'wait');
+    el.className = `set-status ${cls}`;
+    el.innerHTML = html;
+  }
+
   function openSettings() {
     const st = S.data.settings;
-    const autoFirst = new Date(lifeRange(true).first).getUTCFullYear();
-    openModal(`<div class="snap-head"><h2>Settings</h2><span class="autosave-note">Changes are saved as you make them</span><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
-      <form autocomplete="off" novalidate>
-        <label class="field"><span>Your name</span><input name="name" type="text" maxlength="40" value="${esc(st.name)}" placeholder="Shown on your timeline and snapshots"></label>
-        <div class="field"><span>Birthday <em>(used to show your age)</em></span><div class="date-row">${dateInputs('b', parseD(st.birth))}</div></div>
-        <div class="row2">
-          <label class="field grow"><span>Timeline starts in</span><input name="startYear" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Automatic (${autoFirst})" value="${st.startYear || ''}"></label>
-          <label class="field grow"><span>Timeline ends in</span><input name="endYear" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Automatic (today)" value="${st.endYear || ''}"></label>
-        </div>
-        <p class="hint field-hint">Limits how far back and forward the timeline goes, including Whole life and Snapshot. Leave them empty to fit your memories automatically.</p>
-        <div class="field"><span>Appearance</span><div class="seg" data-theme-seg>${['auto', 'light', 'dark']
+    const range = lifeRange(true);
+    const autoFirst = new Date(range.first).getUTCFullYear();
+    const autoLast = new Date(range.last).getUTCFullYear();
+    const thisYear = new Date().getFullYear();
+    const autoEndText = autoLast > thisYear ? String(autoLast) : 'today';
+    const server = Store.mode === 'server';
+    settingsInvalid = false;
+    openModal(`<form class="settings" autocomplete="off" novalidate>
+      <div class="set-head"><h2>Settings</h2><span class="set-status" data-set-status aria-live="polite"></span></div>
+      <div class="set-body">
+        <section class="set-row"><h3>Profile</h3><div>
+          <label class="field"><span>Your name</span><input name="name" type="text" maxlength="40" value="${esc(st.name)}" placeholder="Shown on your timeline and snapshots"></label>
+          <div class="field"><span>Birthday</span><div class="date-row">${dateInputs('b', parseD(st.birth))}</div></div>
+          <p class="form-err" data-err="birth" hidden></p>
+        </div></section>
+        <section class="set-row"><h3>Timeline</h3><div>
+          <div class="row2">
+            <div class="grow"><label class="field"><span>Starts in</span><input name="startYear" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Automatic (${autoFirst})" value="${st.startYear || ''}"></label>
+              <button type="button" class="link-btn small set-auto" data-auto="startYear" hidden>× Back to automatic (${autoFirst})</button></div>
+            <div class="grow"><label class="field"><span>Ends in</span><input name="endYear" type="number" inputmode="numeric" min="1800" max="2200" placeholder="Automatic (${autoEndText})" value="${st.endYear || ''}"></label>
+              <button type="button" class="link-btn small set-auto" data-auto="endYear" hidden>× Back to automatic (${autoEndText})</button></div>
+          </div>
+          <p class="form-err" data-err="years" hidden></p>
+          <svg class="set-ruler" data-ruler viewBox="0 0 440 34" role="img"></svg>
+        </div></section>
+        <section class="set-row"><h3>Appearance</h3><div><div class="seg" data-theme-seg>${['auto', 'light', 'dark']
           .map((v) => `<button type="button" data-v="${v}" class="${(st.theme || 'auto') === v ? 'on' : ''}">${v === 'auto' ? 'Match system' : v === 'light' ? 'Light' : 'Dark'}</button>`)
-          .join('')}</div></div>
-        ${storageBoxHtml()}
-        <div class="field"><span>Backup <em>— your timeline and all your photos in one file</em></span>
-          <div class="settings-backup"><button type="button" class="btn small" data-backup>Back up everything</button><button type="button" class="btn small" data-restore>Restore from backup…</button></div></div>
-        <p class="app-version" data-version hidden></p>
-        ${updateRowHtml()}
-        <p class="form-err" hidden></p>
-        <div class="modal-actions">
-          <button type="button" class="btn ghost danger" data-erase>Start over…</button>
-          <span class="sp"></span>
-          <button type="submit" class="btn primary">Done</button>
-        </div>
-      </form>`);
+          .join('')}</div></div></section>
+        <section class="set-row"><h3>Your files</h3><div>${storageRowHtml()}</div></section>
+        <section class="set-row"><h3>Backup</h3><div data-backup-row>${backupRowHtml()}</div></section>
+        ${Desk ? `<section class="set-row"><h3>Updates</h3><div><div data-set-update>${settingsUpdateHtml()}</div>${autoUpdateHtml()}</div></section>` : server ? '<section class="set-row"><h3>Version</h3><div><p class="set-line" data-version>LifeLine</p></div></section>' : ''}
+        <section class="set-row"><h3>Start over</h3><div class="set-danger">
+          <p class="set-note">Empties your timeline. You’ll be asked first, and offered a backup.</p>
+          <button type="button" class="btn danger-outline" data-erase>Start over…</button>
+        </div></section>
+      </div>
+      <div class="set-foot"><button type="button" class="link-btn" data-about>About LifeLine</button><button type="submit" class="btn primary">Done</button></div>
+    </form>`, { cls: 'settings-card' });
     fillStorageBox();
+    paintSettingsStatus();
     const verEl = $('[data-version]', modalCard);
-    if (Store.mode === 'server') fetch('api/version').then((r) => r.json()).then((v) => { if (v && v.version) { verEl.textContent = `LifeLine ${v.version}`; verEl.hidden = false; } }).catch(() => {});
+    if (verEl) fetch('api/version').then((r) => r.json()).then((v) => { if (v && v.version) verEl.textContent = `LifeLine ${v.version}`; }).catch(() => {});
     const form = $('form', modalCard);
     const field = (n) => $(`[name="${n}"]`, form);
+    const showErr = (which, msg) => {
+      const p = $(`[data-err="${which}"]`, form);
+      p.textContent = msg || '';
+      p.hidden = !msg;
+    };
     let theme = st.theme || 'auto';
     let timer = 0;
     const histGroup = `settings:${uid()}`;
     wireDateRow(form, 'b');
 
+    // The line under the years: the part of your life the timeline shows (dashed = left out).
+    function drawRuler() {
+      const sy = yearOrNull(field('startYear').value.trim());
+      const ey = yearOrNull(field('endYear').value.trim());
+      const lo = Math.min(autoFirst, sy || autoFirst);
+      const hi = Math.max(autoLast, ey || autoLast, lo + 1);
+      let s = sy || autoFirst;
+      let e = ey || autoLast;
+      if (e < s) e = s;
+      const x = (y) => 8 + ((Math.min(Math.max(y, lo), hi) - lo) / (hi - lo)) * 424;
+      const label = (y) => (y === autoLast && !ey ? autoEndText : String(y));
+      let g = `<line class="rl-all" x1="8" y1="10" x2="432" y2="10"/>`;
+      for (let d = Math.ceil((lo + 1) / 10) * 10; d < hi; d += 10) g += `<line class="rl-tick" x1="${x(d)}" y1="6" x2="${x(d)}" y2="14"/>`;
+      g += `<line class="rl-on" x1="${x(s)}" y1="10" x2="${Math.max(x(e), x(s) + 1)}" y2="10"/>`;
+      const near = (a, b) => Math.abs(x(a) - x(b)) < 74;
+      if (s > lo) g += `<text class="hid" x="8" y="30">${lo} (hidden)</text>`;
+      if (e < hi) g += `<text class="hid" x="432" y="30" text-anchor="end">${hi === autoLast && autoEndText === 'today' ? 'today' : hi} (hidden)</text>`;
+      if (!(s > lo && near(s, lo))) g += `<text x="${x(s)}" y="30" text-anchor="${x(s) < 40 ? 'start' : 'middle'}">${s}</text>`;
+      if (!(e < hi && near(e, hi))) g += `<text x="${x(e)}" y="30" text-anchor="${x(e) > 400 ? 'end' : 'middle'}">${label(e)}</text>`;
+      const svg = $('[data-ruler]', form);
+      svg.innerHTML = g;
+      svg.setAttribute('aria-label', `Your timeline shows ${s} to ${label(e)}`);
+      for (const n of ['startYear', 'endYear']) $(`[data-auto="${n}"]`, form).hidden = !field(n).value.trim();
+    }
+
     function apply() {
       clearTimeout(timer);
       const b = readDate(form, 'b');
-      if (b.err) return showFormErr(form, b.err), false;
+      showErr('birth', b.err || '');
       const rawStart = field('startYear').value.trim();
       const rawEnd = field('endYear').value.trim();
       const sy = yearOrNull(rawStart);
       const ey = yearOrNull(rawEnd);
-      if ((rawStart && !sy) || (rawEnd && !ey)) return showFormErr(form, 'Timeline years need to be between 1800 and 2200.'), false;
-      if (sy && ey && ey < sy) return showFormErr(form, 'The timeline can’t end before it starts.'), false;
-      showFormErr(form, '');
+      let yearErr = '';
+      if ((rawStart && !sy) || (rawEnd && !ey)) yearErr = 'Type a year from 1800 to 2200. Not saved yet.';
+      else if (sy && ey && ey < sy) yearErr = 'The timeline can’t end before it starts. Not saved yet.';
+      showErr('years', yearErr);
+      field('startYear').classList.toggle('bad', !!(rawStart && (!sy || yearErr && ey && ey < sy)));
+      field('endYear').classList.toggle('bad', !!(rawEnd && (!ey || yearErr && sy && ey < sy)));
+      settingsInvalid = !!(b.err || yearErr);
+      paintSettingsStatus();
+      drawRuler();
+      if (settingsInvalid) return false;
       const name = field('name').value.trim();
       if (name === st.name && b.s === st.birth && theme === st.theme && sy === st.startYear && ey === st.endYear) return true;
       const oldBirth = st.birth;
@@ -6385,11 +6657,21 @@
       if (limitsChanged) fitLife();
       return true;
     }
+    drawRuler();
     form.addEventListener('input', (e) => {
       clearTimeout(timer);
+      if (e.target.name === 'startYear' || e.target.name === 'endYear') drawRuler();
       timer = setTimeout(apply, e.target.type === 'number' ? 800 : 400);
     });
     form.addEventListener('change', apply);
+    $$('[data-auto]', form).forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const input = field(btn.dataset.auto);
+        input.value = '';
+        apply();
+        input.focus();
+      })
+    );
     $$('[data-theme-seg] [data-v]', form).forEach((btn) =>
       btn.addEventListener('click', () => {
         theme = btn.dataset.v;
@@ -6398,14 +6680,23 @@
       })
     );
     modalOnClose = () => apply();
-    $('[data-backup]', form).addEventListener('click', () => {
-      apply();
-      exportData();
-    });
-    $('[data-restore]', form).addEventListener('click', () => {
-      if (!apply()) return;
-      closeModal(true);
-      $('#importFile').click();
+    form.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-backup]')) {
+        apply();
+        const ok = await exportData();
+        if (ok && !(Desk && Desk.backup)) lsSet(LS_LAST_BACKUP, String(Date.now()));
+        refreshBackupRow();
+      } else if (e.target.closest('[data-backup-show]')) {
+        const shown = await Desk.backup.show();
+        if (!shown) toast('That backup file isn’t there any more. Is the drive plugged in?');
+      } else if (e.target.closest('[data-restore]')) {
+        if (!apply()) return;
+        closeModal(true);
+        $('#importFile').click();
+      } else if (e.target.closest('[data-about]')) {
+        apply();
+        openAbout();
+      }
     });
     $('[data-erase]', form).addEventListener('click', async () => {
       apply();
@@ -6484,7 +6775,7 @@
   }
 
   // ---- What's new ----
-  // Before updating: the items from the GitHub release notes (desktop app, update ready).
+  // Before updating: openUpdateDialog (above), from the GitHub release notes.
   // After updating: once, the first time a new version opens, from CHANGELOG.md (/api/whats-new).
   function whatsNewListHtml(items) {
     return `<ul class="whatsnew-list">${items
@@ -6494,15 +6785,11 @@
       })
       .join('')}</ul>`;
   }
-  function openWhatsNew({ version, items, ready }) {
+  function openWhatsNew({ version, items }) {
     const link = `${REPO_URL}/releases/tag/v${encodeURIComponent(version || '')}`;
     openModal(`<div class="snap-head"><h2>What’s new in LifeLine ${esc(version || '')}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
       ${items && items.length ? whatsNewListHtml(items) : `<p class="whatsnew-empty">See what changed <a href="${link}" target="_blank" rel="noopener noreferrer">on GitHub</a>.</p>`}
-      <div class="modal-actions"><span class="sp"></span>${
-        ready
-          ? `<button type="button" class="btn" data-close>Later</button><button type="button" class="btn primary" data-update-act="restart">Restart to update</button>`
-          : `<button type="button" class="btn primary" data-close>Done</button>`
-      }</div>`);
+      <div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>Done</button></div>`);
   }
   async function fetchWhatsNew(v) {
     try {
@@ -6565,7 +6852,7 @@
       <h3 class="help-h">See and keep your story</h3>
       <ul class="help-tips">
         <li><b>Play</b> shows your life as a slideshow — all of it, a chapter, a layer, or the times with one person. <b>⋯ → Your life in numbers</b> has your life in weeks and where the time went.</li>
-        <li><b>Settings → Back up everything</b> saves your timeline and all your photos in one file. <b>Restore from backup</b> puts it all back.</li>
+        <li><b>Settings → Back up now</b> saves your timeline and all your photos in one file. <b>Restore from backup</b> puts it all back.</li>
       </ul>
       <h3 class="help-h">Keyboard shortcuts</h3>
       <div class="help-grid">
@@ -6723,7 +7010,8 @@
       if (!r.ok) throw new Error(`the server answered ${r.status}`);
       info = await r.json();
     } catch (err) {
-      toast(`Couldn’t make a backup: ${err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message}`);
+      backupError = err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message;
+      toast(`Couldn’t make a backup: ${backupError}`);
       return false;
     }
     if (!info.ok && opts.wait) {
@@ -6734,6 +7022,7 @@
       openModal(`<h2>Too big for one file</h2><p>Your photos add up to more than one backup file can hold. To back up everything, copy the whole <code>LifeLine\\data</code> folder to another drive instead.</p><div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`);
       return false;
     }
+    backupError = '';
     const mb = info.bytes / 1048576;
     const what = `your timeline${info.photos ? ` and ${plural(info.photos, 'photo', 'photos')}` : ''}`;
     if (opts.wait) {
@@ -6742,7 +7031,8 @@
         if (!r.ok) throw new Error(`the server answered ${r.status}`);
         download(await r.blob(), `LifeLine backup ${todayFileStamp()}.zip`);
       } catch (err) {
-        toast(`Couldn’t make a backup: ${err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message}`);
+        backupError = err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message;
+      toast(`Couldn’t make a backup: ${backupError}`);
         return false;
       }
       toast(`Backup saved: ${what} in one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB), in your Downloads folder`);
@@ -7662,6 +7952,7 @@
     sub.classList.remove('open');
     $('[data-sub]', sub).setAttribute('aria-expanded', 'false');
   };
+  $('#updateBtn').addEventListener('click', () => openUpdateDialog());
   $('#menuBtn').addEventListener('click', () => {
     menu.hidden = !menu.hidden;
     closeHelpSub();

@@ -23,6 +23,7 @@
   --shade: rgba(110, 96, 74, 0.055);
   --danger: #c63f37;
   --danger-ink: #ffffff;
+  --ok: #23794a;
   --shadow: 0 18px 44px -14px rgba(40, 30, 10, 0.3), 0 2px 8px rgba(40, 30, 10, 0.08);
   --radius: 10px;
   color-scheme: light;
@@ -51,6 +52,7 @@
     --shade: rgba(0, 0, 0, 0.22);
     --danger: #ff6b61;
     --danger-ink: #10131a;
+  --ok: #4cc685;
     --shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.4);
     color-scheme: dark;
   }
@@ -78,6 +80,7 @@
   --shade: rgba(0, 0, 0, 0.22);
   --danger: #ff6b61;
   --danger-ink: #10131a;
+  --ok: #4cc685;
   --shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.4);
   color-scheme: dark;
 }
@@ -1164,6 +1167,66 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .update-bar i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
 .update-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: update-spin 0.8s linear infinite; }
 @keyframes update-spin { to { transform: rotate(360deg); } }
+/* "Update available" beside ⋯: the accent's soft tint, so it stands out without competing with Add memory. */
+.btn.update-btn { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.btn.update-btn:hover { background: var(--accent-soft); filter: brightness(1.06); }
+.update-since { margin: -4px 0 12px; font-size: 14px; color: var(--muted); }
+.update-changes { max-height: min(52vh, 420px); overflow: auto; max-width: 480px; }
+.update-changes .whatsnew-list:last-child { margin-bottom: 8px; }
+.update-ver { margin: 4px 0 6px; font-size: 14px; font-weight: 700; }
+.update-note { margin: 6px 0 0; font-size: 12px; color: var(--faint); }
+.update-row.update-row-left { justify-content: flex-start; margin: 6px 0 0; font-size: 13px; }
+.update-auto { align-items: flex-start; margin: 10px 0 0; color: var(--text); }
+.update-auto input { margin-top: 2px; }
+.update-auto small { display: block; margin-top: 2px; font-size: 12px; color: var(--faint); }
+/* ───── Settings: one row per section, name on the left ───── */
+.modal-card.settings-card { width: min(620px, 100%); padding: 0; overflow: hidden; display: flex; }
+.settings { display: flex; flex-direction: column; width: 100%; max-height: calc(100vh - 32px); }
+.set-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 22px 26px 14px; border-bottom: 1px solid var(--border); }
+.modal-card .set-head h2 { margin: 0; }
+.set-status { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--ok); white-space: nowrap; }
+.set-status.wait { color: var(--muted); }
+.set-status.bad { color: var(--danger); }
+.set-body { overflow: auto; padding: 0 26px; }
+.set-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); }
+.set-row:first-child { border-top: 0; }
+.set-row > h3 { margin: 0; padding-top: 2px; font-size: 14px; font-weight: 600; color: var(--text); }
+.set-row .field { margin: 0 0 12px; }
+.set-row .field:last-child, .set-row .row2 .field { margin-bottom: 0; }
+.set-row .field > span { font-size: 13px; font-weight: 400; color: var(--muted); }
+.set-row .form-err { margin: 10px 0 0; font-size: 13px; }
+.set-row input.bad { border-color: var(--danger); }
+.modal-card .set-line { margin: 0; font-size: 14px; color: var(--text); line-height: 1.45; }
+.modal-card .set-note { margin: 4px 0 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.set-note a { color: var(--accent); font-weight: 600; }
+.modal-card .set-err { display: flex; gap: 6px; margin: 0; font-size: 14px; color: var(--danger); line-height: 1.45; }
+.set-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; }
+.set-acts .link-btn { margin: 0 -8px; }
+.set-acts .link-btn:disabled { color: var(--faint); cursor: default; background: none; }
+.set-note .link-btn.small { padding: 0 4px; margin: 0 -4px; font-size: 13px; }
+.set-auto { margin: 4px 0 0 -6px; }
+.set-path { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+.set-bar { display: block; height: 6px; margin-top: 8px; }
+.set-ruler { display: block; width: 100%; height: auto; margin-top: 12px; overflow: visible; }
+.set-ruler .rl-all { stroke: var(--border); stroke-width: 2; stroke-dasharray: 3 4; }
+.set-ruler .rl-tick { stroke: var(--border); stroke-width: 1; }
+.set-ruler .rl-on { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.set-ruler text { font: 12px var(--font); fill: var(--muted); }
+.set-ruler text.hid { fill: var(--faint); }
+.set-row .update-auto { margin: 12px 0 0; align-items: center; color: var(--text); }
+.set-row .update-auto input { margin-top: 0; }
+.set-danger { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.modal-card .set-danger .set-note { margin: 0; }
+.btn.danger-outline { color: var(--danger); border-color: var(--danger); background: transparent; flex: none; }
+.btn.danger-outline:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.set-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 26px 20px; border-top: 1px solid var(--border); }
+.set-foot .link-btn { margin-left: -8px; }
+@media (max-width: 560px) {
+  .set-head, .set-foot { padding-left: 18px; padding-right: 18px; }
+  .set-body { padding: 0 18px; }
+  .set-row { grid-template-columns: 1fr; gap: 10px; }
+  .set-danger { flex-direction: column; align-items: flex-start; }
+}
 .storage-box { border: 1px solid var(--border); background: var(--panel-2); border-radius: 10px; padding: 12px; margin: 4px 0 0; font-size: 14px; }
 .storage-title { font-weight: 600; margin: 0 0 6px; }
 .storage-path { font: 13px/1.4 Consolas, 'Cascadia Mono', monospace; background: var(--panel, transparent); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; word-break: break-all; user-select: text; margin: 0 0 8px; }
@@ -1219,10 +1282,14 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
   .brand { flex: none; }
   .save-pill { margin-left: -4px; }
 }
-@media (max-width: 720px) {
+/* Below 900 px the buttons need the whole row (Play, ⋯ and "Update available" were pushed off),
+   so search moves to a row of its own. */
+@media (max-width: 899px) {
   .topbar { flex-wrap: wrap; gap: 8px 10px; padding: 8px 12px; }
   .search { order: 5; flex-basis: 100%; min-width: 0; max-width: none; margin-left: 0; }
   .actions { margin-left: auto; gap: 6px; }
+}
+@media (max-width: 720px) {
   .actions .lbl { display: none; }
   .actions .btn:not(.icon) { padding: 0 9px; }
   .brand-sub { display: none; }

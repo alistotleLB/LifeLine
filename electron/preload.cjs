@@ -1,9 +1,10 @@
 'use strict';
-// The only bridge between the page and the desktop app: updates and the memories folder.
+// The only bridge between the page and the desktop app: updates, backups and the memories folder.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lifelineDesktop', {
-  // { status: 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'portable' | 'dev', version, percent }
+  // { status: 'checking' | 'latest' | 'available' | 'downloading' | 'ready' | 'error' | 'portable' | 'dev',
+  //   version, percent, changes: [{ version, items }], current, autoDownload, installWhenReady, checkedAt }
   getUpdateState: () => ipcRenderer.invoke('update-get'),
   checkForUpdates: () => ipcRenderer.invoke('update-check'),
   onUpdateState(cb) {
@@ -11,6 +12,22 @@ contextBridge.exposeInMainWorld('lifelineDesktop', {
   },
   restartToUpdate() {
     ipcRenderer.send('restart-to-update');
+  },
+  // Restart now if downloaded; otherwise download, then restart.
+  updateNow() {
+    ipcRenderer.send('update-now');
+  },
+  updateLater() {
+    ipcRenderer.send('update-later');
+  },
+  setAutoDownload: (on) => ipcRenderer.invoke('update-set-auto', !!on),
+  // The last backup file: { last: { at, path, folder, sameDrive } | null, failed: { at, folder } | null }
+  backup: {
+    get: () => ipcRenderer.invoke('backup-get'),
+    show: () => ipcRenderer.invoke('backup-show'),
+    onState(cb) {
+      ipcRenderer.on('backup-state', (_e, state) => cb(state));
+    },
   },
   // Where memories are saved: { dataDir, custom, defaultDir, missing }
   storage: {

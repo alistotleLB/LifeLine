@@ -43,7 +43,7 @@ let installUpdate = null; // set when the user chose "Restart now"
 let appUrl = null;
 const opened = []; // links the page asked to open (recorded for tests)
 
-// `LifeLine.exe --backup-to <file.zip>`: saves the same backup as ⋯ → Back up everything, from
+// `LifeLine.exe --backup-to <file.zip>`: saves the same backup as Settings → Back up now, from
 // wherever the memories are kept, then quits without showing anything. The uninstaller uses it.
 // Exit codes: 0 saved, 2 nothing saved yet, 3 the memories folder can't be found, 4 too many
 // photos for one file, 1 anything else.
@@ -147,6 +147,7 @@ async function boot() {
   // The page never needs the camera, microphone, location or notifications; only copying a
   // snapshot to the clipboard is allowed.
   win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'clipboard-sanitized-write'));
+  win.webContents.session.on('will-download', watchBackupDownload);
 
   win.once('ready-to-show', () => quiet.showWindow(win));
   win.on('close', (e) => {
@@ -165,6 +166,7 @@ async function boot() {
   win.on('closed', () => (win = null));
 
   setUpStorage();
+  setUpBackups();
   if (folderMissing) {
     win.loadFile(path.join(__dirname, 'missing-folder.html'), { query: { path: folder.broken ? '' : folder.dataDir } });
   } else if (appUrl) {
@@ -201,7 +203,7 @@ function openOutside(url) {
   shell.openExternal(url);
 }
 
-// ---- the memories folder (Settings → Change folder…) ----
+// ---- the memories folder (Settings → Move to another folder…) ----
 let storageBusy = false;
 function setUpStorage() {
   const fromSender = (e) => win && e.sender === win.webContents;
@@ -278,15 +280,116 @@ function restart() {
   app.quit();
 }
 
+// ---- backups (Settings → Back up now) ----
+// A backup is a download of "LifeLine backup <day>.zip". Windows' Save window asks where it goes,
+// starting in the folder used last time. LifeLine remembers when and where the last one was saved
+// (<userData>/backup.json), and says when one couldn't be saved (this session only).
+const BACKUP_FILE = path.join(USER_DATA, 'backup.json');
+const CLOUD_DIR = /[\\/](OneDrive|Dropbox|Google Drive|My Drive|iCloud ?Drive)/i;
+let backupLast = (() => {
+  try {
+    const b = JSON.parse(fs.readFileSync(BACKUP_FILE, 'utf8'));
+    return b && typeof b.at === 'number' && typeof b.path === 'string' ? { at: b.at, path: b.path } : null;
+  } catch {
+    return null;
+  }
+})();
+let backupFailed = null; // { at, folder }
+const driveOf = (p) => path.parse(path.resolve(p)).root.toUpperCase();
+function backupForPage() {
+  const last = backupLast && {
+    ...backupLast,
+    folder: path.dirname(backupLast.path),
+    // Same drive as the memories (and not a folder that syncs to the cloud): it isn't much of a backup.
+    sameDrive: !folderMissing && driveOf(backupLast.path) === driveOf(folder.dataDir) && !CLOUD_DIR.test(backupLast.path),
+  };
+  return { last, failed: backupFailed };
+}
+function sendBackupState() {
+  if (win && !win.isDestroyed()) win.webContents.send('backup-state', backupForPage());
+}
+function watchBackupDownload(_e, item) {
+  if (!/^LifeLine backup .*\.(zip|json)$/i.test(item.getFilename())) return; // a snapshot picture, say
+  const testTo = !app.isPackaged && process.env.LIFELINE_TEST_BACKUP_TO; // tests: no Save window
+  if (testTo) item.setSavePath(path.join(testTo, item.getFilename()));
+  else if (backupLast && fs.existsSync(path.dirname(backupLast.path))) {
+    item.setSaveDialogOptions({ title: 'Save a backup of LifeLine', defaultPath: path.join(path.dirname(backupLast.path), item.getFilename()) });
+  } else item.setSaveDialogOptions({ title: 'Save a backup of LifeLine' });
+  // A save that can't be written (an unplugged drive, a full disk) stops as "interrupted" and would
+  // wait to be resumed: stop it, and say so.
+  let failed = false;
+  item.on('updated', (_ev, state) => {
+    if (state !== 'interrupted' || failed) return;
+    failed = true;
+    backupFailed = { at: Date.now(), folder: item.getSavePath() ? path.dirname(item.getSavePath()) : '' };
+    sendBackupState();
+    item.cancel();
+  });
+  item.once('done', (_ev, state) => {
+    const saved = item.getSavePath();
+    if (failed) return; // already said
+    if (state === 'completed' && saved) {
+      backupLast = { at: Date.now(), path: saved };
+      backupFailed = null;
+      try {
+        fs.mkdirSync(USER_DATA, { recursive: true });
+        fs.writeFileSync(`${BACKUP_FILE}.tmp`, JSON.stringify(backupLast, null, 2));
+        fs.renameSync(`${BACKUP_FILE}.tmp`, BACKUP_FILE);
+      } catch {}
+    } else if (state === 'interrupted') {
+      backupFailed = { at: Date.now(), folder: saved ? path.dirname(saved) : '' };
+    } else return; // the Save window was cancelled: nothing changed
+    sendBackupState();
+  });
+}
+function setUpBackups() {
+  const fromSender = (e) => win && e.sender === win.webContents;
+  ipcMain.handle('backup-get', (e) => (fromSender(e) ? backupForPage() : null));
+  // Show the last backup file in File Explorer (or its folder, if the file has gone).
+  ipcMain.handle('backup-show', (e) => {
+    if (!fromSender(e) || !backupLast) return false;
+    if (fs.existsSync(backupLast.path)) shell.showItemInFolder(backupLast.path);
+    else if (fs.existsSync(path.dirname(backupLast.path))) shell.openPath(path.dirname(backupLast.path));
+    else return false;
+    return true;
+  });
+}
+
 // ---- updates from GitHub Releases ----
-// The page shows this state in About and Settings, and a toast when an update is ready.
+// The page shows this state in the top bar ("Update available"), About and Settings.
+//   checking | latest | available (found, not downloaded) | downloading | ready | error | portable | dev
+// "Download updates automatically" (on unless turned off) lives in <userData>/updates.json.
+// When it's off, LifeLine only checks, and downloads when the person picks Update now.
 let update = { status: 'dev' };
 let autoUpdater = null;
 let updateChangedAt = 0;
+let installWhenReady = false; // "Update now" was picked before the download finished
+let checkedAt = 0; // when GitHub last answered a check (Settings: "Checked 5 minutes ago")
+const PREFS_FILE = path.join(USER_DATA, 'updates.json');
+function readUpdatePrefs() {
+  try {
+    const p = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8'));
+    return { autoDownload: p.autoDownload !== false };
+  } catch {
+    return { autoDownload: true };
+  }
+}
+let updatePrefs = readUpdatePrefs();
+function writeUpdatePrefs() {
+  try {
+    fs.mkdirSync(USER_DATA, { recursive: true });
+    fs.writeFileSync(`${PREFS_FILE}.tmp`, JSON.stringify(updatePrefs, null, 2));
+    fs.renameSync(`${PREFS_FILE}.tmp`, PREFS_FILE);
+  } catch {}
+}
+// What the page sees: the state plus the setting, the running version and whether it restarts when ready.
+function updateForPage() {
+  return { ...update, autoDownload: updatePrefs.autoDownload, current: app.getVersion(), installWhenReady, checkedAt };
+}
 function setUpdate(next) {
   update = { ...next };
   updateChangedAt = Date.now();
-  if (win && !win.isDestroyed()) win.webContents.send('update-state', update);
+  if (win && !win.isDestroyed()) win.webContents.send('update-state', updateForPage());
 }
 function checkForUpdates() {
   if (!autoUpdater || update.status === 'ready') return;
@@ -296,23 +399,56 @@ function checkForUpdates() {
     if (Date.now() - updateChangedAt > 30 * 60 * 1000) setUpdate({ status: 'error' });
     return;
   }
-  setUpdate({ status: 'checking' });
+  const keep = update.status === 'available' ? update : null; // the button stays while it checks again
+  if (!keep) setUpdate({ status: 'checking' });
   autoUpdater
     .checkForUpdates()
     .then((r) => r && r.downloadPromise && r.downloadPromise.catch(() => {}))
     .catch(() => {});
 }
+function downloadUpdate() {
+  if (!autoUpdater || update.status !== 'available') return;
+  setUpdate({ ...update, status: 'downloading', percent: 0 });
+  autoUpdater.downloadUpdate().catch(() => {});
+}
+function restartToUpdate() {
+  if (update.status !== 'ready' || !win) return;
+  installUpdate = () => autoUpdater.quitAndInstall(true, true);
+  win.close(); // saves first, then quits and installs (see before-quit)
+}
 function setUpUpdates() {
   const fromSender = (e) => win && e.sender === win.webContents;
-  ipcMain.handle('update-get', (e) => (fromSender(e) ? update : null));
+  ipcMain.handle('update-get', (e) => (fromSender(e) ? updateForPage() : null));
   ipcMain.handle('update-check', (e) => {
     if (fromSender(e)) checkForUpdates();
-    return update;
+    return updateForPage();
   });
   ipcMain.on('restart-to-update', (e) => {
-    if (!fromSender(e) || update.status !== 'ready') return;
-    installUpdate = () => autoUpdater.quitAndInstall(true, true);
-    win.close(); // saves first, then quits and installs (see before-quit)
+    if (fromSender(e)) restartToUpdate();
+  });
+  // Update now: restart if it's downloaded, otherwise download it and restart when it's done.
+  ipcMain.on('update-now', (e) => {
+    if (!fromSender(e)) return;
+    if (update.status === 'ready') return restartToUpdate();
+    if (update.status !== 'available' && update.status !== 'downloading') return;
+    installWhenReady = true;
+    if (update.status === 'available') downloadUpdate();
+    else setUpdate(update);
+  });
+  // Update later: a download already under way carries on, and installs when LifeLine closes.
+  ipcMain.on('update-later', (e) => {
+    if (!fromSender(e) || !installWhenReady) return;
+    installWhenReady = false;
+    setUpdate(update);
+  });
+  ipcMain.handle('update-set-auto', (e, on) => {
+    if (!fromSender(e)) return null;
+    updatePrefs = { ...updatePrefs, autoDownload: !!on };
+    writeUpdatePrefs();
+    if (autoUpdater) autoUpdater.autoDownload = updatePrefs.autoDownload;
+    if (updatePrefs.autoDownload && update.status === 'available') downloadUpdate();
+    else setUpdate(update);
+    return updateForPage();
   });
 
   if (!app.isPackaged) return; // dev runs and tests: { status: 'dev' }
@@ -325,17 +461,39 @@ function setUpUpdates() {
   } catch {
     return;
   }
-  autoUpdater.autoDownload = true;
+  autoUpdater.autoDownload = updatePrefs.autoDownload;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('update-not-available', () => setUpdate({ status: 'latest' }));
-  autoUpdater.on('update-available', (info) => setUpdate({ status: 'downloading', version: info.version, percent: 0 }));
+  autoUpdater.fullChangelog = true; // the notes of every version since this one, not only the newest
+  autoUpdater.on('update-not-available', () => {
+    checkedAt = Date.now();
+    setUpdate({ status: 'latest' });
+  });
+  autoUpdater.on('update-available', (info) => {
+    checkedAt = Date.now();
+    const found = { version: info.version, changes: changesFromNotes(info.releaseNotes, info.version) };
+    if (autoUpdater.autoDownload) setUpdate({ ...found, status: 'downloading', percent: 0 });
+    else setUpdate({ ...found, status: 'available' });
+  });
   autoUpdater.on('download-progress', (p) => setUpdate({ ...update, status: 'downloading', percent: Math.round(p.percent || 0) }));
-  autoUpdater.on('update-downloaded', (info) => setUpdate({ status: 'ready', version: info.version, notes: whatsNewFromNotes(info.releaseNotes) }));
+  autoUpdater.on('update-downloaded', (info) => {
+    const changes = changesFromNotes(info.releaseNotes, info.version);
+    setUpdate({ status: 'ready', version: info.version, changes: changes.length ? changes : update.changes || [] });
+    if (installWhenReady) restartToUpdate();
+  });
   autoUpdater.on('error', () => {
+    installWhenReady = false;
+    if (update.status === 'available') return; // a failed re-check: what was found is still there
     if (update.status !== 'ready') setUpdate({ status: 'error' });
   });
   checkForUpdates();
   setInterval(checkForUpdates, 6 * 60 * 60 * 1000); // and every 6 hours while open
+}
+
+// Every version since this one, newest first: [{ version, items }].
+// With fullChangelog, electron-updater gives [{ version, note }]; otherwise one note for the newest.
+function changesFromNotes(notes, version) {
+  if (Array.isArray(notes)) return notes.map((n) => ({ version: String(n.version || ''), items: whatsNewFromNotes(n.note) })).filter((c) => c.version);
+  return [{ version: String(version || ''), items: whatsNewFromNotes(notes) }];
 }
 
 // The GitHub release notes arrive as HTML. Keep the items of the list under "What's new",
@@ -396,9 +554,9 @@ function runSelfTest(port) {
     if (win) win.close();
   };
   const timer = setTimeout(() => {
-    report.error = 'Timed out after 30 s';
+    report.error = 'Timed out after 50 s';
     done();
-  }, 30000);
+  }, 50000);
   win.webContents.once('did-finish-load', async () => {
     try {
       const js = (code) => win.webContents.executeJavaScript(code, true);
@@ -436,20 +594,91 @@ function runSelfTest(port) {
       // LIFELINE_TEST_SHOTS=<folder> also saves a picture of each.
       const shots = process.env.LIFELINE_TEST_SHOTS;
       report.checks.updateRows = {};
-      for (const state of [{ status: 'checking' }, { status: 'latest' }, { status: 'downloading', version: '9.9.9', percent: 42 }, { status: 'ready', version: '9.9.9' }, { status: 'error' }, { status: 'portable' }]) {
+      for (const state of [{ status: 'checking' }, { status: 'latest' }, { status: 'available', version: '9.9.9' }, { status: 'downloading', version: '9.9.9', percent: 42 }, { status: 'ready', version: '9.9.9' }, { status: 'error' }, { status: 'portable' }]) {
         setUpdate(state);
         await new Promise((r) => setTimeout(r, 250));
         report.checks.updateRows[state.status] = await js(`document.querySelector('#modal [data-update-row]').innerText.trim()`);
+        report.checks.updateButton = report.checks.updateButton || {};
+        report.checks.updateButton[state.status] = await js(`!document.querySelector('#updateBtn').hidden`);
         if (shots) {
           const img = await win.webContents.capturePage();
           fs.mkdirSync(shots, { recursive: true });
           fs.writeFileSync(path.join(shots, `about-${state.status}.png`), img.toPNG());
         }
       }
-      setUpdate({ status: 'ready', version: '9.9.9', notes: whatsNewFromNotes('<h2>What&#39;s new</h2><ul><li><strong>Test item:</strong> it works</li></ul><h2>Download</h2><ul><li>not this</li></ul>') });
+      // "Update available" beside ⋯ opens every change since this version, newest first.
+      const notes = [
+        { version: '9.9.9', note: '<h2>What&#39;s new</h2><ul><li><strong>Test item:</strong> it works</li></ul><h2>Download</h2><ul><li>not this</li></ul>' },
+        { version: '9.8.0', note: '<h2>What&#39;s new</h2><ul><li><strong>Older item:</strong> also listed</li></ul>' },
+      ];
+      setUpdate({ status: 'available', version: '9.9.9', changes: changesFromNotes(notes) });
       await new Promise((r) => setTimeout(r, 250));
-      report.checks.whatsNewBeforeUpdate = await js(`(async () => { document.querySelector('#modal [data-update-act="notes"]').click(); await new Promise(r => setTimeout(r, 300)); return document.querySelector('#modal').innerText; })()`);
-      await shot('whats-new-before-update');
+      report.checks.updateDialog = await js(`(async () => { document.querySelector('#modal [data-close]') && document.querySelector('#modal [data-close]').click(); await new Promise(r => setTimeout(r, 100)); document.querySelector('#updateBtn').click(); await new Promise(r => setTimeout(r, 300)); return document.querySelector('#modal').innerText; })()`);
+      await shot('update-dialog');
+      setUpdate({ status: 'downloading', version: '9.9.9', percent: 60, changes: changesFromNotes(notes) });
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.updateDialogDownloading = await js(`document.querySelector('#modal').innerText`);
+      setUpdate({ status: 'ready', version: '9.9.9', changes: changesFromNotes(notes) });
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.whatsNewBeforeUpdate = await js(`document.querySelector('#modal').innerText`);
+      await js(`document.querySelector('#modal [data-close]').click(); 1`);
+      await shot('update-button');
+      // Settings: "Download updates automatically" is remembered in updates.json.
+      report.checks.autoDownload = await js(`(async () => {
+        document.querySelector('#menu [data-act="settings"]').click();
+        await new Promise(r => setTimeout(r, 200));
+        const box = document.querySelector('#modal [data-update-auto]');
+        if (!box) return { shown: false };
+        const before = box.checked;
+        box.click();
+        await new Promise(r => setTimeout(r, 300));
+        const s = await window.lifelineDesktop.getUpdateState();
+        return { shown: true, before, after: box.checked, stateAfter: s.autoDownload };
+      })()`);
+      await shot('settings-auto-download');
+      report.checks.autoDownload.file = fs.existsSync(PREFS_FILE) ? JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) : null;
+      await js(`(async () => { document.querySelector('#modal [data-update-auto]').click(); await new Promise(r => setTimeout(r, 300)); document.querySelector('#modal [type="submit"]').click(); })()`);
+      report.checks.autoDownload.fileBack = fs.existsSync(PREFS_FILE) ? JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) : null;
+      // Settings: rows with no ×, the update status with when it was checked, and Back up now
+      // (saved into LIFELINE_TEST_BACKUP_TO instead of asking with the Save window).
+      checkedAt = Date.now() - 5 * 60 * 1000;
+      setUpdate({ status: 'latest' });
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.settings = await js(`(async () => {
+        document.querySelector('#menu [data-act="settings"]').click();
+        await new Promise(r => setTimeout(r, 300));
+        const m = document.querySelector('#modal');
+        const row = () => m.querySelector('[data-backup-row]').innerText;
+        const out = { hasX: !!m.querySelector('.x'), heads: [...m.querySelectorAll('.set-row > h3')].map(h => h.textContent), status: m.querySelector('[data-set-status]').textContent, update: m.querySelector('[data-set-update]').innerText, backupBefore: row() };
+        m.querySelector('[data-backup]').click();
+        for (let i = 0; i < 100 && !/Last backup/.test(row()); i++) await new Promise(r => setTimeout(r, 100));
+        out.backupAfter = row();
+        return out;
+      })()`);
+      await shot('settings');
+      try {
+        report.checks.settings.backupFile = JSON.parse(fs.readFileSync(BACKUP_FILE, 'utf8'));
+      } catch {}
+      // A backup that can't be written (an unplugged drive, say).
+      const testTo = process.env.LIFELINE_TEST_BACKUP_TO;
+      if (testTo) {
+        const blocker = path.join(testTo, 'not-a-folder'); // a file where the folder should be: the save fails
+        fs.writeFileSync(blocker, 'x');
+        process.env.LIFELINE_TEST_BACKUP_TO = path.join(blocker, 'drive');
+        report.checks.settings.failed = await js(`(async () => {
+          const m = document.querySelector('#modal');
+          m.querySelector('[data-backup]').click();
+          for (let i = 0; i < 100 && !/wasn’t made/.test(m.querySelector('[data-backup-row]').innerText); i++) await new Promise(r => setTimeout(r, 100));
+          return m.querySelector('[data-backup-row]').innerText;
+        })()`);
+        await shot('settings-backup-failed');
+        process.env.LIFELINE_TEST_BACKUP_TO = testTo;
+      }
+      setUpdate({ status: 'ready', version: '9.9.9' });
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.settings.ready = await js(`document.querySelector('#modal [data-set-update]').innerText`);
+      await shot('settings-update-ready');
+      await js(`document.querySelector('#modal [type="submit"]').click(); 1`);
       setUpdate({ status: 'dev' });
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);
       report.checks.save = await js(`(async () => {
@@ -467,7 +696,7 @@ function runSelfTest(port) {
           document.querySelector('#modal [data-close]') && document.querySelector('#modal [data-close]').click();
           document.querySelector('#menu [data-act="settings"]').click();
           for (let i = 0; i < 20 && document.querySelector('#modal [data-storage-path]')?.textContent === '…'; i++) await new Promise(r => setTimeout(r, 100));
-          return { path: document.querySelector('#modal [data-storage-path]')?.textContent, buttons: [...document.querySelectorAll('#modal [data-storage-act]:not([hidden])')].map(b => b.textContent) };
+          return { path: document.querySelector('#modal [data-storage-path]')?.title, buttons: [...document.querySelectorAll('#modal [data-storage-act]:not([hidden])')].map(b => b.textContent) };
         })()`);
         await shotEarly('settings-folder');
         st.confirm = await js(`(async () => {

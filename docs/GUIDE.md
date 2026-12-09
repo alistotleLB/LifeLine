@@ -25,7 +25,7 @@ The browser version uses the `data` folder next to `server.js`. In both:
 
 Everything stays on this computer. The server only accepts connections from this machine.
 
-**To back up everything, use ⋯ → Settings → Back up everything.** It downloads one `.zip` file with your timeline and all your photos. **Settings → Restore from backup…** puts it all back (on this computer or a new one). Copying the whole `data` folder works too.
+**To back up everything, use ⋯ → Settings → Back up now.** It downloads one `.zip` file with your timeline and all your photos. **Settings → Restore from backup…** puts it all back (on this computer or a new one). Copying the whole `data` folder works too.
 
 > If you open `public/index.html` directly instead of using `Start LifeLine.cmd`, memories are saved inside that browser only, and photos and the map can’t be used.
 

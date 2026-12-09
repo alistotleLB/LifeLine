@@ -266,6 +266,9 @@ async function desktop() {
   const picked = path.join(dir, 'My Documents');
   fs.mkdirSync(picked);
   fs.writeFileSync(path.join(picked, 'notes.txt'), 'x');
+  // Settings → Back up now saves here (instead of opening the Save window).
+  const backups = path.join(dir, 'Backups');
+  fs.mkdirSync(backups);
   const realConfig = path.join(process.env.APPDATA || '', 'LifeLine', 'folder.json');
   const realConfigBefore = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
   // A timeline last opened in 1.0.0, so this version's What's new should open by itself.
@@ -273,12 +276,12 @@ async function desktop() {
   fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [] }));
   const fg = watchForeground(12);
   const child = spawn(electronExe, [appPath], {
-    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, ELECTRON_ENABLE_LOGGING: '' },
+    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, LIFELINE_TEST_BACKUP_TO: backups, ELECTRON_ENABLE_LOGGING: '' },
     stdio: 'ignore',
     windowsHide: true,
   });
   await new Promise((resolve) => {
-    const t = setTimeout(() => (child.kill(), resolve()), 40000);
+    const t = setTimeout(() => (child.kill(), resolve()), 60000);
     child.on('exit', () => (clearTimeout(t), resolve()));
   });
   const front = (await fg.stop()).trim();
@@ -294,17 +297,35 @@ async function desktop() {
   expect(c.page.updateState && c.page.updateState.status === 'dev', `update state: ${JSON.stringify(c.page.updateState)}`);
   expect(c.page.updateRowInAbout, 'About shows no update row');
   expect(c.whatsNewOnStart === `What’s new in LifeLine ${VERSION}`, `What's new after updating: "${c.whatsNewOnStart}"`);
-  expect(/Test item: it works/.test(c.whatsNewBeforeUpdate) && !/not this/.test(c.whatsNewBeforeUpdate) && /Restart to update/.test(c.whatsNewBeforeUpdate), `What's new before updating: "${c.whatsNewBeforeUpdate}"`);
+  const d = c.updateDialog || '';
+  expect(/LifeLine 9\.9\.9 is available/.test(d) && d.includes(`You have ${VERSION}`) && /LifeLine 9\.9\.9\s+Test item: it works/.test(d) && /LifeLine 9\.8\.0\s+Older item: also listed/.test(d) && !/not this/.test(d) && /Update later/.test(d) && /Update now/.test(d), `Update dialog: "${d}"`);
+  expect(/Downloading in the background… 60%/.test(c.updateDialogDownloading || ''), `Update dialog while downloading: "${c.updateDialogDownloading}"`);
+  expect(/is ready/.test(c.whatsNewBeforeUpdate) && /Older item/.test(c.whatsNewBeforeUpdate) && /saves your timeline and restarts/.test(c.whatsNewBeforeUpdate), `Update dialog when ready: "${c.whatsNewBeforeUpdate}"`);
   const rows = c.updateRows || {};
-  const want = { checking: 'Checking for updates', latest: 'Check for updates', downloading: '42%', ready: 'Restart to update', error: 'Try again', portable: 'doesn’t update itself' };
+  const want = { checking: 'Checking for updates', latest: 'Check for updates', available: 'Update now', downloading: '42%', ready: 'Restart to update', error: 'Try again', portable: 'doesn’t update itself' };
   for (const [s, text] of Object.entries(want)) expect((rows[s] || '').includes(text), `About, update "${s}": shows "${rows[s]}"`);
+  const shown = c.updateButton || {};
+  for (const s of Object.keys(want)) expect(shown[s] === ['available', 'downloading', 'ready'].includes(s), `"Update available" button ${shown[s] ? 'shown' : 'hidden'} when "${s}"`);
+  const st = c.settings || {};
+  expect(!st.hasX && st.heads && st.heads.join('|') === 'Profile|Timeline|Appearance|Your files|Backup|Updates|Start over', `Settings rows: ${JSON.stringify(st.heads)}, × shown: ${st.hasX}`);
+  expect(/All changes saved/.test(st.status || ''), `Settings header: "${st.status}"`);
+  expect(st.update && st.update.includes(`LifeLine ${VERSION} is up to date`) && /Checked 5 minutes ago/.test(st.update) && /Check for updates/.test(st.update), `Settings, updates: "${st.update}"`);
+  expect(/No backup yet/.test(st.backupBefore || '') && /Back up now/.test(st.backupBefore), `Settings, backup before: "${st.backupBefore}"`);
+  expect(/Last backup: today at/.test(st.backupAfter || '') && (st.backupAfter || '').includes('Backups'), `Settings, backup after: "${st.backupAfter}"`);
+  const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup .*\.zip$/.test(f));
+  expect(zips.length === 1 && st.backupFile && path.resolve(st.backupFile.path) === path.resolve(backups, zips[0]), `backup file: ${zips.join(', ')} / backup.json ${JSON.stringify(st.backupFile)}`);
+  expect(/Today’s backup wasn’t made/.test(st.failed || '') && /Plug the drive in/.test(st.failed) && /Last good backup: today at/.test(st.failed) && /Try again/.test(st.failed), `Settings, failed backup: "${st.failed}"`);
+  expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
+  const a = c.autoDownload || {};
+  expect(a.shown && a.before === true && a.after === false && a.stateAfter === false, `Download updates automatically: ${JSON.stringify(a)}`);
+  expect(a.file && a.file.autoDownload === false && a.fileBack && a.fileBack.autoDownload === true, `updates.json: ${JSON.stringify(a)}`);
   expect(c.version.version === VERSION, `version ${c.version.version} ≠ ${VERSION}`);
   expect(c.save.putStatus === 200 && c.save.savedBack, `save failed: ${JSON.stringify(c.save)}`);
   expect(c.linksOpenOutside.includes('https://github.com/alistotleLB/LifeLine'), 'links do not open in the normal browser');
   expect(path.resolve(c.dataDir) === path.resolve(dir, 'data'), 'wrong data folder');
   const s = c.storage || {};
   expect(s.shown && path.resolve(s.shown.path) === path.resolve(dir, 'data'), `Settings shows the folder as "${s.shown && s.shown.path}"`);
-  expect(s.shown.buttons.join('|') === 'Show in File Explorer|Change folder…', `Settings folder buttons: ${s.shown.buttons}`);
+  expect(s.shown.buttons.join('|') === 'Show in File Explorer|Move to another folder…', `Settings folder buttons: ${s.shown.buttons}`);
   const target = path.join(picked, 'LifeLine');
   expect(/Move your memories here\?/.test(s.confirm) && s.confirm.includes(target), `Change folder asked: ${s.confirm}`);
   expect(/Restarting/.test(s.after) && s.result && s.result.files >= 1, `Move did not finish: ${s.after}`);
@@ -1032,7 +1053,7 @@ async function focusFlow() {
   });
 }
 
-// ---------- backup: LifeLine.exe --backup-to <file> saves the same .zip as ⋯ → Back up everything ----------
+// ---------- backup: LifeLine.exe --backup-to <file> saves the same .zip as Settings → Back up now ----------
 // The files in a .zip, from its table of contents: name, checksum and size of each.
 function zipEntries(buf) {
   const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
@@ -1076,7 +1097,7 @@ async function backupCheck() {
     expect(code === 0, `--backup-to ended with ${code} instead of 0`);
     expect(fs.existsSync(out) && !fs.existsSync(`${out}.part`), '--backup-to did not leave a finished .zip');
     const fromExe = zipEntries(fs.readFileSync(out));
-    // The same folder through ⋯ → Back up everything (GET /api/backup.zip).
+    // The same folder through Settings → Back up now (GET /api/backup.zip).
     const port = 4793;
     server = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env: { ...process.env, LIFELINE_PORT: String(port), LIFELINE_DATA_DIR: data }, stdio: 'pipe', windowsHide: true });
     await new Promise((resolve, reject) => {
@@ -1085,9 +1106,9 @@ async function backupCheck() {
       setTimeout(() => reject(new Error('server did not start')), 8000);
     });
     const r = await request(port, 'GET', '/api/backup.zip');
-    expect(r.status === 200, `Back up everything answered ${r.status}`);
+    expect(r.status === 200, `Back up now answered ${r.status}`);
     const fromMenu = zipEntries(r.buf);
-    expect(fromExe.join('\n') === fromMenu.join('\n'), `--backup-to and Back up everything differ:\n    exe:  ${fromExe.join(' | ')}\n    menu: ${fromMenu.join(' | ')}`);
+    expect(fromExe.join('\n') === fromMenu.join('\n'), `--backup-to and Back up now differ:\n    exe:  ${fromExe.join(' | ')}\n    menu: ${fromMenu.join(' | ')}`);
     expect(fromExe.some((e) => e.startsWith('lifeline.json ')) && fromExe.some((e) => e.startsWith('README.txt ')), `the backup lacks the timeline or its README: ${fromExe.join(' | ')}`);
     expect(fromExe.some((e) => e.startsWith('photos/keep01.jpg ')) && fromExe.some((e) => e.startsWith('photos/keep01.thumb.jpg ')), 'a photo in use is missing from the --backup-to file');
     expect(!fromExe.some((e) => e.includes('gone01')), 'a photo no memory uses went into the --backup-to file');

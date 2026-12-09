@@ -294,7 +294,7 @@ const ZIP_LIMIT = 0xfff00000; // a plain zip file tops out at 4 GB
 const README_TXT = (day) =>
   `LifeLine backup — ${day}\r\n\r\n` +
   'This file holds your whole timeline (lifeline.json) and all your photos (the photos folder).\r\n\r\n' +
-  'To restore it: open LifeLine, click the ⋯ menu → Restore from backup…, and choose this .zip file.\r\n';
+  'To restore it: in LifeLine, open ⋯ → Settings, click Restore from backup… and choose this .zip file.\r\n';
 
 // The photo files the timeline still uses, or null when the timeline can't be read (then every
 // photo goes into the backup, to be safe). Photos of deleted memories stay on disk, so Undo can
