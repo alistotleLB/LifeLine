@@ -898,7 +898,9 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
     rgba(23, 26, 31, 0.96) 72%, #171a1f 100%);
 }
 .hero-tools { position: absolute; top: 14px; right: 14px; z-index: 4; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
-.hero-row { display: flex; gap: 8px; }
+.hero-row { display: flex; gap: 8px; min-height: 40px; padding-right: 48px; } /* the × sits at its end */
+/* The ×: on the card itself, not in the scrolling part, so it stays in view while the details scroll. */
+.card-x { position: absolute; top: 14px; right: 14px; z-index: 6; }
 .hero-btn {
   width: 40px;
   height: 40px;
