@@ -1283,7 +1283,7 @@ async function startOverFlow() {
     await b.ev(`(document.querySelector('#modal [data-yes]').click(), 1)`);
     await b.waitFor(`document.querySelector('#modal').hidden && !document.querySelector('#toast').hidden`, 8000).catch(() => { throw new Error('Start over did not finish'); });
     const toastText = await b.ev(`document.querySelector('#toast').innerText`);
-    expect(/^Backup saved in your Downloads folder · Your timeline is empty again\s*Undo$/.test(toastText), `the toast after Start over says: ${toastText}`);
+    expect(/^Backup sent to your browser’s downloads · Your timeline is empty again\s*Undo$/.test(toastText), `the toast after Start over says: ${toastText}`);
     const downloads = await b.ev(`window.__downloads`);
     expect(downloads.length === 1 && /^LifeLine backup \d{4}-\d\d-\d\d \d\d\.\d\d\.zip$/.test(downloads[0]), `downloads: ${JSON.stringify(downloads)}`);
     await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'e1'), 'the erased timeline');

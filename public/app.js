@@ -6891,7 +6891,7 @@
       commit('Start over');
       fitLife(false);
       // One toast slot: where the backup went and Undo share it.
-      toast(`${ok.backup ? `Backup saved ${ok.backup} · ` : ''}Your timeline is empty again`, { label: 'Undo', fn: undo });
+      toast(`${ok.backup ? `${ok.backup} · ` : ''}Your timeline is empty again`, { label: 'Undo', fn: undo });
     });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -6948,7 +6948,7 @@
             msg.hidden = false;
             return;
           }
-          backup = saved.where || '';
+          backup = saved.where ? `Backup saved ${saved.where}` : saved.handed ? 'Backup sent to your browser’s downloads' : '';
         }
         closeModal(true);
         resolve({ backup });
@@ -7230,7 +7230,7 @@
       download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${backupFileStamp()}.json`);
       handedOver();
       if (!opts.wait) toast('Backup downloaded');
-      return { ok: true, where: 'in your Downloads folder', msg: '' };
+      return { ok: true, where: '', handed: true, msg: '' };
     }
     await Store.flush();
     const unreachable = (err) => (err.message === 'Failed to fetch' ? (Desk ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message);
@@ -7268,7 +7268,7 @@
       if (!deskBackup) {
         download(blob, name);
         handedOver();
-        return { ok: true, where: 'in your Downloads folder', msg: '' };
+        return { ok: true, where: '', handed: true, msg: '' };
       }
       // Desktop: Windows' Save window asks where; erase only once this file (matched by its blob:
       // address, since a Back up now may still be writing) is really written.
@@ -7279,6 +7279,11 @@
       waiter.url = download(blob, name, true);
       const d = await ended;
       setTimeout(() => URL.revokeObjectURL(waiter.url), 1000);
+      // Start over was closed while its Save window was open: nothing is erased, but say where the file went.
+      if (opts.stillWanted && !opts.stillWanted()) {
+        if (d.outcome === 'completed') toast(`Backup saved in ${shortPath(d.folder || '', 46)} · Nothing was erased`, { label: 'Show', fn: () => Desk.backup.show() });
+        return { ok: false, where: '', msg: '' };
+      }
       if (d.outcome === 'completed') return { ok: true, where: d.folder ? `in ${shortPath(d.folder, 40)}` : '', msg: '' };
       if (d.outcome === 'cancelled') return { ok: false, where: '', msg: 'No backup was saved, because the Save window was closed. Nothing was erased.' };
       return {
