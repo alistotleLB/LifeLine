@@ -952,6 +952,8 @@ async function addFlow() {
     await b.key('h');
     st = await b.ev(lp);
     expect(st.layer === 'l_hobby' && st.focus === 'l_hobby' && (await b.ev(`document.querySelectorAll('#popover form.ev-form').length`)) === 1, `typing "h" on Travel left ${JSON.stringify(st)}`);
+    // Switching to a moment reshapes the form; let it settle before clicking into the date, as a person would.
+    await new Promise((r) => setTimeout(r, 400));
     await b.click('.ev-form .yr');
     await b.type('2015');
     await b.click('.ev-form button[type="submit"]');
