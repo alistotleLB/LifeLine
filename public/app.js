@@ -2586,7 +2586,8 @@
   function positionPopover() {
     if (pop.hidden) return;
     const a = S.popAnchor;
-    const r = pop.getBoundingClientRect();
+    // The memory form is measured without its opening animation's slight shrink, so the top it keeps fits.
+    const r = pop.classList.contains('pop-ev') ? { width: pop.offsetWidth, height: pop.offsetHeight } : pop.getBoundingClientRect();
     const vw = innerWidth;
     const vh = innerHeight;
     const m = 12;
@@ -4641,6 +4642,12 @@
     }
     renderPhotos();
     renderLinks();
+    // Place the form once more now that its photos and links are drawn; later fits keep this top edge.
+    if (!pop.hidden && pop.contains(form)) {
+      delete pop.dataset.fitTop;
+      pop.style.maxHeight = '';
+      positionPopover();
+    }
     // A memory that has no date yet (from Unplaced) opens with the cursor in its Year box.
     const ti = !isNew && !target.start ? field('sy') : countryInput || (countryMode ? null : field('title'));
     if (ti) ti.focus();
@@ -7560,7 +7567,7 @@
         const s = stepD(o.end, n, u, 'end');
         return inYears(s) && dEnd(s) > startMs;
       }), u, 'end');
-      // Something that had ended, dragged up to today, becomes "still ongoing".
+      // Something that had ended, dragged up to today, becomes "still going on".
       // (A period that already ends in the future keeps its planned end.)
       const now = Date.now();
       const toNow = dEnd(o.end) <= now && dEnd(end) > now;
@@ -8555,11 +8562,10 @@
       e.preventDefault();
       e.stopPropagation();
       if (TOUR_FORM_STEPS.includes(T.step) && T.form && !pop.hidden && pop.contains(T.form)) {
-        // Esc in her memory form closes only the form (what she typed is kept) and goes back to "Click Add memory".
-        T.form = null;
-        T.getTarget = null;
+        // Esc in her memory form closes only the form, just like a click outside: the tour's form watcher then goes
+        // on to her saved memory, or back to "Click Add memory" if nothing was saved.
         closePopover();
-        return tourGo('add');
+        return;
       }
       tourEnd('skip');
     },

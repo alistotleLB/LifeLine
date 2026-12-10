@@ -39,7 +39,7 @@ Everything stays on this computer. The server only accepts connections from this
 | Edit a memory | Double-click it (or click it, then **Edit**) |
 | Change color, layer, tags, or duplicate / delete | Right-click the memory |
 | Move a memory to another time or layer | Drag it (Esc while dragging puts it back) |
-| Change when something started or ended | Drag either end of its bar. Drag the end up to today to make it "still ongoing" |
+| Change when something started or ended | Drag either end of its bar. Drag the end up to today to make it "still going on" |
 | Pick several memories | **Shift + click** them, or **Shift + drag** a box around them. Change them together from the bar at the bottom, or drag one to move them all |
 | Undo / redo | **Ctrl + Z** / **Ctrl + Y** — any change, many steps back |
 | Add photos to a memory | In its form: **+ Add photos**, drag pictures onto the form, or paste one. If the memory has no date yet, LifeLine offers the day the photo was taken |
@@ -67,7 +67,7 @@ Everything stays on this computer. The server only accepts connections from this
 | Mark memories with a meaning | **Color codes** in the bar under the timeline: a code shows as a small dot on the memory. Click one to highlight only those memories; right-click to edit it |
 | Save something you can't date yet | Leave the year empty — it waits in **Unplaced** |
 
-Dates can be as fuzzy as your memory: a year alone is fine, and month and day are optional. Memories are either **moments** (a dot, or the photo) or **periods of time** (a bar, which can be "still ongoing").
+Dates can be as fuzzy as your memory: a year alone is fine, and month and day are optional. Memories are either **moments** (a dot, or the photo) or **periods of time** (a bar, which can be "still going on").
 
 When you drag, the zoom decides the step: a year at a time when you're zoomed out, then a month, then a day as you zoom in. The label next to your mouse says which. Dragging a year-only memory while zoomed in gives it a month (or day). Hold a memory near the edge of the timeline to scroll further.
 

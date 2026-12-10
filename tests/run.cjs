@@ -541,22 +541,26 @@ async function tour() {
   }
 }
 
-// Esc in the memory form during the tour closes only the form (keeping what was typed) and goes back
-// to "click Add memory"; the tour carries on from there. Called from tour() with the form open at the title step.
+// Esc in the memory form during the tour closes only the form, as a click outside does: with nothing typed
+// the tour goes back to "click Add memory"; with a title typed the memory is kept (once) and the tour shows it.
+// Called from tour() with the form open, empty, at the title step.
 async function tourEscInForm(b, { visibleStep, typeTitle, title }) {
   const browser = require('./browser.cjs');
+  const count = `__lifelineUndo.data().events.filter((e) => e.title === ${JSON.stringify(title)}).length`;
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('form.ev-form')`, 3000).catch(() => { throw new Error('Esc in the memory form during the tour did not close the form'); });
+  await visibleStep(b, 'add');
+  expect(await b.ev(`window.__lifelineTour.step === 'add'`), 'Esc in the empty memory form ended the whole tour');
+  expect((await b.ev(count)) === 0, 'Esc in the empty memory form saved a memory');
+  // Again, with a title typed: the memory is kept and the tour moves on to it, not back to a new form.
+  await b.click('#addBtn');
+  await visibleStep(b, 'title');
   await typeTitle(b);
   await browser.sleep(700); // typing saves after a short pause
   await b.key('Escape');
   await b.waitFor(`!document.querySelector('form.ev-form')`, 3000).catch(() => { throw new Error('Esc in the memory form during the tour did not close the form'); });
-  await visibleStep(b, 'add');
-  expect(await b.ev(`window.__lifelineTour.step === 'add'`), 'Esc in the memory form ended the whole tour');
-  expect(await b.ev(`__lifelineUndo.data().events.some((e) => e.title === ${JSON.stringify(title)})`), 'Esc in the memory form during the tour lost what was typed');
-  // The tour still works from there: Add memory opens the form at the title step again.
-  await b.click('#addBtn');
-  await visibleStep(b, 'title');
-  await b.key('Escape');
-  await visibleStep(b, 'add');
+  await visibleStep(b, 'memory');
+  expect((await b.ev(count)) === 1, 'Esc in the memory form during the tour lost what was typed, or saved it twice');
 }
 
 // ---------- safety: files that are odd, broken or crafted to attack ----------
@@ -990,7 +994,34 @@ async function addFormSteady() {
     await b.waitFor(`document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Add date did not open the memory'); });
     expect(await b.ev(`document.activeElement && document.activeElement.name === 'sy'`), 'Add date did not put the cursor in the Year box');
     await b.key('Escape');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 3000);
+    await addFormFitsAfterRender(b);
   }, { tweak: events });
+}
+
+// A memory with many links opened (menu → Edit) low in the window: the form is placed after its links are drawn,
+// so it moves up and shows all of itself instead of keeping the top it had before they were drawn.
+async function addFormFitsAfterRender(b) {
+  const browser = require('./browser.cjs');
+  // A tall window, so the whole form fits once it is placed with its links.
+  await b.setSize(1384, 1800);
+  await browser.sleep(400);
+  // The lowest memory on screen gets three links (they live under More details, which then opens by itself).
+  const low = await b.ev(`(() => { const els = [...document.querySelectorAll('#lanes [data-ev]')].map((el) => ({ id: el.dataset.ev, r: el.getBoundingClientRect() })).filter((x) => x.r.width > 6 && x.r.height > 4 && x.r.top > 0 && x.r.bottom < innerHeight && x.r.left > 0 && x.r.right < innerWidth); els.sort((p, q) => q.r.bottom - p.r.bottom); const x = els[0]; return x && { id: x.id, x: x.r.left + Math.min(x.r.width / 2, 20), y: x.r.top + x.r.height / 2 }; })()`);
+  expect(low, 'no memory is on screen to open');
+  await b.ev(`__lifelineUndo.change((d) => { d.events.find((e) => e.id === ${JSON.stringify(low.id)}).links = Array.from({ length: 3 }, (_, i) => ({ url: 'https://example.com/page' + i, label: 'Example page ' + i })); }, 'Test links')`);
+  await browser.sleep(300);
+  // Right-click it and choose Edit: the form opens anchored where the menu was asked for.
+  await b.ev(`document.querySelector('#lanes [data-ev="${low.id}"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${low.x}, clientY: ${low.y} }))`);
+  await b.waitFor(`!document.querySelector('#ctxMenu').hidden`, 3000).catch(() => { throw new Error('right-click did not open the memory menu'); });
+  await b.ev(`[...document.querySelectorAll('#ctxMenu button')].find((x) => /^Edit/.test(x.textContent.trim())).click()`);
+  await b.waitFor(`document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Edit in the memory menu did not open the memory form'); });
+  await browser.sleep(400);
+  const fit = await b.ev(`(() => { const p = document.querySelector('#popover'); const r = p.getBoundingClientRect(); return { y: ${low.y}, top: r.top, bottom: r.bottom, vh: innerHeight, scroll: p.scrollHeight - p.clientHeight, links: document.querySelectorAll('.ev-form .link-list li').length }; })()`);
+  expect(fit.links === 3, `the form shows ${fit.links} links, not 3`);
+  expect(fit.scroll <= 1, `the form kept a top edge from before its links were drawn and scrolls by ${fit.scroll}px with room above it: ${JSON.stringify(fit)}`);
+  expect(fit.bottom <= fit.vh, `the form runs past the window: ${JSON.stringify(fit)}`);
+  await b.key('Escape');
 }
 
 // Every memory shows its own dates: in what the timeline says about each memory, and on its card.
