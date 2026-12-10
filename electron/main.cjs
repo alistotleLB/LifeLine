@@ -305,24 +305,28 @@ function backupForPage() {
   };
   return { last, failed: backupFailed };
 }
-function sendBackupState() {
-  if (win && !win.isDestroyed()) win.webContents.send('backup-state', backupForPage());
+// done: how the backup download that just ended went, so Start over can wait for its own:
+//   { outcome: 'completed' | 'cancelled' | 'failed', folder, url (the download's address) }
+function sendBackupState(done) {
+  if (win && !win.isDestroyed()) win.webContents.send('backup-state', { ...backupForPage(), done: done || null });
 }
 function watchBackupDownload(_e, item) {
   if (!/^LifeLine backup .*\.(zip|json)$/i.test(item.getFilename())) return; // a snapshot picture, say
   const testTo = !app.isPackaged && process.env.LIFELINE_TEST_BACKUP_TO; // tests: no Save window
+  const testCancel = !app.isPackaged && process.env.LIFELINE_TEST_BACKUP_CANCEL; // tests: as if the Save window were cancelled
   if (testTo) item.setSavePath(path.join(testTo, item.getFilename()));
   else if (backupLast && fs.existsSync(path.dirname(backupLast.path))) {
     item.setSaveDialogOptions({ title: 'Save a backup of LifeLine', defaultPath: path.join(path.dirname(backupLast.path), item.getFilename()) });
   } else item.setSaveDialogOptions({ title: 'Save a backup of LifeLine' });
+  const folderOf = (p) => (p ? path.dirname(p) : '');
   // A save that can't be written (an unplugged drive, a full disk) stops as "interrupted" and would
   // wait to be resumed: stop it, and say so.
   let failed = false;
   item.on('updated', (_ev, state) => {
     if (state !== 'interrupted' || failed) return;
     failed = true;
-    backupFailed = { at: Date.now(), folder: item.getSavePath() ? path.dirname(item.getSavePath()) : '' };
-    sendBackupState();
+    backupFailed = { at: Date.now(), folder: folderOf(item.getSavePath()) };
+    sendBackupState({ outcome: 'failed', folder: backupFailed.folder, url: item.getURL() });
     item.cancel();
   });
   item.once('done', (_ev, state) => {
@@ -336,11 +340,13 @@ function watchBackupDownload(_e, item) {
         fs.writeFileSync(`${BACKUP_FILE}.tmp`, JSON.stringify(backupLast, null, 2));
         fs.renameSync(`${BACKUP_FILE}.tmp`, BACKUP_FILE);
       } catch {}
+      sendBackupState({ outcome: 'completed', folder: folderOf(saved), url: item.getURL() });
     } else if (state === 'interrupted') {
-      backupFailed = { at: Date.now(), folder: saved ? path.dirname(saved) : '' };
-    } else return; // the Save window was cancelled: nothing changed
-    sendBackupState();
+      backupFailed = { at: Date.now(), folder: folderOf(saved) };
+      sendBackupState({ outcome: 'failed', folder: backupFailed.folder, url: item.getURL() });
+    } else sendBackupState({ outcome: 'cancelled', folder: '', url: item.getURL() }); // the Save window was cancelled: nothing else changed
   });
+  if (testCancel) item.cancel();
 }
 function setUpBackups() {
   const fromSender = (e) => win && e.sender === win.webContents;
@@ -679,6 +685,60 @@ function runSelfTest(port) {
       report.checks.settings.ready = await js(`document.querySelector('#modal [data-set-update]').innerText`);
       await shot('settings-update-ready');
       await js(`document.querySelector('#modal [type="submit"]').click(); 1`);
+      // Start over with "Save a backup file first": it erases only once the backup file is written.
+      // A cancelled Save window and a failed save erase nothing and say so; a saved one ends with one
+      // toast that says where the backup went, with Undo.
+      if (testTo) {
+        const eraseTry = () => js(`(async () => {
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const m = document.querySelector('#modal');
+          if (m.hidden || !m.querySelector('[data-yes]')) {
+            document.querySelector('#menu [data-act="settings"]').click();
+            await wait(300);
+            m.querySelector('[data-erase]').click();
+            await wait(200);
+          }
+          document.querySelector('#toast').hidden = true;
+          const box = m.querySelector('[data-backup]');
+          m.querySelector('[data-yes]').click();
+          const msg = () => m.querySelector('[data-erase-msg]');
+          for (let i = 0; i < 100 && !m.hidden && !(msg() && !msg().hidden); i++) await wait(100);
+          await wait(800); // the page saves a moment after a change
+          const t = document.querySelector('#toast');
+          const data = await fetch('api/data', { cache: 'no-store' }).then(r => r.json());
+          return {
+            ticked: !!(box && box.checked),
+            open: !m.hidden && !!m.querySelector('[data-yes]'),
+            msg: msg() && !msg().hidden ? msg().textContent : '',
+            yes: m.querySelector('[data-yes]') ? m.querySelector('[data-yes]').textContent : '',
+            toast: t.hidden ? '' : t.innerText,
+            kept: data.events.some(e => e.id === 'seed1'),
+          };
+        })()`);
+        const so = {};
+        process.env.LIFELINE_TEST_BACKUP_CANCEL = '1';
+        so.cancelled = await eraseTry();
+        await shot('start-over-cancelled');
+        delete process.env.LIFELINE_TEST_BACKUP_CANCEL;
+        process.env.LIFELINE_TEST_BACKUP_TO = path.join(testTo, 'not-a-folder', 'drive');
+        so.failed = await eraseTry();
+        await shot('start-over-failed');
+        const startOverDir = path.join(testTo, 'Start over');
+        fs.mkdirSync(startOverDir, { recursive: true });
+        process.env.LIFELINE_TEST_BACKUP_TO = startOverDir;
+        so.saved = await eraseTry();
+        await shot('start-over-saved');
+        process.env.LIFELINE_TEST_BACKUP_TO = testTo;
+        so.undo = await js(`(async () => {
+          const b = document.querySelector('#toast:not([hidden]) button');
+          if (!b) return { clicked: false };
+          b.click();
+          await new Promise(r => setTimeout(r, 1000));
+          const data = await fetch('api/data', { cache: 'no-store' }).then(r => r.json());
+          return { clicked: true, kept: data.events.some(e => e.id === 'seed1') };
+        })()`);
+        report.checks.startOver = so;
+      }
       setUpdate({ status: 'dev' });
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);
       report.checks.save = await js(`(async () => {

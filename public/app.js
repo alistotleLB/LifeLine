@@ -6486,11 +6486,23 @@
     const row = $('[data-backup-row]', modalCard);
     if (row) row.innerHTML = backupRowHtml();
   }
+  // Start over waits here for its backup download to end (saved, cancelled or failed): it says so
+  // itself, so the usual "Backup saved" toast doesn't replace its Undo. { url: its blob: address, resolve }
+  let backupWaiter = null;
   if (Desk && Desk.backup) {
     Desk.backup.get().then((s) => { if (s) (backupState = s), refreshBackupRow(); }).catch(() => {});
     Desk.backup.onState((s) => {
       const before = backupState.last && backupState.last.at;
       backupState = s || { last: null, failed: null };
+      const done = s && s.done;
+      if (done && backupWaiter && done.url && done.url === backupWaiter.url) {
+        const w = backupWaiter;
+        backupWaiter = null;
+        if (done.outcome === 'completed') backupError = '';
+        refreshBackupRow();
+        return w.resolve(done);
+      }
+      if (done && done.outcome === 'cancelled') return refreshBackupRow(); // the person chose that: nothing to say
       if (backupState.last && backupState.last.at !== before) {
         backupError = '';
         toast(`Backup saved in ${shortPath(backupState.last.folder, 46)}`, { label: 'Show', fn: () => Desk.backup.show() });
@@ -6685,8 +6697,7 @@
     form.addEventListener('click', async (e) => {
       if (e.target.closest('[data-backup]')) {
         apply();
-        const ok = await exportData();
-        if (ok && !(Desk && Desk.backup)) lsSet(LS_LAST_BACKUP, String(Date.now()));
+        await exportData();
         refreshBackupRow();
       } else if (e.target.closest('[data-backup-show]')) {
         const shown = await Desk.backup.show();
@@ -6708,7 +6719,8 @@
       syncBornEvent('');
       commit('Start over');
       fitLife(false);
-      toast('Your timeline is empty again', { label: 'Undo', fn: undo });
+      // One toast slot: where the backup went and Undo share it.
+      toast(`${ok.backup ? `Backup saved ${ok.backup} · ` : ''}Your timeline is empty again`, { label: 'Undo', fn: undo });
     });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -6716,39 +6728,59 @@
     });
   }
 
-  // Start over: a clear warning, with a backup saved first (ticked by default). Resolves true once it's safe to erase.
+  // Start over: a clear warning, with a backup saved first (ticked by default). Resolves
+  // { backup: 'in <folder>' | '' } once it's safe to erase, or null. On the desktop it waits until
+  // the backup file is really written; a cancelled or failed save erases nothing and says why.
   function confirmErase() {
     const n = S.data.events.length;
     const extra = S.data.chapters.length ? ', your chapters' : '';
-    return new Promise((resolve) => {
+    return new Promise((r) => {
+      let settled = false;
+      const resolve = (v) => {
+        if (!settled) (settled = true), r(v);
+      };
       openModal(
         `<h2>Start over with an empty timeline?</h2>
         <p class="erase-warn"><b>Everything on your timeline will be deleted:</b> ${n ? `all ${plural(n, 'memory', 'memories')}` : 'your layers'}${extra}, and your layers and color codes go back to the starting set. Only your name, birthday and timeline years are kept.</p>
         ${n ? `<label class="check erase-backup"><input type="checkbox" data-backup checked><span>Save a backup file first <em>(recommended)</em><small>You can bring everything back later with Settings → Restore from backup.</small></span></label>` : ''}
+        <p class="form-err erase-msg" data-erase-msg role="alert" hidden></p>
         <div class="modal-actions"><span class="sp"></span>
           <button type="button" class="btn" data-no>Cancel</button>
           <button type="button" class="btn danger" data-yes>${n ? 'Back up and erase' : 'Erase everything'}</button>
         </div>`,
-        { onClose: () => resolve(false) }
+        { onClose: () => resolve(null) }
       );
       const box = $('[data-backup]', modalCard);
       const yes = $('[data-yes]', modalCard);
-      if (box) box.addEventListener('change', () => (yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything'));
+      const msg = $('[data-erase-msg]', modalCard);
+      if (box)
+        box.addEventListener('change', () => {
+          yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything';
+          msg.hidden = true;
+        });
       $('[data-no]', modalCard).addEventListener('click', () => closeModal());
       yes.addEventListener('click', async () => {
+        let backup = '';
         if (box && box.checked) {
           yes.disabled = true;
+          box.disabled = true;
           yes.textContent = 'Saving backup…';
-          const saved = await exportData({ wait: true });
-          if (!saved) {
-            // No backup, no erase: the person decides again.
+          msg.hidden = true;
+          const saved = await exportData({ wait: true, stillWanted: () => !settled && yes.isConnected });
+          if (settled || !yes.isConnected) return; // this window was closed meanwhile: erase nothing
+          if (!saved.ok) {
+            // No backup, no erase: the window stays open, says why, and the person decides again.
             yes.disabled = false;
-            yes.textContent = 'Back up and erase';
+            box.disabled = false;
+            yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything';
+            msg.textContent = saved.msg || 'The backup wasn’t saved, so nothing was erased.';
+            msg.hidden = false;
             return;
           }
+          backup = saved.where || '';
         }
         closeModal(true);
-        resolve(true);
+        resolve({ backup });
       });
       $('[data-no]', modalCard).focus();
     });
@@ -6986,25 +7018,41 @@
   }
 
   // ═══════════════════════════════════════════════════════════ export / import
-  function download(blob, name) {
+  // Returns the blob: address, which main.cjs echoes back for a backup (so Start over knows its own).
+  // keep: the caller revokes it (once the Save window is answered).
+  function download(blob, name, keep) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    if (!keep) setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return a.href;
   }
   // One file with everything: the timeline and every photo (made by the server as a .zip).
-  // opts.wait: download the whole backup before returning (Start over erases right after).
-  // Returns true when the backup file was handed to the browser.
+  // opts.wait (Start over, which erases right after): download the whole backup before returning
+  // and say nothing on success, since Start over's own toast says where it went. On the desktop it
+  // also waits for the Save window and the file write: main.cjs reports how the download ended.
+  // Returns { ok, where: 'in <folder>' | '', msg: why not, for Start over's window }.
+  // The browser version can't see where the file went, so it notes the time it was handed over.
   async function exportData(opts = {}) {
+    const deskBackup = !!(Desk && Desk.backup);
+    const handedOver = () => {
+      if (!deskBackup) lsSet(LS_LAST_BACKUP, String(Date.now()));
+    };
+    const fail = (msg) => {
+      if (!opts.wait) toast(msg);
+      return { ok: false, where: '', msg: `${msg} Nothing was erased.` };
+    };
     if (Store.mode !== 'server') {
       download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${todayFileStamp()}.json`);
-      toast('Backup downloaded');
-      return true;
+      handedOver();
+      if (!opts.wait) toast('Backup downloaded');
+      return { ok: true, where: 'in your Downloads folder', msg: '' };
     }
     await Store.flush();
+    const unreachable = (err) => (err.message === 'Failed to fetch' ? (Desk ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message);
     let info;
     try {
       const r = await fetch('api/backup.zip?check=1', { cache: 'no-store' });
@@ -7012,42 +7060,61 @@
       if (!r.ok) throw new Error(`the server answered ${r.status}`);
       info = await r.json();
     } catch (err) {
-      backupError = err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message;
-      toast(`Couldn’t make a backup: ${backupError}`);
-      return false;
+      backupError = unreachable(err);
+      return fail(`Couldn’t make a backup: ${backupError}.`);
     }
-    if (!info.ok && opts.wait) {
-      toast('Your photos are too big for one backup file. Copy the LifeLine\\data folder to another drive first, then untick the backup to start over.');
-      return false;
-    }
+    if (!info.ok && opts.wait) return fail('Your photos are too big for one backup file. Copy the LifeLine\\data folder to another drive first, then untick the backup to start over.');
     if (!info.ok) {
       openModal(`<h2>Too big for one file</h2><p>Your photos add up to more than one backup file can hold. To back up everything, copy the whole <code>LifeLine\\data</code> folder to another drive instead.</p><div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`);
-      return false;
+      return { ok: false, where: '', msg: '' };
     }
     backupError = '';
     const mb = info.bytes / 1048576;
     const what = `your timeline${info.photos ? ` and ${plural(info.photos, 'photo', 'photos')}` : ''}`;
+    const name = `LifeLine backup ${todayFileStamp()}.zip`;
     if (opts.wait) {
+      let blob;
       try {
         const r = await fetch(`api/backup.zip?t=${Date.now()}`, { cache: 'no-store' });
         if (!r.ok) throw new Error(`the server answered ${r.status}`);
-        download(await r.blob(), `LifeLine backup ${todayFileStamp()}.zip`);
+        blob = await r.blob();
       } catch (err) {
-        backupError = err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message;
-      toast(`Couldn’t make a backup: ${backupError}`);
-        return false;
+        backupError = unreachable(err);
+        return fail(`Couldn’t make a backup: ${backupError}.`);
       }
-      toast(`Backup saved: ${what} in one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB), in your Downloads folder`);
-      return true;
+      // Start over was closed while the backup was being made: don't open a Save window for it.
+      if (opts.stillWanted && !opts.stillWanted()) return { ok: false, where: '', msg: '' };
+      if (!deskBackup) {
+        download(blob, name);
+        handedOver();
+        return { ok: true, where: 'in your Downloads folder', msg: '' };
+      }
+      // Desktop: Windows' Save window asks where; erase only once this file (matched by its blob:
+      // address, since a Back up now may still be writing) is really written.
+      if (backupWaiter) backupWaiter.resolve({ outcome: 'cancelled', folder: '' }); // never two waiting at once
+      const waiter = { url: '', resolve: null };
+      const ended = new Promise((res) => (waiter.resolve = res));
+      backupWaiter = waiter;
+      waiter.url = download(blob, name, true);
+      const d = await ended;
+      setTimeout(() => URL.revokeObjectURL(waiter.url), 1000);
+      if (d.outcome === 'completed') return { ok: true, where: d.folder ? `in ${shortPath(d.folder, 40)}` : '', msg: '' };
+      if (d.outcome === 'cancelled') return { ok: false, where: '', msg: 'No backup was saved, because the Save window was closed. Nothing was erased.' };
+      return {
+        ok: false,
+        where: '',
+        msg: `The backup couldn’t be saved${d.folder ? ` to ${shortPath(d.folder, 46)}` : ''}, so nothing was erased. Plug the drive in, or pick another place, then try again.`,
+      };
     }
     const a = document.createElement('a');
     a.href = `api/backup.zip?t=${Date.now()}`;
-    a.download = `LifeLine backup ${todayFileStamp()}.zip`;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
+    handedOver();
     toast(`Backing up ${what} into one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB)`);
-    return true;
+    return { ok: true, where: '', msg: '' };
   }
 
   // Reading a backup .zip in the browser, one piece at a time (no need to load it all).
