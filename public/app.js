@@ -742,17 +742,16 @@
     const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
     return L > 0.3 ? '#1b1d21' : '#ffffff';
   }
-  // A layer's color, darkened only as much as white text on it needs to stay readable (4.5:1 or more).
-  function fillForWhite(hex) {
+  // Text for a layer's own color (never changed): white where it reads at 4.5:1, else near-black, else black.
+  function inkOn(hex) {
     const lin = (c) => {
       const v = c / 255;
       return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
     };
     const n = parseInt(hex.slice(1), 16);
-    let rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    const ratio = () => 1.05 / (0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]) + 0.05);
-    for (let i = 0; i < 60 && ratio() < 4.6; i++) rgb = rgb.map((v) => Math.floor(v * 0.96));
-    return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+    const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+    if (1.05 / (L + 0.05) >= 4.5) return '#ffffff';
+    return (L + 0.05) / 0.0621 >= 4.5 ? '#1b1d21' : '#000000';
   }
 
   let themeCache = null;
@@ -4140,7 +4139,7 @@
         : `<input class="title-in" name="title" type="text" maxlength="200" placeholder="What do you remember?" value="${esc(ev ? ev.title : '')}" aria-label="Title">
       <div class="field"><span>Layer</span><input type="hidden" name="layer" value="${layerId}"><div class="layer-pick" role="radiogroup" aria-label="Layer">${S.data.layers
         .filter((l) => l.id === layerId || !isCountryLayer(l))
-        .map((l) => `<button type="button" role="radio" data-layer-pick="${l.id}" aria-checked="${l.id === layerId}" tabindex="${l.id === layerId ? 0 : -1}" title="${esc(l.name)}" style="--lp-fill:${fillForWhite(l.color)}">${layerMark(l, 'lmark sm')}<span>${esc(l.name)}</span></button>`)
+        .map((l) => `<button type="button" role="radio" data-layer-pick="${l.id}" aria-checked="${l.id === layerId}" tabindex="${l.id === layerId ? 0 : -1}" title="${esc(l.name)}" style="--lp-fill:${l.color};--lp-ink:${inkOn(l.color)}">${layerMark(l, 'lmark sm')}<span>${esc(l.name)}</span></button>`)
         .join('')}</div></div>`}
       <div class="seg" role="radiogroup" aria-label="Kind of memory">
         <button type="button" data-kind="moment" class="${period ? '' : 'on'}">A moment</button>

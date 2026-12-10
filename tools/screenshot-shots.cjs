@@ -85,10 +85,11 @@ module.exports = [
   { name: '28-form-layers', check: true, steps: async (t) => layerForm(t) },
   { name: '29-form-layers-dark', check: true, dark: true, steps: async (t) => layerForm(t) },
   { name: '30-form-layers-small', check: true, dark: true, small: true, steps: async (t) => { await t.ev(`__lifelineUndo.change((d) => { d.layers.find((l) => l.id === 'l_travel').name = 'Travel and long trips abroad'; }, 'Rename'), 1`); await layerForm(t); } },
-  { name: '31-form-layers-small-light', check: true, small: true, steps: async (t) => layerForm(t) },
+  // A pale layer color chosen in the light theme, with the focus back in the title (no focus ring over the button).
+  { name: '31-form-layers-small-light', check: true, small: true, steps: async (t) => { await layerForm(t); await t.click('.ev-form [data-layer-pick="l_hobby"]'); await t.ev(`(document.querySelector('.ev-form [name=title]').focus(), 1)`); } },
 ];
 
-// Add memory, a title, then the keyboard moves the Layer choice one to the right (so the focus ring shows).
+// Add memory, a title, then the keyboard moves the Layer choice two to the right (so the focus ring shows).
 async function layerForm(t) {
   // What's new may come up first (the demo life saw an older version): wait for it a moment and close it.
   await t.ev(`(async () => { for (let i = 0; i < 20; i++) { const m = document.querySelector('#modal'); if (m && !m.hidden) { const b = [...m.querySelectorAll('button')].find((x) => /^Done$/.test(x.textContent.trim())); if (b) b.click(); return 1; } await new Promise((r) => setTimeout(r, 150)); } return 0; })()`);

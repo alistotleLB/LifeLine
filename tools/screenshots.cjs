@@ -2,7 +2,7 @@
 /*
  * README screenshots, taken with headless Edge (nothing opens on screen).
  *   node tools/screenshots.cjs            all shots into docs/img/
- *   node tools/screenshots.cjs --only map one shot
+ *   node tools/screenshots.cjs --only map one shot (or several: --only a,b)
  *   node tools/screenshots.cjs --out <dir>  every shot, plus the check-only screens, into <dir>
  * Uses the fictional demo life in demo/demo-timeline.json, never your own data.
  */
@@ -15,8 +15,15 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const outArg = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : null;
 const OUT = outArg ? path.resolve(outArg) : path.join(ROOT, 'docs', 'img');
-const PORT = 4795;
-const DEBUG_PORT = 9335;
+// Free ports picked per run, so two runs at once (say, from two worktrees) never drive each other's page.
+let PORT = 4795;
+let DEBUG_PORT = 9335;
+const freePort = () => new Promise((resolve, reject) => {
+  const srv = require('net').createServer();
+  srv.unref();
+  srv.on('error', reject);
+  srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+});
 const { launch, stop, guard } = require('../tests/edge.cjs');   // starts Edge so that no copy is ever left running
 const W = 1600;
 const H = 960;
@@ -28,6 +35,8 @@ const SHOTS = require('./screenshot-shots.cjs');
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
+  PORT = await freePort();
+  DEBUG_PORT = await freePort();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-shots-'));
   const server = guard(spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     env: { ...process.env, LIFELINE_PORT: String(PORT), LIFELINE_DATA_DIR: dataDir },
@@ -70,7 +79,7 @@ async function main() {
     const tools = { ev, click, key, sleep, cdp };
 
     for (const shot of SHOTS) {
-      if (only && only !== shot.name) continue;
+      if (only && !only.split(',').includes(shot.name)) continue;
       if (shot.check && !outArg) continue; // check-only screens never go into the README
       // Fresh copy of the demo life for every shot.
       await fetch(`http://127.0.0.1:${PORT}/api/data`, {

@@ -946,6 +946,10 @@ async function addFlow() {
     await b.key('ArrowRight');
     st = await b.ev(lp);
     expect(st.layer === 'l_hobby' && st.focus === 'l_hobby' && st.tabs.join() === 'l_hobby' && st.kind === 'moment', `→ from Travel left ${JSON.stringify(st)}`);
+    // The chosen button keeps the layer's own color (Hobbies is a light one), and its name reads on it at 4.5:1.
+    await new Promise((r) => setTimeout(r, 250)); // past the color transition
+    const fill = await b.ev(`(() => { const x = document.querySelector('.ev-form [data-layer-pick="l_hobby"]'); const rgb = (c) => c.match(/\\d+/g).slice(0, 3).map(Number); const lum = (c) => { const [r, g, bl] = rgb(c).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; }; const cs = getComputedStyle(x); const a = lum(cs.backgroundColor); const t = lum(cs.color); const hex = '#' + rgb(cs.backgroundColor).map((v) => v.toString(16).padStart(2, '0')).join(''); return { hex, color: __lifelineUndo.data().layers.find((l) => l.id === 'l_hobby').color, ratio: Math.round(((Math.max(a, t) + 0.05) / (Math.min(a, t) + 0.05)) * 100) / 100 }; })()`);
+    expect(fill.hex === fill.color.toLowerCase() && fill.ratio >= 4.5, `the chosen Hobbies button is not in the layer's own color with readable text: ${JSON.stringify(fill)}`);
     await b.key('ArrowLeft');
     st = await b.ev(lp);
     expect(st.layer === 'l_travel' && st.focus === 'l_travel', `← from Hobbies left ${JSON.stringify(st)}`);
