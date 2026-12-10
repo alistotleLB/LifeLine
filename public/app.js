@@ -4765,6 +4765,52 @@
   }
 
   // ═══════════════════════════════════════════════════════════ memory card
+  // Fits the card's peek (note and photos under the date) into the title card. When space is short it
+  // drops, in turn: the photo row (with a note, "More ›" then ends the note's line), the note's second
+  // line, then the whole peek (the card then looks as it does without one). The title, date, facts and
+  // the round buttons never overlap. "More ›" shows only when the details hold something the peek
+  // doesn't show in full.
+  function fitPeek(peekEl, body, nOthers, showArrow) {
+    const card = peekEl.closest('.ev-card');
+    const stage = $('.card-stage', card);
+    const hero = $('.card-hero', card);
+    const heroText = $('.hero-text', card);
+    const note = $('.peek-note', peekEl);
+    const moreBtn = $('[data-peek-more]', peekEl);
+    // Each step keeps what the one before it dropped.
+    const steps = [''];
+    if (nOthers) steps.push(note ? 'no-pics' : 'no-thumbs');
+    if (note) steps.push(nOthers ? 'no-pics note-1' : 'note-1');
+    steps.push('off');
+    const pad = 4;
+    const hit = (a, b) => a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
+    const textRects = (el) => { const r = document.createRange(); r.selectNodeContents(el); return [...r.getClientRects()]; };
+    const fits = () => {
+      if (hero.offsetHeight > stage.clientHeight + 1) return false;
+      const tools = $$('.card-x, .hero-tools .hero-btn', card).map((b) => b.getBoundingClientRect());
+      const words = [...$$('.card-layer, h3, .card-when', heroText).flatMap(textRects), ...$$('.card-facts li', heroText).map((li) => li.getBoundingClientRect())];
+      return !words.some((w) => tools.some((t) => hit(w, t)));
+    };
+    moreBtn.hidden = false; // measured at its widest, so a note that fits beside it fits without it too
+    let step = 'off';
+    for (const s of steps) {
+      peekEl.hidden = s === 'off';
+      peekEl.className = `card-peek ${s}`.trim();
+      // "More ›" ends the last line that shows.
+      const row = note && (!nOthers || /no-pics/.test(s)) ? $('.peek-text', peekEl) : $('.peek-pics', peekEl);
+      if (row && moreBtn.parentNode !== row) row.append(moreBtn);
+      if (s === 'off' || fits()) { step = s; break; }
+    }
+    const on = step !== 'off';
+    card.classList.toggle('has-peek', on);
+    showArrow(!on);
+    if (!on) { card.style.removeProperty('--fs'); return; }
+    // The header's fade moves up with the text, so the words always sit on its dark part.
+    card.style.setProperty('--fs', `${Math.min(0, (heroText.offsetTop / hero.offsetHeight) * 100 - 62).toFixed(1)}%`);
+    const noteCut = note && note.scrollHeight > note.clientHeight + 1;
+    const extra = [...body.children].some((c) => !c.matches('.notes, .card-photos'));
+    moreBtn.hidden = !(extra || noteCut || nOthers > 3 || /no-pics|no-thumbs/.test(step));
+  }
   function openEventCard(id, anchor, opts = {}) {
     const ev = eventById(id);
     if (!ev) return;
@@ -4798,6 +4844,15 @@
       lock: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="2"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></svg>',
     };
     const canPhoto = Store.mode === 'server';
+    // The peek: the note's first lines and the other photos, under the date, so the card shows what's
+    // inside. "More ›" sits at the end of its last line. With no note and no other photos there's no peek.
+    const note = String(ev.notes || '').replace(/\n\s*\n/g, '\n').trim().slice(0, 600);
+    const peekThumbs = others.slice(0, 3).map((p, i) => `<button type="button" class="peek-thumb" data-photo="${p.id}" aria-label="See photo ${i + 1} large" title="See it large"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')
+      + (others.length > 3 ? `<button type="button" class="peek-thumb peek-plus" data-photo="${others[3].id}" aria-label="See ${others.length - 3} more photos" title="See them large">+${others.length - 3}</button>` : '');
+    const peekMore = '<button type="button" class="peek-more" data-peek-more hidden>More<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>';
+    const peek = !note && !others.length ? ''
+      : `<div class="card-peek" data-peek>${note ? `<div class="peek-row peek-text"><p class="peek-note">${esc(note)}</p>${others.length ? '' : peekMore}</div>` : ''}${others.length
+        ? `<div class="peek-row peek-pics"><div class="peek-thumbs">${peekThumbs}</div><span class="peek-count">${others.length} ${cov ? 'more ' : ''}photo${others.length === 1 ? '' : 's'}</span>${peekMore}</div>` : ''}</div>`;
     const html = `<div class="ev-card hero-${hero}" style="--ev:${color}">
       <button type="button" class="hero-btn card-x" data-close aria-label="Close" title="Close">${IC.close}</button>
       <div class="card-stage"><div class="card-hero">
@@ -4819,6 +4874,7 @@
           </div>
           ${facts ? `<ul class="card-facts">${facts}</ul>` : ''}
         </div>
+        ${peek}
         <button type="button" class="card-more" data-card-more hidden aria-label="Show the details" title="Notes, people and more"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 8 4.5 4.5L14.5 8"/></svg></button></div>
         <div class="card-body">
           ${code ? `<div class="tags"><span class="tag"><i style="background:${code.hex}"></i>${esc(code.name)}</span></div>` : ''}
@@ -4863,11 +4919,21 @@
     const stage = $('.card-stage', pop);
     const body = $('.card-body', pop);
     const more = $('[data-card-more]', pop);
+    const toDetails = () => stage.scrollTo({ top: body.offsetTop - 8, behavior: 'smooth' });
     if (body.children.length) {
-      more.hidden = false;
-      more.addEventListener('click', () => stage.scrollTo({ top: body.offsetTop - 8, behavior: 'smooth' }));
+      more.addEventListener('click', toDetails);
       stage.addEventListener('scroll', () => more.classList.toggle('gone', stage.scrollTop > 20), { passive: true });
     }
+    // The ⌄ button shows only on a card without a peek (its "More ›" link does the same job).
+    const showArrow = (on) => { more.hidden = !on || !body.children.length; };
+    const peekEl = $('[data-peek]', pop);
+    if (peekEl) {
+      $('[data-peek-more]', peekEl).addEventListener('click', toDetails);
+      const fit = () => fitPeek(peekEl, body, others.length, showArrow);
+      fit();
+      const ro = new ResizeObserver(() => (peekEl.isConnected ? fit() : ro.disconnect()));
+      ro.observe(stage);
+    } else showArrow(true);
     const unlockBtn = $('[data-unlock]', pop);
     if (unlockBtn) {
       unlockBtn.addEventListener('click', () => {

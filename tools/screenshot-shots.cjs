@@ -11,6 +11,49 @@ const formFill = (title, year) => `(() => { const set = (n, v) => { const el = d
 // Searches, then leaves the box, as after opening a result.
 const searchFor = (q) => `(async () => { const s = document.querySelector('#search'); s.focus(); s.value = ${JSON.stringify(q)}; s.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 500)); s.blur(); document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); await new Promise((r) => setTimeout(r, 500)); return 1; })()`;
 
+// Gives a memory made-up photos (drawn here, never real ones) and, optionally, a note and a title,
+// then opens its card with the keyboard.
+const peekCard = (id, { photos = 2, cover = false, note = null, title = null } = {}) => async (t) => {
+  await t.key('f');
+  await t.ev(`(async () => {
+    const scenes = [['#f6b04a', '#3b2a4f'], ['#7cc3e8', '#2f5d3a'], ['#f08a7e', '#2b2f55'], ['#c9e07a', '#40513a'], ['#e8c39e', '#5a3d2b']];
+    const list = [];
+    for (let i = 0; i < ${photos}; i++) {
+      const c = new OffscreenCanvas(640, 400);
+      const g = c.getContext('2d');
+      const lg = g.createLinearGradient(0, 0, 0, 400);
+      lg.addColorStop(0, scenes[i % 5][0]); lg.addColorStop(1, scenes[i % 5][1]);
+      g.fillStyle = lg; g.fillRect(0, 0, 640, 400);
+      for (let k = 0; k < 40; k++) { g.fillStyle = 'rgba(255,240,200,' + (0.3 + (k % 5) / 8) + ')'; g.beginPath(); g.arc((k * 97 + i * 53) % 640, 40 + (k * 37) % 160, 3 + (k % 4), 0, 7); g.fill(); }
+      g.fillStyle = 'rgba(0,0,0,0.38)';
+      g.beginPath(); g.ellipse(180 + i * 50, 400, 140, 120, 0, 0, 7); g.fill();
+      g.beginPath(); g.ellipse(450, 400, 110, 160, 0, 0, 7); g.fill();
+      const blob = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+      const name = 'shot' + i + 'x' + Date.now().toString(36);
+      for (const f of [name + '.jpg', name + '.thumb.jpg']) await fetch('api/photos/' + f, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      list.push({ id: 'ph' + i, file: name + '.jpg', thumb: name + '.thumb.jpg', w: 640, h: 400 });
+    }
+    __lifelineUndo.change((d) => {
+      const e = d.events.find((x) => x.id === ${JSON.stringify(id)});
+      e.photos = list; e.cover = null; e.noCover = ${!cover};
+      ${note != null ? `e.notes = ${JSON.stringify(note)};` : ''}
+      ${title != null ? `e.title = ${JSON.stringify(title)};` : ''}
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    const bar = document.querySelector('#lanes [data-ev="${id}"]');
+    if (bar) { bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 1; }
+    // Off screen in a small window: open it from the search instead.
+    const s = document.querySelector('#search');
+    s.focus(); s.value = __lifelineUndo.data().events.find((x) => x.id === ${JSON.stringify(id)}).title.slice(0, 12);
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 500));
+    document.querySelector('#searchResults button[data-id="${id}"]').click();
+    return 1;
+  })()`);
+  await t.sleep(800);
+};
+const NOTE = 'We filled the garden with fairy lights and Grandma danced with every one of her grandchildren, then made a speech nobody will forget.';
+
 module.exports = [
   { name: '01-whole-life', steps: async (t) => t.key('f') },
   { name: '02-memory-card', steps: async (t) => { await t.key('f'); await t.click(ev('e65'), { wait: 900 }); } },
@@ -30,4 +73,12 @@ module.exports = [
   { name: '18-search-bar', check: true, steps: async (t) => { await t.key('f'); await t.ev(searchFor('Ibadan')); } },
   { name: '19-search-bar-small', check: true, small: true, steps: async (t) => { await t.key('f'); await t.ev(searchFor('a very long search for the house in Ibadan')); } },
   { name: '20-card-scrolled', check: true, steps: async (t) => { await t.key('f'); await t.click(ev('e9'), { wait: 900 }); await t.ev(`(() => { const st = document.querySelector('.card-stage'); if (st) st.scrollTop = st.scrollHeight; return 1; })()`); await t.sleep(600); } },
+  // The card's peek: the note's first lines and the other photos under the date.
+  { name: '21-card-peek', check: true, steps: peekCard('e65', { note: NOTE }) },
+  { name: '22-card-peek-dark', check: true, dark: true, steps: peekCard('e65', { note: NOTE }) },
+  { name: '23-card-peek-photo', check: true, dark: true, steps: peekCard('e65', { photos: 6, cover: true, note: NOTE }) },
+  { name: '24-card-peek-flag', check: true, steps: peekCard('e2', { photos: 2, note: 'Ten years of rain, friends for life, and the job that started everything. I still miss the Sunday markets.' }) },
+  { name: '25-card-peek-small', check: true, small: true, steps: peekCard('e65', { photos: 3, note: NOTE, title: 'Grandma’s 80th birthday party in the garden' }) },
+  { name: '26-card-peek-narrow', check: true, small: true, steps: async (t) => { await t.cdp('Emulation.setDeviceMetricsOverride', { width: 520, height: 700, deviceScaleFactor: 1, mobile: false }); await t.sleep(600); await peekCard('e65', { photos: 4, note: NOTE })(t); } },
+  { name: '27-card-peek-note-only', check: true, steps: peekCard('e65', { photos: 0 }) },
 ];

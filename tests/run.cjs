@@ -5,7 +5,7 @@
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
  *                                    add, dates, drag, undokeys, unsaved, keyboard, view, focus, search, startover, backup, desktop,
- *                                    dblclick)
+ *                                    dblclick, card)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -1091,6 +1091,102 @@ async function datesCheck() {
   });
 }
 
+// The memory card shows what's inside in its header: the note's first lines, the other photos and
+// "More ›". A memory with nothing to peek at keeps the plain card with its ⌄ button.
+async function cardCheck() {
+  const NOTE = 'We filled the garden with fairy lights and Grandma danced with every one of her grandchildren, then made a speech nobody will forget, and the little ones fell asleep on the cushions.';
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  let plain = null;
+  const tweak = (d) => {
+    const e = d.events.find((x) => x.id === 'e65');
+    e.notes = NOTE;
+    e.noCover = true;
+    e.photos = ['peekaa1', 'peekaa2'].map((n, i) => ({ id: `pk${i}`, file: `${n}.png`, thumb: `${n}.thumb.png`, w: 1, h: 1 }));
+    // A memory with no note and no photos, on screen at the start.
+    plain = d.events.find((x) => !x.notes && !(x.photos || []).length && x.start && x.layerId !== 'l_countries' && x.id !== 'e65');
+    if (plain) plain.title = 'Plain memory for the card check';
+  };
+  await withDemo('card', async (b, dir) => {
+    fs.mkdirSync(path.join(dir, 'photos'), { recursive: true });
+    for (const n of ['peekaa1', 'peekaa2']) for (const f of [`${n}.png`, `${n}.thumb.png`]) fs.writeFileSync(path.join(dir, 'photos', f), PNG);
+    // Opens a memory's card with the keyboard (or from the search when its bar is off screen).
+    const openCard = async (id) => {
+      await b.ev(`(async () => {
+        if (!document.querySelector('#popover').hidden) document.querySelector('#popover [data-close]')?.click();
+        const bar = document.querySelector('#lanes [data-ev="${id}"]');
+        if (bar) { bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 1; }
+        const s = document.querySelector('#search');
+        s.focus(); s.value = __lifelineUndo.data().events.find((x) => x.id === '${id}').title.slice(0, 12);
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 500));
+        document.querySelector('#searchResults button[data-id="${id}"]').click();
+        return 1;
+      })()`);
+      await b.waitFor(`document.querySelector('#popover .ev-card')`, 4000).catch(() => { throw new Error(`the card of ${id} did not open`); });
+      await new Promise((r) => setTimeout(r, 300));
+    };
+    // What the header shows, and whether anything in it overlaps or runs out of the card.
+    const LOOK = `(() => {
+      const card = document.querySelector('#popover .ev-card');
+      const peek = card.querySelector('[data-peek]');
+      const shown = (el) => !!el && el.offsetParent !== null && !el.hidden;
+      const stage = card.querySelector('.card-stage');
+      const hero = card.querySelector('.card-hero');
+      const note = card.querySelector('.peek-note');
+      const rects = (el) => { const r = document.createRange(); r.selectNodeContents(el); return [...r.getClientRects()]; };
+      const words = [...card.querySelectorAll('.hero-text .card-layer, .hero-text h3, .hero-text .card-when')].flatMap(rects).concat([...card.querySelectorAll('.card-facts li')].map((li) => li.getBoundingClientRect()));
+      const tools = [...card.querySelectorAll('.card-x, .hero-tools .hero-btn')].map((x) => x.getBoundingClientRect());
+      const hit = (a, c) => a.left < c.right && a.right > c.left && a.top < c.bottom && a.bottom > c.top;
+      const pr = shown(peek) ? peek.getBoundingClientRect() : null;
+      const textBottom = card.querySelector('.hero-text').getBoundingClientRect().bottom;
+      return {
+        peek: shown(peek),
+        note: shown(note) ? note.textContent : '',
+        noteLines: shown(note) ? Math.round(note.clientHeight / parseFloat(getComputedStyle(note).lineHeight)) : 0,
+        thumbs: [...card.querySelectorAll('.peek-thumb')].filter(shown).length,
+        count: shown(card.querySelector('.peek-count')) ? card.querySelector('.peek-count').textContent : '',
+        more: shown(card.querySelector('.peek-more')),
+        arrow: shown(card.querySelector('.card-more')),
+        fits: hero.offsetHeight <= stage.clientHeight + 1,
+        overlap: words.some((w) => tools.some((t) => hit(w, t))) || (pr ? pr.top < textBottom - 1 : false),
+      };
+    })()`;
+    await openCard('e65');
+    let s = await b.ev(LOOK);
+    expect(s.peek && s.note.startsWith('We filled the garden'), `a memory with a note does not show it in its card's header: ${JSON.stringify(s)}`);
+    expect(s.noteLines <= 2, `the note in the card's header runs past two lines: ${JSON.stringify(s)}`);
+    expect(s.thumbs === 2 && s.count === '2 photos', `a memory with 2 photos does not show them and their count in its header: ${JSON.stringify(s)}`);
+    expect(s.more && !s.arrow, `the card shows "More" ${s.more} and the ⌄ button ${s.arrow}`);
+    expect(s.fits && !s.overlap, `the card's header overlaps or overflows: ${JSON.stringify(s)}`);
+    // A thumbnail opens that photo in the viewer.
+    await b.click('#popover .peek-thumb:nth-of-type(2)');
+    await b.waitFor(`!document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('clicking a thumbnail in the card did not open the photo'); });
+    const cap = await b.ev(`document.querySelector('#lbCap').textContent`);
+    expect(/2 of 2/.test(cap), `the second thumbnail opened the wrong photo: "${cap}"`);
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Esc did not close the photo'); });
+    // "More" scrolls to the details.
+    if (await b.ev(`document.querySelector('#popover').hidden`)) await openCard('e65');
+    await b.click('#popover .peek-more');
+    await b.waitFor(`document.querySelector('#popover .card-stage').scrollTop > 40`, 3000).catch(() => { throw new Error('"More" in the card did not scroll to the details'); });
+    // No note and no photos: no peek, the card looks as before.
+    expect(plain, 'the demo life has no memory without a note to check');
+    await openCard(plain.id);
+    s = await b.ev(LOOK);
+    expect(!s.peek && !s.note && !s.thumbs && !s.more, `a memory without a note or photos shows a peek: ${JSON.stringify(s)}`);
+    expect(!(await b.ev(`document.querySelector('#popover .ev-card').classList.contains('has-peek')`)), 'a card without a peek has its fade moved');
+    // A small window and a narrow one: the header still fits and nothing overlaps.
+    for (const [w, h] of [[1100, 700], [520, 700]]) {
+      await b.setSize(w, h);
+      await new Promise((r) => setTimeout(r, 400));
+      await openCard('e65');
+      s = await b.ev(LOOK);
+      expect(s.fits && !s.overlap, `in a ${w}×${h} window the card's header overlaps or overflows: ${JSON.stringify(s)}`);
+      expect(s.peek && s.more, `in a ${w}×${h} window the card lost its peek or "More": ${JSON.stringify(s)}`);
+    }
+  }, { tweak });
+}
+
 // Dragging a bar moves it in time; dragging its end changes only when it ended.
 async function dragFlow() {
   await withDemo('drag', async (b, dir) => {
@@ -1623,7 +1719,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, card: cardCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();
