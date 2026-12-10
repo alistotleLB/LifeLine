@@ -218,6 +218,8 @@ kbd {
 .search-icon { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linecap: round; pointer-events: none; }
 .search kbd { position: absolute; right: 9px; top: 8px; pointer-events: none; }
 .search input:focus ~ kbd, .search input:not(:placeholder-shown) ~ kbd { display: none; }
+.search-clear { position: absolute; right: 6px; top: 6px; }
+.search input:placeholder-shown ~ .search-clear { display: none; }
 .search-results {
   position: absolute;
   top: 40px;

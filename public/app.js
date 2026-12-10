@@ -327,6 +327,7 @@
     evDrag: null, // { id, orig, row } while a memory is being dragged
     multi: new Set(), // memories picked with Shift + click (or a Shift + drag box)
     tq: null, // the time you searched for ("2011", "age 15"), as { a, b, label }
+    ageTq: null, // a bare number ("32") also offers "Go to age 32"
     filter: null, // { type: 'person' | 'tag', id } — highlights only those memories
     keepEv: null, // a memory being brought into view: always drawn, even far down a long timeline
     importing: false, // photos are being uploaded and turned into memories
@@ -4968,7 +4969,15 @@
       else html = `<span class="fb-who"><i class="fb-dot" style="background:${c.hex}"></i>${esc(c.name)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')}</span>`;
     }
     if (!S.filter) {
-      filterBar.hidden = true;
+      // A search fades the rest of the timeline: say so, with a way to see the matches and a way out.
+      const q = S.search.trim();
+      if (!q) {
+        filterBar.hidden = true;
+        return;
+      }
+      const n = S.data.events.filter((ev) => !isDimmed(ev)).length;
+      filterBar.innerHTML = `<span class="fb-who">Search: ${esc(q)}</span><span class="fb-sub">${n ? `${plural(n, 'memory matches', 'memories match')} · the rest are faded` : 'No memories match · everything is faded'}</span><span class="sp"></span>${n ? '<button type="button" class="btn small" data-fb="fit">Show them all</button>' : ''}<button type="button" class="x" data-fb="clear" title="Clear search (Esc)" aria-label="Clear search">×</button>`;
+      filterBar.hidden = false;
       return;
     }
     filterBar.innerHTML = `${html}<span class="sp"></span>${typeof playLife === 'function' ? '<button type="button" class="btn small" data-fb="play">▶ Play these</button>' : ''}<button type="button" class="btn small" data-fb="fit">Show them all</button><button type="button" class="x" data-fb="clear" title="Show everything (Esc)" aria-label="Show everything">×</button>`;
@@ -4977,10 +4986,11 @@
   filterBar.addEventListener('click', (e) => {
     const b = e.target.closest('[data-fb]');
     if (!b) return;
-    if (b.dataset.fb === 'clear') setFilter(null);
+    if (b.dataset.fb === 'clear') S.filter ? setFilter(null) : clearSearch();
     else if (b.dataset.fb === 'play') playLife({ filter: S.filter });
     else if (b.dataset.fb === 'fit') {
-      const evs = S.data.events.filter((ev) => ev.start && filterHit(ev));
+      // A filter fits to its memories; a search alone fits to the ones it leaves unfaded.
+      const evs = S.data.events.filter((ev) => ev.start && (S.filter ? filterHit(ev) : !isDimmed(ev)));
       if (!evs.length) return;
       const a = Math.min(...evs.map((ev) => extent(ev).a));
       const z = Math.max(...evs.map((ev) => extent(ev).b));
@@ -7218,6 +7228,7 @@
     S.multi = new Set();
     S.search = '';
     S.tq = null;
+    S.ageTq = null;
     searchIn.value = '';
     searchResults.hidden = true;
     renderSelBar();
@@ -7244,14 +7255,17 @@
       .filter((ev) => searchHit(ev, q))
       .sort((a, b) => (a.start ? dStart(a.start) : Infinity) - (b.start ? dStart(b.start) : Infinity));
     const res = all.slice(0, 40);
-    let head = '';
-    if (tq && tq.needBirth) {
-      head = `<div class="none">Add your birthday in <b>Settings</b> to search by age.</div>`;
-    } else if (tq) {
+    const goRow = (tq, which) => {
+      if (tq.needBirth) return `<div class="none">Add your birthday in <b>Settings</b> to search by age.</div>`;
       const ages = ageAt(tq.a) != null && ageAt(tq.a) >= 0 && !/^age/.test(tq.label) ? ageRange(tq.a, tq.b) : '';
-      const sub = [plural(all.filter((ev) => overlaps(ev, tq)).length, 'memory', 'memories'), ages, /^age/.test(tq.label) ? yearRangeText(tq.a, tq.b) : ''].filter(Boolean).join(' · ');
-      head = `<button type="button" class="go" data-go><span class="go-ico">↦</span><span class="t">Go to ${esc(tq.label)}</span><span class="w">${esc(sub)}</span></button>`;
-    }
+      const sub = [plural(S.data.events.filter((ev) => overlaps(ev, tq)).length, 'memory', 'memories'), ages, /^age/.test(tq.label) ? yearRangeText(tq.a, tq.b) : ''].filter(Boolean).join(' · ');
+      return `<button type="button" class="go" data-go="${which}"><span class="go-ico">↦</span><span class="t">Go to ${esc(tq.label)}</span><span class="w">${esc(sub)}</span></button>`;
+    };
+    // A bare number ("32") keeps its word matches and also offers its age.
+    const head = (tq ? goRow(tq, 'time') : '') + (S.ageTq ? goRow(S.ageTq, 'age') : '');
+    // Words that hold an age ("when I was 32") point to the way that searches for it.
+    const n = /\b(\d{1,3})\b/.exec(q);
+    const ageTip = !tq && n && +n[1] >= 1 && +n[1] <= 120 ? ` For an age, type “age ${+n[1]}”.` : '';
     searchResults.innerHTML =
       head +
       (res.length
@@ -7262,7 +7276,7 @@
               return `<button type="button" data-id="${ev.id}">${mark}<span class="t">${esc(ev.title)}</span><span class="w">${esc(whenText(ev))}</span></button>`;
             })
             .join('')
-        : tq ? '' : `<div class="none">No memories match “${esc(S.search.trim())}”.</div>`);
+        : head ? '' : `<div class="none">No memories match “${esc(S.search.trim())}”.${ageTip}</div>`);
     searchResults.hidden = false;
   }
   function ageRange(a, b) {
@@ -7295,8 +7309,25 @@
     S.search = searchIn.value;
     const q = S.search.trim().toLowerCase();
     S.tq = timeQuery(q) || chapterQuery(q);
+    S.ageTq = /^\d{1,3}$/.test(q) && +q >= 1 && +q <= 120 ? timeQuery(`age ${+q}`) : null;
     renderSearchResults();
+    renderFilterBar();
     requestRender();
+  });
+  // One way out of a search, for Esc, the × in the box and the × in the bar: the whole timeline comes back.
+  function clearSearch() {
+    searchIn.value = '';
+    S.search = '';
+    S.tq = null;
+    S.ageTq = null;
+    searchResults.hidden = true;
+    if (document.activeElement === searchIn) searchIn.blur();
+    renderFilterBar();
+    requestRender();
+  }
+  $('#searchClear').addEventListener('click', () => {
+    clearSearch();
+    searchIn.focus(); // ready to search again
   });
   searchIn.addEventListener('focus', () => {
     if (S.search.trim()) renderSearchResults();
@@ -7306,6 +7337,7 @@
       if (S.tq && S.tq.a != null) return goToTime(S.tq);
       const first = $('button[data-id]', searchResults);
       if (first) focusEvent(first.dataset.id);
+      else if (S.ageTq && S.ageTq.a != null) goToTime(S.ageTq);
     } else if (e.key === 'ArrowDown') {
       const first = $('button[data-id], button[data-go]', searchResults);
       if (first) {
@@ -7315,7 +7347,8 @@
     }
   });
   searchResults.addEventListener('click', (e) => {
-    if (e.target.closest('[data-go]')) return goToTime(S.tq);
+    const go = e.target.closest('[data-go]');
+    if (go) return goToTime(go.dataset.go === 'age' ? S.ageTq : S.tq);
     const b = e.target.closest('[data-id]');
     if (b) focusEvent(b.dataset.id);
   });
@@ -7924,13 +7957,9 @@
         menu.hidden = true;
         return;
       }
-      if (document.activeElement === searchIn || !searchResults.hidden) {
-        searchIn.value = '';
-        S.search = '';
-        S.tq = null;
-        searchResults.hidden = true;
-        searchIn.blur();
-        requestRender();
+      // A search goes first (even with the box closed and unfocused), then the picked memories, then a filter.
+      if (document.activeElement === searchIn || !searchResults.hidden || S.search.trim()) {
+        clearSearch();
         return;
       }
       if (S.multi.size) {

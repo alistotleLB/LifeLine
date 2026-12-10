@@ -4,7 +4,7 @@
  *
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
- *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, startover, backup, desktop)
+ *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, search, startover, backup, desktop)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -1136,6 +1136,64 @@ async function focusFlow() {
   });
 }
 
+// Searching fades the rest of the timeline: a bar says so and gives a way out; Esc, the × in the box and the × in the bar all clear it.
+async function searchFlow() {
+  await withDemo('search', async (b) => {
+    const faded = () => b.ev(`document.querySelectorAll('#lanes [data-ev][opacity]').length`);
+    const barText = () => b.ev(`(() => { const f = document.querySelector('#filterBar'); return f.hidden ? '' : f.innerText; })()`);
+    const boxX = `(() => { const x = document.querySelector('#searchClear'); return !!x && x.offsetParent !== null; })()`;
+    expect(!(await b.ev(boxX)), 'the × in the search box shows while the box is empty');
+    // Search a word, open the memory it finds, close its card: the bar still says what is going on.
+    await b.click('#search');
+    await b.type('japan');
+    await b.waitFor(`!document.querySelector('#searchResults').hidden && document.querySelector('#searchResults button[data-id]')`, 3000).catch(() => { throw new Error('searching "japan" showed no results'); });
+    expect(await b.ev(boxX), 'the × in the search box does not show while there is text');
+    await b.click('#searchResults button[data-id]');
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 4000).catch(() => { throw new Error('opening a search result did not open its card'); });
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 3000).catch(() => { throw new Error('Esc did not close the card'); });
+    const t = await barText();
+    expect(/Search: japan/.test(t) && /\d+ memor(y matches|ies match) · the rest are faded/.test(t) && /Show them all/.test(t), `with a search on, the bar says: "${t}"`);
+    expect(!/Play these/.test(t), 'the search bar offers "Play these"');
+    expect((await faded()) > 3, 'the search did not fade the other memories');
+    // "Show them all" fits the timeline to the memories the search found.
+    await b.click('#filterBar [data-fb="fit"]');
+    await new Promise((r) => setTimeout(r, 700));
+    const seen = await b.ev(`(() => { const w = document.querySelector('#lanesWrap').getBoundingClientRect(); const d = __lifelineUndo.data(); return d.events.filter((e) => e.start && JSON.stringify(e).toLowerCase().includes('japan')).every((e) => { const el = document.querySelector('#lanes [data-ev="' + CSS.escape(e.id) + '"] .shape'); if (!el) return false; const r = el.getBoundingClientRect(); return r.right > w.left && r.left < w.right; }); })()`);
+    expect(seen, '"Show them all" did not bring every match into view');
+    // The × in the bar brings everything back.
+    await b.click('#filterBar [data-fb="clear"]');
+    await b.waitFor(`document.querySelector('#filterBar').hidden`, 3000).catch(() => { throw new Error('the × in the bar did not close it'); });
+    expect((await faded()) === 0 && (await b.ev(`document.querySelector('#search').value`)) === '', 'the × in the bar did not clear the search');
+    // Esc clears a search even when the box is not focused and its list is closed.
+    await b.click('#search');
+    await b.type('japan');
+    await b.ev(`(document.activeElement.blur(), document.querySelector('#searchResults').hidden = true, 1)`);
+    await b.waitFor(`!document.querySelector('#filterBar').hidden`, 2000).catch(() => { throw new Error('the bar did not show for a search'); });
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#filterBar').hidden && document.querySelector('#search').value === ''`, 2000).catch(() => { throw new Error('Esc with the search box unfocused did not clear the search'); });
+    expect((await faded()) === 0, 'memories stay faded after Esc cleared the search');
+    // The × in the box clears it too, and leaves the cursor there.
+    await b.click('#search');
+    await b.type('japan');
+    await b.click('#searchClear');
+    expect((await b.ev(`document.querySelector('#search').value === '' && document.activeElement === document.querySelector('#search') && document.querySelector('#filterBar').hidden`)), 'the × in the search box did not clear the search');
+    // A bare number keeps its word matches and also offers its age.
+    await b.type('32');
+    await b.waitFor(`!document.querySelector('#searchResults').hidden`, 2000);
+    const go = await b.ev(`(() => { const g = document.querySelector('#searchResults [data-go="age"]'); return g ? g.innerText : ''; })()`);
+    expect(/Go to age 32/.test(go), `typing "32" did not offer "Go to age 32" (list: ${await b.ev(`document.querySelector('#searchResults').innerText`)})`);
+    await b.click('#searchResults [data-go="age"]');
+    await b.waitFor(`document.querySelector('#searchResults').hidden`, 2000).catch(() => { throw new Error('"Go to age 32" did not go'); });
+    // Words that hold an age point to the way that searches for it.
+    await b.ev(`(document.querySelector('#search').value = '', document.querySelector('#search').focus(), 1)`);
+    await b.type('zzqq 45');
+    const none = await b.ev(`document.querySelector('#searchResults').innerText`);
+    expect(/No memories match/.test(none) && /For an age, type “age 45”/.test(none), `a search with an age in it says: "${none}"`);
+    await b.key('Escape');
+  });
+}
+
 // ---------- backup: LifeLine.exe --backup-to <file> saves the same .zip as Settings → Back up now ----------
 // The files in a .zip, from its table of contents: name, checksum and size of each.
 function zipEntries(buf) {
@@ -1217,7 +1275,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, startover: startOverFlow, backup: backupCheck, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();
