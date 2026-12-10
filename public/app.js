@@ -4976,7 +4976,7 @@
         return;
       }
       const n = S.data.events.filter((ev) => !isDimmed(ev)).length;
-      filterBar.innerHTML = `<span class="fb-who">Search: ${esc(q)}</span><span class="fb-sub">${n ? `${plural(n, 'memory matches', 'memories match')} · the rest are faded` : 'No memories match · everything is faded'}</span><span class="sp"></span>${n ? '<button type="button" class="btn small" data-fb="fit">Show them all</button>' : ''}<button type="button" class="x" data-fb="clear" title="Clear search (Esc)" aria-label="Clear search">×</button>`;
+      filterBar.innerHTML = `<span class="fb-who fb-query" title="${esc(q)}">Search: ${esc(q)}</span><span class="fb-sub">${n ? `${plural(n, 'memory matches', 'memories match')} · the rest are faded` : 'No memories match · everything is faded'}</span><span class="sp"></span>${n ? '<button type="button" class="btn small" data-fb="fit">Show them all</button>' : ''}<button type="button" class="x" data-fb="clear" title="Clear search (Esc)" aria-label="Clear search">×</button>`;
       filterBar.hidden = false;
       return;
     }
@@ -7297,6 +7297,19 @@
     const pad = (tq.b - tq.a) * 0.12 + 10 * DAY;
     animateTo({ start: tq.a - pad, end: tq.b + pad });
   }
+  // "Go to age 32" from a bare number does what typing "age 32" does: the search becomes that age, so the
+  // memories then are unfaded and its band is shaded, then the view moves there.
+  function goToAge() {
+    const tq = S.ageTq;
+    if (!tq || tq.a == null) return;
+    searchIn.value = `age ${+S.search.trim()}`;
+    S.search = searchIn.value;
+    S.tq = tq;
+    S.ageTq = null;
+    renderFilterBar();
+    requestRender();
+    goToTime(tq);
+  }
   // Typing a chapter's name searches its time, too.
   function chapterQuery(q) {
     if (q.length < 2) return null;
@@ -7337,7 +7350,7 @@
       if (S.tq && S.tq.a != null) return goToTime(S.tq);
       const first = $('button[data-id]', searchResults);
       if (first) focusEvent(first.dataset.id);
-      else if (S.ageTq && S.ageTq.a != null) goToTime(S.ageTq);
+      else if (S.ageTq && S.ageTq.a != null) goToAge();
     } else if (e.key === 'ArrowDown') {
       const first = $('button[data-id], button[data-go]', searchResults);
       if (first) {
@@ -7348,7 +7361,7 @@
   });
   searchResults.addEventListener('click', (e) => {
     const go = e.target.closest('[data-go]');
-    if (go) return goToTime(go.dataset.go === 'age' ? S.ageTq : S.tq);
+    if (go) return go.dataset.go === 'age' ? goToAge() : goToTime(S.tq);
     const b = e.target.closest('[data-id]');
     if (b) focusEvent(b.dataset.id);
   });

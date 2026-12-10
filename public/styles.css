@@ -1480,6 +1480,8 @@ button.tag:hover { border-color: var(--accent); }
   font-size: 14px;
 }
 .filter-bar .fb-who { font-weight: 700; display: inline-flex; align-items: center; gap: 7px; }
+/* A search is free text of any length: shorten it so the bar's buttons stay on screen. */
+.filter-bar .fb-query { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .filter-bar .fb-sub { color: var(--muted); }
 

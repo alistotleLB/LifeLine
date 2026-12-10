@@ -1185,6 +1185,15 @@ async function searchFlow() {
     expect(/Go to age 32/.test(go), `typing "32" did not offer "Go to age 32" (list: ${await b.ev(`document.querySelector('#searchResults').innerText`)})`);
     await b.click('#searchResults [data-go="age"]');
     await b.waitFor(`document.querySelector('#searchResults').hidden`, 2000).catch(() => { throw new Error('"Go to age 32" did not go'); });
+    // It does what typing "age 32" does: the search becomes that age, so those memories are not faded.
+    const ageBar = await barText();
+    expect((await b.ev(`document.querySelector('#search').value`)) === 'age 32', '"Go to age 32" did not turn the search into "age 32"');
+    expect(/Search: age 32/.test(ageBar) && !/No memories match/.test(ageBar), `after "Go to age 32" the bar says: "${ageBar}"`);
+    expect((await b.ev(`document.querySelectorAll('#lanes [data-ev]:not([opacity])').length`)) > 0, 'after "Go to age 32" every memory is still faded');
+    // A long search with no spaces is shortened, so the bar's way out stays on screen.
+    await b.ev(`(() => { const s = document.querySelector('#search'); s.value = 'https://example.com/' + 'x'.repeat(300); s.dispatchEvent(new Event('input')); return 1; })()`);
+    const fits = await b.ev(`(() => { const bar = document.querySelector('#filterBar').getBoundingClientRect(); const x = document.querySelector('#filterBar [data-fb="clear"]').getBoundingClientRect(); return x.width > 0 && x.right <= bar.right + 1 && x.right <= innerWidth; })()`);
+    expect(fits, 'a long search pushed the bar\'s × off screen');
     // Words that hold an age point to the way that searches for it.
     await b.ev(`(document.querySelector('#search').value = '', document.querySelector('#search').focus(), 1)`);
     await b.type('zzqq 45');
