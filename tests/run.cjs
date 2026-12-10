@@ -1019,9 +1019,22 @@ async function toastHold(b) {
   expect(/^Moved “/.test(await toastText(b)), `a plain message replaced the Undo message: ${await toastText(b)}`);
   await new Promise((r) => setTimeout(r, 11000)); // longer than the message would stay
   expect(/^Moved “.*Undo$/.test(await toastText(b)), `the Undo message went while the mouse was over it: "${await toastText(b)}"`);
-  await b.hover({ x: 700, y: 30 }); // its timer carries on from where it paused: about 10 seconds
-  await b.waitFor(`/^All changes saved .*No backup yet/.test(document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent)`, 14000)
-    .catch(async () => { throw new Error(`the plain message didn't show after the Undo message went: "${await toastText(b)}"`); });
+  await b.hover({ x: 700, y: 30 }); // with a message waiting, the Undo message goes after a few seconds
+  await b.waitFor(`/^All changes saved .*No backup yet/.test(document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent)`, 6000)
+    .catch(async () => { throw new Error(`the plain message didn't show within a few seconds of the Undo message going: "${await toastText(b)}"`); });
+  // Clicking Undo drops a message that was waiting: it was about what came before.
+  await b.waitFor(`document.querySelector('#toast').hidden`, 6000);
+  const bar2 = await wideBar(b);
+  await b.drag({ x: bar2.x, y: bar2.y }, { x: bar2.x - 120, y: bar2.y });
+  await b.waitFor(`/^Moved “/.test(document.querySelector('#toast').textContent) && !!document.querySelector('#toast button')`, 3000);
+  await b.ev(`(document.querySelector('#savePill').click(), 1)`);
+  await b.click('#toast button');
+  await b.waitFor(`/^Undid: /.test(document.querySelector('#toast').textContent)`, 3000)
+    .catch(async () => { throw new Error(`clicking Undo in the message gave: "${await toastText(b)}"`); });
+  await b.hover({ x: 700, y: 30 });
+  await b.waitFor(`document.querySelector('#toast').hidden`, 13000).catch(async () => { throw new Error(`the Undid message did not go: "${await toastText(b)}"`); });
+  await new Promise((r) => setTimeout(r, 600));
+  expect(!(await toastText(b)), `a message from before Undo showed after it: "${await toastText(b)}"`);
 }
 
 // Double-clicking a memory opens its edit form, quick or a little slower; one click opens its card.
@@ -1045,7 +1058,50 @@ async function dblclickFlow() {
     }
     const after = evIn(savedFile(dir), bar.id);
     expect(after.start === bar.start && after.end === bar.end && after.title === bar.title, 'double-clicking a memory changed it');
+    await dblclickUnderCard(b);
   });
+}
+
+// In a narrow window the card that opens on the first click can cover the memory, so the second
+// press lands on the card: that must still edit the memory.
+async function dblclickUnderCard(b) {
+  await b.setSize(760, 700);
+  await new Promise((r) => setTimeout(r, 500));
+  const spots = await b.ev(`(() => {
+    const d = __lifelineUndo.data();
+    const w = document.querySelector('#lanesWrap').getBoundingClientRect();
+    const out = [];
+    for (const e of d.events) {
+      const layer = d.layers.find((l) => l.id === e.layerId);
+      if (e.locked || !layer || layer.locked) continue;
+      const el = document.querySelector('#lanes [data-ev="' + CSS.escape(e.id) + '"] .shape');
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+      if (x < w.left + 120 || x > w.right - 10 || y < w.top + 4 || y > w.bottom - 4) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !hit.closest('[data-ev="' + CSS.escape(e.id) + '"]')) continue;
+      out.push({ id: e.id, title: e.title, x, y });
+    }
+    return out.sort((a, b) => b.y - a.y).slice(0, 12);
+  })()`);
+  let covered = null;
+  for (const s of spots) {
+    await b.click({ x: s.x, y: s.y });
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error(`one click on “${s.title}” in a narrow window did not open its card`); });
+    const under = await b.ev(`document.querySelector('#popover').contains(document.elementFromPoint(${s.x}, ${s.y}))`);
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+    await new Promise((r) => setTimeout(r, 600));
+    if (under) { covered = s; break; }
+  }
+  expect(covered, 'in a 760 px window no memory card covered its memory, so the check could not run');
+  await b.click({ x: covered.x, y: covered.y }, 2);
+  const form = `document.querySelector('#popover form.ev-form') && document.querySelector('#popover form.ev-form [name="title"]').value === ${JSON.stringify(covered.title)}`;
+  await b.waitFor(form, 3000).catch(async () => { throw new Error(`a double-click on “${covered.title}”, under its own card, did not open its edit form (open: ${await b.ev(`document.querySelector('#popover').className`)})`); });
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+  await b.setSize(1400, 900);
 }
 
 // The server goes away: a change shows "Not saved", then a bar across the window, leaving the page warns,

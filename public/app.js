@@ -2652,29 +2652,38 @@
   }
 
   // Messages. One with a button (Undo, Redo, Show…) stays about 10 seconds, and waits while the
-  // mouse is over it or its button has keyboard focus. A plain message never replaces one with a
-  // button: it waits, and shows once that one has gone.
+  // mouse is over it or its button has keyboard focus. A plain message never replaces an Undo or
+  // Redo message: it waits (a few at most), the Undo message then goes after about 4 more seconds,
+  // and the waiting ones show in turn. Clicking Undo/Redo, or a newer Undo/Redo message, drops the
+  // waiting ones: they were about what came before.
   let toastTimer = 0;
   let toastLeft = 0; // how long the message still stays, while its timer isn't running
   let toastStarted = 0;
-  let toastHasAction = false;
-  let toastQueued = ''; // a plain message waiting for a message with a button to go
+  let toastHasUndo = false;
+  let toastQueued = []; // plain messages waiting for an Undo/Redo message to go
   const toastHeld = { hover: false, focus: false };
+  const isUndoAction = (a) => !!a && (a.fn === undo || a.fn === redo || /^(Undo|Redo)$/.test(a.label));
   function toast(msg, action) {
-    if (!action && toastHasAction && !toastEl.hidden) {
-      toastQueued = msg;
+    if (!action && toastHasUndo && !toastEl.hidden) {
+      if (!toastQueued.includes(msg)) toastQueued = [...toastQueued, msg].slice(-3);
+      // Let the Undo message go a little sooner, so this one isn't kept waiting long.
+      const left = toastTimer ? toastLeft - (performance.now() - toastStarted) : toastLeft;
+      toastLeft = Math.min(left, 4000);
+      runToastTimer();
       return;
     }
+    if (isUndoAction(action)) toastQueued = [];
     toastEl.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
     toastEl.hidden = false;
     toastEl.classList.remove('show');
     void toastEl.offsetWidth;
     toastEl.classList.add('show');
-    toastHasAction = !!action;
+    toastHasUndo = isUndoAction(action);
     toastHeld.focus = false; // the old button (if it had focus) is gone
     toastHeld.hover = toastEl.matches(':hover'); // a new message under a mouse that hasn't moved
     if (action) {
       toastEl.querySelector('button').onclick = () => {
+        if (isUndoAction(action)) toastQueued = [];
         hideToast(true);
         action.fn();
         if (toastEl.hidden) showQueuedToast();
@@ -2713,13 +2722,12 @@
     clearTimeout(toastTimer);
     toastTimer = 0;
     toastEl.hidden = true;
-    toastHasAction = false;
+    toastHasUndo = false;
     toastHeld.hover = toastHeld.focus = false;
     if (!keepQueued) showQueuedToast();
   }
   function showQueuedToast() {
-    const msg = toastQueued;
-    toastQueued = '';
+    const msg = toastQueued.shift();
     if (msg) toast(msg);
   }
 
@@ -7875,7 +7883,7 @@
         if (ev) openEventForm(ev, {}, at);
         return;
       }
-      lastEvClick = { id, t: now };
+      lastEvClick = { id, t: now, x: e.clientX, y: e.clientY };
       openEventCard(id, at);
       return;
     }
@@ -7907,17 +7915,28 @@
     }
   }
   // Double-clicking a memory edits it. The first click opens its card, which dims the timeline, so
-  // the second click lands on the dimmed backdrop: when Windows counts it as a double-click, edit
-  // the memory that was just clicked.
-  popDim.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || e.detail < 2 || !lastEvClick.id || performance.now() - lastEvClick.t > 1500) return;
-    const ev = eventById(lastEvClick.id);
+  // the second press lands on the dimmed backdrop, or on the card itself when the card had to sit
+  // over the memory (narrow windows). When Windows counts it as a double-click at the same spot,
+  // edit the memory that was just clicked.
+  function editOnSecondPress(e) {
+    const last = lastEvClick;
+    if (e.button !== 0 || !last.id) return;
+    if (e.detail < 2 || performance.now() - last.t > 1500 || Math.hypot(e.clientX - last.x, e.clientY - last.y) > 10) {
+      if (e.currentTarget === pop) lastEvClick = {}; // a fresh click on the card: the user is using the card
+      return;
+    }
+    const ev = eventById(last.id);
     lastEvClick = {};
     if (!ev) return;
     e.preventDefault();
+    e.stopPropagation();
     closePopover();
     openEventForm(ev, {}, { x: e.clientX, y: e.clientY });
-  });
+  }
+  popDim.addEventListener('mousedown', editOnSecondPress);
+  pop.addEventListener('mousedown', (e) => {
+    if (pop.classList.contains('pop-card')) editOnSecondPress(e);
+  }, true);
 
   lanesWrap.addEventListener('pointermove', (e) => {
     if (drag || ovDrag || resize || e.pointerType === 'touch') return;
