@@ -1,16 +1,16 @@
 # LifeLine: where things stand
 
-*Updated 9 December 2026*
+*Updated 10 December 2026*
 
 ## Now
 
-- **Version 1.7.0, 9 Dec 2026, not committed or released yet: "Update available" and a choice of downloads** (Ali's request).
+- **Version 1.7.0 RELEASED 10 Dec 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.7.0)**: "Update available" and a choice of downloads** (Ali's request).
   - When a new version is found (available, downloading or ready), a button "Update available" (accent tint, download icon) sits next to ⋯. It opens a dialog: "LifeLine X is available", "You have 1.6.0. Here's what's changed since then:", the What's new items of every version in between (newest first, with a version heading when there's more than one), and Update later / Update now. Update now restarts right away if the update is downloaded; otherwise it downloads it (progress in the dialog) and restarts when done. About and Settings' "See what's new" open the same dialog. Below 1200 px the button shows only its icon, like Snapshot and Play.
   - Settings has "Download updates automatically" (on by default; not shown in the portable copy). It's saved in `<userData>/updates.json`, not the timeline. Off: LifeLine only checks and says so.
   - The list of every version comes from electron-updater's `fullChangelog` (the GitHub releases feed, which holds the last 10 or so releases).
   - Also fixed: between 721 and 900 px wide the top bar pushed Play and ⋯ off the window. Search now takes its own row below 900 px (it already did below 720).
   - **Settings redesign (v4), 9 Dec 2026, Ali's go-ahead after three mockup rounds and a UX audit** (`docs/ux-audit/2026-12-09/`, not committed): rows with the section name on the left, no cards, no ×; header shows the save state; Timeline has "× Back to automatic" links, an inline error that says "Not saved yet", and a line showing the years covered; "Storage" is now "Your files" (path shortened in the middle, Show in File Explorer, Move to another folder…); Backup says when and where the last backup went (desktop), warns when it's on the same drive as the memories, and on a failed save names the folder and says to plug the drive in; Updates shows "Checked 5 minutes ago", Check for updates, and "You have 1.7.0" when one is ready; Start over is a red-outlined button above Done; "About LifeLine" link in the footer. Desktop test covers a real backup into a temp folder, a failed one, and the update rows. Not checked: Windows' real Save window and an actually unplugged drive.
-  - Tests: the desktop check feeds every update state, checks when the button shows, opens the dialog with two versions of notes, follows it through downloading and ready, and switches the setting off and on (checking updates.json). Not checked: a real installed copy finding, downloading and installing an update with the setting off; the real GitHub feed's `fullChangelog` notes.
+  - Tests: the desktop check feeds every update state, checks when the button shows, opens the dialog with two versions of notes, follows it through downloading and ready, and switches the setting off and on (checking updates.json). Checked after release: GitHub's releases feed has an entry with a What's new list for each version (8 entries), which is what `fullChangelog` reads. Not checked: a real installed copy finding, downloading and installing an update with the setting off. Installed 1.6.0 copies still use the old update toast for this update; the new button shows from 1.7.0 on.
 - **Version 1.6.0 RELEASED 6 Dec 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.6.0)**: a lighter Undo that remembers, plus the technical audit fixes.** (The audit fixes were first numbered 1.5.2; that was never released, so they go out in 1.6.0.)
   - **Undo, Ali's choice of A, B and E** (he turned down Undo/Redo buttons and an "earlier versions" list for now):
     - **A:** each step keeps only what it changed. At 5,000 memories, 100 steps take about 104 KB instead of 378 MB. A change takes 4 ms to record and an undo about 70 ms.
@@ -61,6 +61,8 @@
 - Not checked: Windows display scaling above 100%, screen readers, and the tour inside the installed app (the desktop check only confirms the app still starts).
 
 ## Log
+
+- 10 Dec 2026: 1.7.0 released from the clean worktree ../LifeLine-release (commit c4b48f2) with `npm run publish`. Tests 16/16. Installer 129 MB, portable 113 MB. The published latest.yml says 1.7.0 and its sha512 matches the installer; the README button downloads the 1.7.0 installer. Not checked: an installed 1.6.0 offering the update. README screenshots not retaken (the button only shows when an update is waiting).
 
 - 6 Dec 2026: 1.6.0 released from the clean worktree ../LifeLine-release (commit a7b75c0) with `npm run publish`. Tests 9/9 (new: safety, undo). Installer 123 MB, portable 108 MB. The published latest.yml says 1.6.0 and its sha512 matches the installer; the README button downloads the 1.6.0 installer. Not checked: an installed 1.5.1 offering the update. README and GUIDE mention that Undo works after closing; screenshots not retaken (nothing on screen changed).
 
