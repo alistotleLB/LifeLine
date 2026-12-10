@@ -5490,7 +5490,9 @@
     closePopover();
     hideCtx();
     if (!modal.hidden) closeModal();
-    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0 };
+    // Where the timeline was before Play, so closing it goes back there (kept when the scope changes).
+    const back = !playerEl.hidden && PL.back ? PL.back : { ...S.view };
+    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0, back };
     playerEl.hidden = false;
     document.body.classList.add('playing');
     drawPlayerFrame();
@@ -5502,12 +5504,10 @@
     playerEl.hidden = true;
     playerEl.innerHTML = '';
     document.body.classList.remove('playing');
-    const ev = PL.list[PL.i];
+    const back = PL.back;
     PL = { speed: PL.speed };
-    if (ev) {
-      S.sel = ev.id;
-      focusEvent(ev.id); // leave the timeline where you stopped
-    }
+    // Back to the view you had before Play, with nothing opened on it.
+    if (back && Number.isFinite(back.start) && Number.isFinite(back.end)) animateTo(back);
   }
   function drawPlayerFrame() {
     const scopes = [{ label: 'Your whole life', sc: {} }]
@@ -8311,7 +8311,7 @@
     closeHelpSub();
     const act = b.dataset.act;
     if (act === 'settings') openSettings();
-    else if (act === 'export') exportData();
+    else if (act === 'export') exportData(); // "Back up…": the same backup as Settings → Back up now
     else if (act === 'import') $('#importFile').click();
     else if (act === 'help') openHelp();
     else if (act === 'tour') tourStart();

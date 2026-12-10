@@ -1278,8 +1278,9 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 
 /* ───── Narrow screens ───── */
 @media (max-width: 1199px) {
-  .actions .btn:not(.primary) .lbl { display: none; }
-  .actions .btn:not(.icon):not(.primary) { padding: 0 9px; }
+  /* Whole life keeps its word: its arrows are the least clear icon of the row. */
+  .actions .btn:not(.primary):not(#fitBtn) .lbl { display: none; }
+  .actions .btn:not(.icon):not(.primary):not(#fitBtn) { padding: 0 9px; }
 }
 @media (max-width: 1099px) {
   .brand-sub { display: none; }

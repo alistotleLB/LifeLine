@@ -1374,6 +1374,9 @@ async function keyboardFlow() {
 
 // Esc leaves Play, also after using the "Your whole life" list (and with that list focused).
 async function playEscape(b) {
+  // Closing Play goes back to the view from before it, with no card open.
+  await new Promise((r) => setTimeout(r, 600));
+  const v0 = await b.ev(`JSON.parse(localStorage.getItem('lifeline.view.v1'))`);
   await b.click('#playBtn');
   await b.waitFor(`!document.querySelector('#player').hidden && document.querySelector('#player .pl-scope')`, 3000).catch(() => { throw new Error('Play did not start'); });
   const changed = await b.ev(`(() => {
@@ -1388,12 +1391,23 @@ async function playEscape(b) {
   expect(await b.ev(`document.activeElement === document.querySelector('#player .pl-scope')`), 'focus left the "What to play" list after choosing');
   await b.key('Escape');
   await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play after choosing what to play'); });
+  await new Promise((r) => setTimeout(r, 1000));
+  const v1 = await b.ev(`JSON.parse(localStorage.getItem('lifeline.view.v1'))`);
+  const near = (a, c) => Math.abs(a - c) < 86400000 * 2;
+  expect(v0 && v1 && near(v0.start, v1.start) && near(v0.end, v1.end), `after Play the view moved from ${JSON.stringify(v0)} to ${JSON.stringify(v1)}`);
+  expect(await b.ev(`document.querySelector('#popover').hidden`), 'after Play a card was left open');
   // With the list itself focused.
   await b.click('#playBtn');
   await b.waitFor(`!document.querySelector('#player').hidden && document.querySelector('#player .pl-scope')`, 3000);
   await b.ev(`document.querySelector('#player .pl-scope').focus(); 1`);
   await b.key('Escape');
   await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play with the "What to play" list focused'); });
+  // The ⋯ menu offers Back up…, and Whole life keeps its word in a smaller window.
+  expect(await b.ev(`(document.querySelector('#menu [data-act="export"]') || {}).textContent === 'Back up…'`), 'the ⋯ menu has no "Back up…"');
+  await b.setSize(1100, 760);
+  await new Promise((r) => setTimeout(r, 300));
+  const words = await b.ev(`[...document.querySelectorAll('.actions .btn .lbl')].filter((l) => l.offsetParent !== null).map((l) => l.textContent.trim())`);
+  expect(words.includes('Whole life') && !words.includes('Snapshot') && !words.includes('Play'), `at 1100 px the buttons show: ${words.join(', ')}`);
 }
 
 // The mouse wheel stops a little after today (or the last memory), not in 2200; an end year in Settings still wins.
