@@ -4,7 +4,8 @@
  *
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
- *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, search, startover, backup, desktop)
+ *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, search, startover, backup, desktop,
+ *                                    dblclick)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -327,7 +328,8 @@ async function desktop() {
   expect(st.update && st.update.includes(`LifeLine ${VERSION} is up to date`) && /Checked 5 minutes ago/.test(st.update) && /Check for updates/.test(st.update), `Settings, updates: "${st.update}"`);
   expect(/No backup yet/.test(st.backupBefore || '') && /Back up now/.test(st.backupBefore), `Settings, backup before: "${st.backupBefore}"`);
   expect(/Last backup: today at/.test(st.backupAfter || '') && (st.backupAfter || '').includes('Backups'), `Settings, backup after: "${st.backupAfter}"`);
-  const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup .*\.zip$/.test(f));
+  expect(/All changes saved .*Last backup: today at/.test(st.pillTitle || ''), `the Saved chip's tooltip after a backup: "${st.pillTitle}"`);
+  const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup \d{4}-\d\d-\d\d \d\d\.\d\d\.zip$/.test(f));
   expect(zips.length === 1 && st.backupFile && path.resolve(st.backupFile.path) === path.resolve(backups, zips[0]), `backup file: ${zips.join(', ')} / backup.json ${JSON.stringify(st.backupFile)}`);
   expect(/Today’s backup wasn’t made/.test(st.failed || '') && /Plug the drive in/.test(st.failed) && /Last good backup: today at/.test(st.failed) && /Try again/.test(st.failed), `Settings, failed backup: "${st.failed}"`);
   // Start over erases only once its backup file is written (the Save window faked as Cancel, a failed save, a saved one).
@@ -340,6 +342,13 @@ async function desktop() {
   expect(soZips.length === 1 && zipEntries(fs.readFileSync(path.join(backups, 'Start over', soZips[0]))).some((e) => e.startsWith('lifeline.json ')), `Start over's backup file: ${soZips.join(', ') || 'none'}`);
   expect(so.undo && so.undo.clicked && so.undo.kept, `Undo after Start over: ${JSON.stringify(so.undo)}`);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
+  // A download that fails after "Update now": the dialog says so, "Update available" stays, Settings
+  // doesn't say "Couldn't check", and keyboard focus stays on the update buttons.
+  const uf = c.updateFailed || {};
+  expect(c.updateFocus === 'Update later', `keyboard focus after "Update now" greyed out: ${c.updateFocus}`);
+  expect(/The download didn’t finish/.test(uf.dialog || '') && /Try again/.test(uf.dialog) && uf.button, `the update dialog after a failed download: ${JSON.stringify(uf)}`);
+  expect(/The download didn’t finish/.test(uf.settings || '') && !/Couldn’t check/.test(uf.settings) && /Try again/.test(uf.settings), `Settings after a failed download: "${uf.settings}"`);
+  expect(uf.focusAfterRedraw === 'now', `keyboard focus after Settings redrew its updates: ${uf.focusAfterRedraw}`);
   const a = c.autoDownload || {};
   expect(a.shown && a.before === true && a.after === false && a.stateAfter === false, `Download updates automatically: ${JSON.stringify(a)}`);
   expect(a.file && a.file.autoDownload === false && a.fileBack && a.fileBack.autoDownload === true, `updates.json: ${JSON.stringify(a)}`);
@@ -1120,7 +1129,107 @@ async function undoKeys() {
     const count = (await b.ev('__lifelineUndo.steps()')).past;
     await b.key('z', { ctrl: true });
     expect((await b.ev('__lifelineUndo.steps()')).past === count, 'Ctrl+Z in the search box undid a timeline change');
+    await b.key('Escape');
+    await toastHold(b);
   });
+}
+
+// A message with Undo stays while the mouse is over it, and a plain message waits for it instead
+// of replacing it. The plain message here is the "Saved" chip's, which also says when the last backup was.
+async function toastHold(b) {
+  const bar = await wideBar(b);
+  await b.drag({ x: bar.x, y: bar.y }, { x: bar.x + 120, y: bar.y });
+  await b.waitFor(`/^Moved “/.test(document.querySelector('#toast').textContent) && !!document.querySelector('#toast button')`, 3000)
+    .catch(async () => { throw new Error(`no "Moved" message with Undo after a drag: ${await toastText(b)}`); });
+  await b.hover('#toast span');
+  await b.waitFor(`document.querySelector('#savePill').classList.contains('saved')`, 5000);
+  await b.ev(`(document.querySelector('#savePill').click(), 1)`); // a plain message
+  expect(/^Moved “/.test(await toastText(b)), `a plain message replaced the Undo message: ${await toastText(b)}`);
+  await new Promise((r) => setTimeout(r, 11000)); // longer than the message would stay
+  expect(/^Moved “.*Undo$/.test(await toastText(b)), `the Undo message went while the mouse was over it: "${await toastText(b)}"`);
+  await b.hover({ x: 700, y: 30 }); // with a message waiting, the Undo message goes after a few seconds
+  await b.waitFor(`/^All changes saved .*No backup yet/.test(document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent)`, 6000)
+    .catch(async () => { throw new Error(`the plain message didn't show within a few seconds of the Undo message going: "${await toastText(b)}"`); });
+  // Clicking Undo drops a message that was waiting: it was about what came before.
+  await b.waitFor(`document.querySelector('#toast').hidden`, 6000);
+  const bar2 = await wideBar(b);
+  await b.drag({ x: bar2.x, y: bar2.y }, { x: bar2.x - 120, y: bar2.y });
+  await b.waitFor(`/^Moved “/.test(document.querySelector('#toast').textContent) && !!document.querySelector('#toast button')`, 3000);
+  await b.ev(`(document.querySelector('#savePill').click(), 1)`);
+  await b.click('#toast button');
+  await b.waitFor(`/^Undid: /.test(document.querySelector('#toast').textContent)`, 3000)
+    .catch(async () => { throw new Error(`clicking Undo in the message gave: "${await toastText(b)}"`); });
+  await b.hover({ x: 700, y: 30 });
+  await b.waitFor(`document.querySelector('#toast').hidden`, 13000).catch(async () => { throw new Error(`the Undid message did not go: "${await toastText(b)}"`); });
+  await new Promise((r) => setTimeout(r, 600));
+  expect(!(await toastText(b)), `a message from before Undo showed after it: "${await toastText(b)}"`);
+}
+
+// Double-clicking a memory opens its edit form, quick or a little slower; one click opens its card.
+async function dblclickFlow() {
+  await withDemo('dblclick', async (b, dir) => {
+    const bar = await wideBar(b);
+    const form = `document.querySelector('#popover form.ev-form') && document.querySelector('#popover form.ev-form [name="title"]').value === ${JSON.stringify(bar.title)}`;
+    await b.click({ x: bar.x, y: bar.y });
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error('one click on a memory did not open its card'); });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(await b.ev(`!!document.querySelector('#popover .ev-card') && !document.querySelector('#popover form.ev-form')`), 'one click on a memory did not keep its card open');
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+    await new Promise((r) => setTimeout(r, 600));
+    for (const [how, opts] of [['quick', 2], ['slower', { count: 2, gap: 400 }]]) {
+      await b.click({ x: bar.x, y: bar.y }, opts);
+      await b.waitFor(form, 3000).catch(async () => { throw new Error(`a ${how} double-click on “${bar.title}” did not open its edit form (open: ${await b.ev(`document.querySelector('#popover').className`)})`); });
+      await b.key('Escape');
+      await b.waitFor(`document.querySelector('#popover').hidden`, 2000).catch(() => { throw new Error('Esc did not close the edit form'); });
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    const after = evIn(savedFile(dir), bar.id);
+    expect(after.start === bar.start && after.end === bar.end && after.title === bar.title, 'double-clicking a memory changed it');
+    await dblclickUnderCard(b);
+  });
+}
+
+// In a narrow window the card that opens on the first click can cover the memory, so the second
+// press lands on the card: that must still edit the memory.
+async function dblclickUnderCard(b) {
+  await b.setSize(760, 700);
+  await new Promise((r) => setTimeout(r, 500));
+  const spots = await b.ev(`(() => {
+    const d = __lifelineUndo.data();
+    const w = document.querySelector('#lanesWrap').getBoundingClientRect();
+    const out = [];
+    for (const e of d.events) {
+      const layer = d.layers.find((l) => l.id === e.layerId);
+      if (e.locked || !layer || layer.locked) continue;
+      const el = document.querySelector('#lanes [data-ev="' + CSS.escape(e.id) + '"] .shape');
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+      if (x < w.left + 120 || x > w.right - 10 || y < w.top + 4 || y > w.bottom - 4) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !hit.closest('[data-ev="' + CSS.escape(e.id) + '"]')) continue;
+      out.push({ id: e.id, title: e.title, x, y });
+    }
+    return out.sort((a, b) => b.y - a.y).slice(0, 12);
+  })()`);
+  let covered = null;
+  for (const s of spots) {
+    await b.click({ x: s.x, y: s.y });
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error(`one click on “${s.title}” in a narrow window did not open its card`); });
+    const under = await b.ev(`document.querySelector('#popover').contains(document.elementFromPoint(${s.x}, ${s.y}))`);
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+    await new Promise((r) => setTimeout(r, 600));
+    if (under) { covered = s; break; }
+  }
+  expect(covered, 'in a 760 px window no memory card covered its memory, so the check could not run');
+  await b.click({ x: covered.x, y: covered.y }, 2);
+  const form = `document.querySelector('#popover form.ev-form') && document.querySelector('#popover form.ev-form [name="title"]').value === ${JSON.stringify(covered.title)}`;
+  await b.waitFor(form, 3000).catch(async () => { throw new Error(`a double-click on “${covered.title}”, under its own card, did not open its edit form (open: ${await b.ev(`document.querySelector('#popover').className`)})`); });
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+  await b.setSize(1400, 900);
 }
 
 // The server goes away: a change shows "Not saved", then a bar across the window, leaving the page warns,
@@ -1162,10 +1271,12 @@ async function startOverFlow() {
     const toastText = await b.ev(`document.querySelector('#toast').innerText`);
     expect(/^Backup saved in your Downloads folder · Your timeline is empty again\s*Undo$/.test(toastText), `the toast after Start over says: ${toastText}`);
     const downloads = await b.ev(`window.__downloads`);
-    expect(downloads.length === 1 && /^LifeLine backup .*\.zip$/.test(downloads[0]), `downloads: ${JSON.stringify(downloads)}`);
+    expect(downloads.length === 1 && /^LifeLine backup \d{4}-\d\d-\d\d \d\d\.\d\d\.zip$/.test(downloads[0]), `downloads: ${JSON.stringify(downloads)}`);
     await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'e1'), 'the erased timeline');
     const at = Number(await b.ev(`localStorage.getItem('lifeline.lastBackup')`));
     expect(at > Date.now() - 60000, 'Start over did not record when the backup was made');
+    const pill = await b.ev(`document.querySelector('#savePill').title`);
+    expect(/Last backup: today at/.test(pill), `the Saved chip's tooltip after Start over's backup: "${pill}"`);
     await b.ev(`(document.querySelector('#menu [data-act="settings"]').click(), 1)`);
     await b.waitFor(`document.querySelector('#modal [data-backup-row]')`, 3000);
     const row = await b.ev(`document.querySelector('#modal [data-backup-row]').innerText`);
@@ -1412,7 +1523,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

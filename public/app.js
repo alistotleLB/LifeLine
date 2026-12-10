@@ -281,6 +281,12 @@
     const d = new Date();
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   }
+  // A backup's file name carries the time too, so a second backup on the same day gets its own name:
+  // "2026-12-10 18.29" (a dot, since Windows file names can't hold a colon).
+  function backupFileStamp() {
+    const d = new Date();
+    return `${todayFileStamp()} ${pad2(d.getHours())}.${pad2(d.getMinutes())}`;
+  }
   // A stored date LifeLine can draw: a real year (1800 to 2200), month and day, or '' when it isn't one.
   function cleanD(v) {
     const p = parseD(v);
@@ -953,6 +959,15 @@
       }
     }
   }
+  // The "Saved" chip's tooltip (and its click message) also says when the last backup was made.
+  let lastSaveTime = '';
+  function savedTitle() {
+    const saved =
+      Store.mode === 'server'
+        ? `All changes saved (last save ${lastSaveTime}).`
+        : 'Saved in this browser only. Start LifeLine with “Start LifeLine.cmd” to save to a file.';
+    return `${saved} ${backupStatusText()}`;
+  }
   function setSaveStatus(state, detail) {
     const el = $('#savePill');
     el.className = `save-pill ${state}`;
@@ -962,12 +977,9 @@
       el.innerHTML = '<span class="spin"></span><span class="lbl">Saving…</span>';
       el.title = 'Saving your changes…';
     } else if (state === 'saved') {
-      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      lastSaveTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       el.innerHTML = `<span class="ok">✓</span><span class="lbl">${Store.mode === 'server' ? 'Saved' : 'Saved in browser'}</span>`;
-      el.title =
-        Store.mode === 'server'
-          ? `All changes saved (last save ${time})`
-          : 'Saved in this browser only. Start LifeLine with “Start LifeLine.cmd” to save to a file.';
+      el.title = savedTitle();
     } else {
       el.innerHTML = '<span class="bad">!</span><span class="lbl">Not saved</span>';
       el.title = `Not saved: ${detail || 'unknown problem'}.${Store.blocked ? '' : ' Retrying…'}`;
@@ -2654,24 +2666,84 @@
     tip.dataset.id = '';
   }
 
+  // Messages. One with a button (Undo, Redo, Show…) stays about 10 seconds, and waits while the
+  // mouse is over it or its button has keyboard focus. A plain message never replaces an Undo or
+  // Redo message: it waits (a few at most), the Undo message then goes after about 4 more seconds,
+  // and the waiting ones show in turn. Clicking Undo/Redo, or a newer Undo/Redo message, drops the
+  // waiting ones: they were about what came before.
   let toastTimer = 0;
+  let toastLeft = 0; // how long the message still stays, while its timer isn't running
+  let toastStarted = 0;
+  let toastHasUndo = false;
+  let toastQueued = []; // plain messages waiting for an Undo/Redo message to go
+  const toastHeld = { hover: false, focus: false };
+  const isUndoAction = (a) => !!a && (a.fn === undo || a.fn === redo || /^(Undo|Redo)$/.test(a.label));
   function toast(msg, action) {
+    if (!action && toastHasUndo && !toastEl.hidden) {
+      if (!toastQueued.includes(msg)) toastQueued = [...toastQueued, msg].slice(-3);
+      // Let the Undo message go a little sooner, so this one isn't kept waiting long.
+      const left = toastTimer ? toastLeft - (performance.now() - toastStarted) : toastLeft;
+      toastLeft = Math.min(left, 4000);
+      runToastTimer();
+      return;
+    }
+    if (isUndoAction(action)) toastQueued = [];
     toastEl.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
     toastEl.hidden = false;
     toastEl.classList.remove('show');
     void toastEl.offsetWidth;
     toastEl.classList.add('show');
+    toastHasUndo = isUndoAction(action);
+    toastHeld.focus = false; // the old button (if it had focus) is gone
+    toastHeld.hover = toastEl.matches(':hover'); // a new message under a mouse that hasn't moved
     if (action) {
       toastEl.querySelector('button').onclick = () => {
-        hideToast();
+        if (isUndoAction(action)) toastQueued = [];
+        hideToast(true);
         action.fn();
+        if (toastEl.hidden) showQueuedToast();
       };
     }
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, action ? 7000 : 3600);
+    toastLeft = action ? 10000 : 3600;
+    runToastTimer();
   }
-  function hideToast() {
+  function runToastTimer() {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
+    if (toastEl.hidden || toastHeld.hover || toastHeld.focus) return;
+    toastStarted = performance.now();
+    toastTimer = setTimeout(() => hideToast(), toastLeft);
+  }
+  function holdToast(kind, on) {
+    const was = toastHeld.hover || toastHeld.focus;
+    toastHeld[kind] = on;
+    const held = toastHeld.hover || toastHeld.focus;
+    if (held && !was && toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = 0;
+      toastLeft -= performance.now() - toastStarted;
+    } else if (!held && was && !toastEl.hidden) {
+      toastLeft = Math.max(toastLeft, 2500); // a moment to read it once the mouse leaves
+      runToastTimer();
+    }
+  }
+  toastEl.addEventListener('mouseenter', () => holdToast('hover', true));
+  toastEl.addEventListener('mouseleave', () => holdToast('hover', false));
+  toastEl.addEventListener('focusin', () => holdToast('focus', true));
+  toastEl.addEventListener('focusout', (e) => {
+    if (!toastEl.contains(e.relatedTarget)) holdToast('focus', false);
+  });
+  function hideToast(keepQueued) {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
     toastEl.hidden = true;
+    toastHasUndo = false;
+    toastHeld.hover = toastHeld.focus = false;
+    if (!keepQueued) showQueuedToast();
+  }
+  function showQueuedToast() {
+    const msg = toastQueued.shift();
+    if (msg) toast(msg);
   }
 
   // ---- Updates (desktop app only) ----
@@ -2695,6 +2767,7 @@
       case 'latest':
         return `<span class="update-msg">✓ You have the latest version</span>${btn('Check for updates', 'check')}`;
       case 'available':
+        if (u.downloadFailed) return `<span class="update-msg">The download of LifeLine ${esc(u.version || '')} didn’t finish. Are you online?</span>${btn('See what’s new', 'notes')}${btn('Try again', 'now', true)}`;
         return `<span class="update-msg">LifeLine ${esc(u.version || '')} is available</span>${btn('See what’s new', 'notes')}${btn('Update now', 'now', true)}`;
       case 'downloading':
         return `<span class="update-msg">Downloading LifeLine ${esc(u.version || '')}… ${u.percent || 0}%</span><span class="update-bar"><i style="width:${u.percent || 0}%"></i></span>`;
@@ -2774,8 +2847,14 @@
     if (u.status === 'downloading') {
       const pct = u.percent || 0;
       prog.innerHTML = `<div class="update-row update-row-left"><span class="update-msg">${u.installWhenReady ? 'Downloading… LifeLine restarts when it’s done.' : 'Downloading in the background…'} ${pct}%</span><span class="update-bar"><i style="width:${pct}%"></i></span></div>`;
+      // A disabled button can't keep keyboard focus: hand it to "Update later" next to it.
+      if (u.installWhenReady && document.activeElement === now) $('.modal-actions [data-close]', dlg).focus();
       now.disabled = !!u.installWhenReady;
       now.textContent = u.installWhenReady ? 'Updating…' : 'Update now';
+    } else if (u.status === 'available' && u.downloadFailed) {
+      if (!prog.querySelector('.form-err')) prog.innerHTML = '<p class="form-err" role="alert">The download didn’t finish. Check that you’re online, then try again.</p>';
+      now.disabled = false;
+      now.textContent = 'Try again';
     } else {
       prog.innerHTML = `<p class="update-note">${u.status === 'ready' ? 'LifeLine saves your timeline and restarts.' : 'LifeLine downloads it, saves your timeline and restarts.'}</p>`;
       now.disabled = false;
@@ -4652,11 +4731,11 @@
     // A memory that has no date yet (from Unplaced) opens with the cursor in its Year box.
     const ti = !isNew && !target.start ? field('sy') : countryInput || (countryMode ? null : field('title'));
     if (ti) ti.focus();
-    if (!isNew && ti) {
+    if (!isNew && ti && ti.setSelectionRange) {
       try {
         ti.setSelectionRange(ti.value.length, ti.value.length);
       } catch {
-        /* number boxes have no text selection */
+        /* number boxes have no text selection; a chosen country has no box */
       }
     }
     if (isNew && !countryMode) tourFormOpened(form, () => target);
@@ -6546,9 +6625,16 @@
     }
     return `<p class="set-line">Last backup: ${stampText(last.at)}</p>${where}${acts('Back up now')}`;
   }
+  // For the "Saved" chip's tooltip and its click message.
+  function backupStatusText() {
+    const last = lastBackup();
+    return last ? `Last backup: ${stampText(last.at)}` : 'No backup yet';
+  }
   function refreshBackupRow() {
     const row = $('[data-backup-row]', modalCard);
     if (row) row.innerHTML = backupRowHtml();
+    const pill = $('#savePill');
+    if (pill.classList.contains('saved')) pill.title = savedTitle(); // it says when the last backup was
   }
   // Start over waits here for its backup download to end (saved, cancelled or failed): it says so
   // itself, so the usual "Backup saved" toast doesn't replace its Undo. { url: its blob: address, resolve }
@@ -6591,6 +6677,7 @@
       case 'latest':
         return line(`LifeLine ${esc(cur)} is up to date`) + (u.checkedAt ? note(`Checked ${agoText(u.checkedAt)}`) : '') + check(false);
       case 'available':
+        if (u.downloadFailed) return line(`LifeLine ${v} is available`) + `<p class="set-err"><span aria-hidden="true">⚠</span><span>The download didn’t finish. Are you online?</span></p>` + `<div class="set-acts">${btn('Try again', 'now')}${notes}</div>`;
         return line(`LifeLine ${v} is available`) + note(`You have ${esc(cur)}.`) + `<div class="set-acts">${btn('Update now', 'now')}${notes}</div>`;
       case 'downloading':
         return line(`Downloading LifeLine ${v}… ${u.percent || 0}%`) + `<span class="update-bar set-bar"><i style="width:${u.percent || 0}%"></i></span>` + note('You can keep using LifeLine while it downloads.');
@@ -6604,9 +6691,19 @@
         return line(`LifeLine ${esc(cur)}`) + note('Updates work in the installed app.');
     }
   }
+  // Redrawn every minute and on every change: keyboard focus stays on the same control (by what it
+  // does), or the nearest one left, instead of falling out of the window.
   function refreshSettingsUpdate() {
     const el = $('[data-set-update]', modalCard);
-    if (el) el.innerHTML = settingsUpdateHtml();
+    if (!el) return;
+    const html = settingsUpdateHtml();
+    if (el.shownHtml === html) return;
+    const had = el.contains(document.activeElement) ? document.activeElement.dataset.updateAct || '' : null;
+    el.innerHTML = html;
+    el.shownHtml = html;
+    if (had === null) return;
+    const to = $(`[data-update-act="${had}"]:not(:disabled)`, el) || $('button:not(:disabled), a[href]', el) || el.closest('.set-row').querySelector('[data-update-auto]');
+    if (to) to.focus();
   }
   if (Desk) setInterval(refreshSettingsUpdate, 60000); // keeps "Checked 5 minutes ago" true
 
@@ -7103,14 +7200,16 @@
   async function exportData(opts = {}) {
     const deskBackup = !!(Desk && Desk.backup);
     const handedOver = () => {
-      if (!deskBackup) lsSet(LS_LAST_BACKUP, String(Date.now()));
+      if (deskBackup) return;
+      lsSet(LS_LAST_BACKUP, String(Date.now()));
+      refreshBackupRow();
     };
     const fail = (msg) => {
       if (!opts.wait) toast(msg);
       return { ok: false, where: '', msg: `${msg} Nothing was erased.` };
     };
     if (Store.mode !== 'server') {
-      download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${todayFileStamp()}.json`);
+      download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${backupFileStamp()}.json`);
       handedOver();
       if (!opts.wait) toast('Backup downloaded');
       return { ok: true, where: 'in your Downloads folder', msg: '' };
@@ -7135,7 +7234,7 @@
     backupError = '';
     const mb = info.bytes / 1048576;
     const what = `your timeline${info.photos ? ` and ${plural(info.photos, 'photo', 'photos')}` : ''}`;
-    const name = `LifeLine backup ${todayFileStamp()}.zip`;
+    const name = `LifeLine backup ${backupFileStamp()}.zip`;
     if (opts.wait) {
       let blob;
       try {
@@ -7884,7 +7983,7 @@
         if (ev) openEventForm(ev, {}, at);
         return;
       }
-      lastEvClick = { id, t: now };
+      lastEvClick = { id, t: now, x: e.clientX, y: e.clientY };
       openEventCard(id, at);
       return;
     }
@@ -7915,6 +8014,29 @@
       requestRender();
     }
   }
+  // Double-clicking a memory edits it. The first click opens its card, which dims the timeline, so
+  // the second press lands on the dimmed backdrop, or on the card itself when the card had to sit
+  // over the memory (narrow windows). When Windows counts it as a double-click at the same spot,
+  // edit the memory that was just clicked.
+  function editOnSecondPress(e) {
+    const last = lastEvClick;
+    if (e.button !== 0 || !last.id) return;
+    if (e.detail < 2 || performance.now() - last.t > 1500 || Math.hypot(e.clientX - last.x, e.clientY - last.y) > 10) {
+      if (e.currentTarget === pop) lastEvClick = {}; // a fresh click on the card: the user is using the card
+      return;
+    }
+    const ev = eventById(last.id);
+    lastEvClick = {};
+    if (!ev) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closePopover();
+    openEventForm(ev, {}, { x: e.clientX, y: e.clientY });
+  }
+  popDim.addEventListener('mousedown', editOnSecondPress);
+  pop.addEventListener('mousedown', (e) => {
+    if (pop.classList.contains('pop-card')) editOnSecondPress(e);
+  }, true);
 
   lanesWrap.addEventListener('pointermove', (e) => {
     if (drag || ovDrag || resize || e.pointerType === 'touch') return;

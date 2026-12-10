@@ -139,15 +139,21 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
       }
       throw new Error(`timed out waiting for: ${jsCondition}${last ? ` (${last.message})` : ''}`);
     }
-    // Real mouse click at the middle of an element, or at {x, y}.
-    const click = async (target) => {
+    // Real mouse click at the middle of an element, or at {x, y}. click(target, 2) is a double-click,
+    // and { count: 2, gap: 400 } a slower one (the second press 400 ms after the first click).
+    const click = async (target, opts = 1) => {
+      const { count = 1, gap = 0 } = typeof opts === 'number' ? { count: opts } : opts;
       let pt = target;
       if (typeof target === 'string') {
         pt = await ev(`(() => { const el = document.querySelector(${JSON.stringify(target)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
         if (!pt) throw new Error(`not found on screen: ${target}`);
       }
-      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-        await cdp('Input.dispatchMouseEvent', { type, x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      for (let n = 1; n <= count; n++) {
+        if (n > 1 && gap) await sleep(gap);
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await cdp('Input.dispatchMouseEvent', { type, x: pt.x, y: pt.y, button: 'left', clickCount: n });
+        }
       }
       await sleep(150);
     };

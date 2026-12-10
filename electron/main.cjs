@@ -402,7 +402,7 @@ function checkForUpdates() {
   if (update.status === 'downloading') {
     // A download that has gone quiet for 30 minutes has stalled. Say so (About then offers
     // "Check for updates"), rather than show "Downloading" for ever.
-    if (Date.now() - updateChangedAt > 30 * 60 * 1000) setUpdate({ status: 'error' });
+    if (Date.now() - updateChangedAt > 30 * 60 * 1000) updateDownloadFailed();
     return;
   }
   const keep = update.status === 'available' ? update : null; // the button stays while it checks again
@@ -414,8 +414,14 @@ function checkForUpdates() {
 }
 function downloadUpdate() {
   if (!autoUpdater || update.status !== 'available') return;
-  setUpdate({ ...update, status: 'downloading', percent: 0 });
+  setUpdate({ ...update, status: 'downloading', percent: 0, downloadFailed: false });
   autoUpdater.downloadUpdate().catch(() => {});
+}
+// A download that stopped (offline, say): the update is still there, so "Update available" stays
+// and the page says the download didn't finish, rather than "Couldn't check for updates".
+function updateDownloadFailed() {
+  installWhenReady = false;
+  setUpdate({ ...update, status: 'available', percent: 0, downloadFailed: true });
 }
 function restartToUpdate() {
   if (update.status !== 'ready' || !win) return;
@@ -487,6 +493,7 @@ function setUpUpdates() {
     if (installWhenReady) restartToUpdate();
   });
   autoUpdater.on('error', () => {
+    if (update.status === 'downloading') return updateDownloadFailed();
     installWhenReady = false;
     if (update.status === 'available') return; // a failed re-check: what was found is still there
     if (update.status !== 'ready') setUpdate({ status: 'error' });
@@ -629,6 +636,33 @@ function runSelfTest(port) {
       report.checks.whatsNewBeforeUpdate = await js(`document.querySelector('#modal').innerText`);
       await js(`document.querySelector('#modal [data-close]').click(); 1`);
       await shot('update-button');
+      // "Update now", then the download fails. While it downloads the button greys out, so keyboard
+      // focus moves to "Update later"; then the dialog says what happened and "Update available" stays.
+      setUpdate({ status: 'available', version: '9.9.9', changes: changesFromNotes(notes) });
+      await new Promise((r) => setTimeout(r, 250));
+      await js(`(async () => { document.querySelector('#updateBtn').click(); await new Promise(r => setTimeout(r, 300)); document.querySelector('#modal [data-update-act="now"]').focus(); })()`);
+      installWhenReady = true;
+      setUpdate({ ...update, status: 'downloading', percent: 70 });
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.updateFocus = await js(`(() => { const a = document.activeElement; return a && a.closest('#modal') ? a.textContent : a ? a.tagName : 'none'; })()`);
+      updateDownloadFailed();
+      await new Promise((r) => setTimeout(r, 250));
+      await shot('update-download-failed');
+      report.checks.updateFailed = await js(`(async () => {
+        const out = { dialog: document.querySelector('#modal').innerText, button: !document.querySelector('#updateBtn').hidden };
+        document.querySelector('#modal [data-close]').click();
+        await new Promise(r => setTimeout(r, 100));
+        document.querySelector('#menu [data-act="settings"]').click();
+        await new Promise(r => setTimeout(r, 300));
+        out.settings = document.querySelector('#modal [data-set-update]').innerText;
+        document.querySelector('#modal [data-set-update] [data-update-act="now"]').focus();
+        return out;
+      })()`);
+      setUpdate({ ...update, version: '9.9.10' }); // Settings redraws its updates
+      await new Promise((r) => setTimeout(r, 250));
+      report.checks.updateFailed.focusAfterRedraw = await js(`(() => { const a = document.activeElement; const m = document.querySelector('#modal'); const act = a && a.dataset.updateAct; m.querySelector('[type="submit"]').click(); return act || (a ? a.tagName : 'none'); })()`);
+      setUpdate({ status: 'dev' });
+      await new Promise((r) => setTimeout(r, 250));
       // Settings: "Download updates automatically" is remembered in updates.json.
       report.checks.autoDownload = await js(`(async () => {
         document.querySelector('#menu [data-act="settings"]').click();
@@ -659,6 +693,7 @@ function runSelfTest(port) {
         m.querySelector('[data-backup]').click();
         for (let i = 0; i < 100 && !/Last backup/.test(row()); i++) await new Promise(r => setTimeout(r, 100));
         out.backupAfter = row();
+        out.pillTitle = document.querySelector('#savePill').title;
         return out;
       })()`);
       await shot('settings');
