@@ -347,9 +347,11 @@ async function handleBackup(req, res, query) {
   if (!fits) return send(res, 413, 'Too many photos for one backup file — copy the data folder instead.');
 
   const day = localDay();
+  const now = new Date();
+  const time = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}`; // a dot: Windows file names can't hold a colon
   res.writeHead(200, {
     'Content-Type': 'application/zip',
-    'Content-Disposition': `attachment; filename="LifeLine backup ${day}.zip"`,
+    'Content-Disposition': `attachment; filename="LifeLine backup ${day} ${time}.zip"`, // with the time: a second backup that day gets its own name
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
   });
