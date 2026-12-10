@@ -81,6 +81,8 @@ module.exports = [
   { name: '25-card-peek-small', check: true, small: true, steps: peekCard('e65', { photos: 3, note: NOTE, title: 'Grandma’s 80th birthday party in the garden' }) },
   { name: '26-card-peek-narrow', check: true, small: true, steps: async (t) => { await t.cdp('Emulation.setDeviceMetricsOverride', { width: 520, height: 700, deviceScaleFactor: 1, mobile: false }); await t.sleep(600); await peekCard('e65', { photos: 4, note: NOTE })(t); } },
   { name: '27-card-peek-note-only', check: true, steps: peekCard('e65', { photos: 0 }) },
+  // A photo-cover period (three round buttons, two facts): the peek moves beside the facts.
+  { name: '27b-card-peek-period', check: true, dark: true, steps: peekCard('e9', { photos: 6, cover: true, note: NOTE }) },
   // The memory form's Layer buttons: one chosen, keyboard focus on it, in light, dark and a small window with a long name.
   { name: '28-form-layers', check: true, steps: async (t) => layerForm(t) },
   { name: '29-form-layers-dark', check: true, dark: true, steps: async (t) => layerForm(t) },

@@ -1123,19 +1123,30 @@ async function datesCheck() {
 async function cardCheck() {
   const NOTE = 'We filled the garden with fairy lights and Grandma danced with every one of her grandchildren, then made a speech nobody will forget, and the little ones fell asleep on the cushions.';
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const PHOTOS = ['peekaa1', 'peekaa2', 'peekaa3', 'peekaa4', 'peekaa5', 'peekaa6'];
   let plain = null;
   const tweak = (d) => {
     const e = d.events.find((x) => x.id === 'e65');
     e.notes = NOTE;
     e.noCover = true;
     e.photos = ['peekaa1', 'peekaa2'].map((n, i) => ({ id: `pk${i}`, file: `${n}.png`, thumb: `${n}.thumb.png`, w: 1, h: 1 }));
+    // A photo-cover memory with 6 photos (its open-photo button makes the round buttons three tall),
+    // and a country (flag) card with a note and 2 photos.
+    const big = d.events.find((x) => x.id === 'e9');
+    big.notes = NOTE;
+    big.noCover = false;
+    big.photos = PHOTOS.map((n, i) => ({ id: `pc${i}`, file: `${n}.png`, thumb: `${n}.thumb.png`, w: 1, h: 1 }));
+    const uk = d.events.find((x) => x.id === 'e2');
+    uk.notes = 'Ten years of rain, friends for life, and the job that started everything. I still miss the Sunday markets.';
+    uk.noCover = true;
+    uk.photos = e.photos.map((p) => ({ ...p, id: `uk${p.id}` }));
     // A memory with no note and no photos, on screen at the start.
     plain = d.events.find((x) => !x.notes && !(x.photos || []).length && x.start && x.layerId !== 'l_countries' && x.id !== 'e65');
     if (plain) plain.title = 'Plain memory for the card check';
   };
   await withDemo('card', async (b, dir) => {
     fs.mkdirSync(path.join(dir, 'photos'), { recursive: true });
-    for (const n of ['peekaa1', 'peekaa2']) for (const f of [`${n}.png`, `${n}.thumb.png`]) fs.writeFileSync(path.join(dir, 'photos', f), PNG);
+    for (const n of PHOTOS) for (const f of [`${n}.png`, `${n}.thumb.png`]) fs.writeFileSync(path.join(dir, 'photos', f), PNG);
     // Opens a memory's card with the keyboard (or from the search when its bar is off screen).
     const openCard = async (id) => {
       await b.ev(`(async () => {
@@ -1161,11 +1172,17 @@ async function cardCheck() {
       const hero = card.querySelector('.card-hero');
       const note = card.querySelector('.peek-note');
       const rects = (el) => { const r = document.createRange(); r.selectNodeContents(el); return [...r.getClientRects()]; };
-      const words = [...card.querySelectorAll('.hero-text .card-layer, .hero-text h3, .hero-text .card-when')].flatMap(rects).concat([...card.querySelectorAll('.card-facts li')].map((li) => li.getBoundingClientRect()));
+      const words = [...card.querySelectorAll('.hero-text .card-layer, .hero-text h3, .hero-text .card-when')].flatMap(rects).concat([...card.querySelectorAll('.card-facts li, .peek-thumb, .peek-count, .peek-more')].filter(shown).map((li) => li.getBoundingClientRect()), note && shown(note) ? rects(note) : []);
       const tools = [...card.querySelectorAll('.card-x, .hero-tools .hero-btn')].map((x) => x.getBoundingClientRect());
       const hit = (a, c) => a.left < c.right && a.right > c.left && a.top < c.bottom && a.bottom > c.top;
       const pr = shown(peek) ? peek.getBoundingClientRect() : null;
       const textBottom = card.querySelector('.hero-text').getBoundingClientRect().bottom;
+      // The peek sits under the title block, or (when room is short) in the title's column beside the facts.
+      const beside = !!(peek && peek.closest('.hero-main'));
+      const facts = card.querySelector('.card-facts');
+      const fr = facts ? facts.getBoundingClientRect() : null;
+      const clash = pr && (beside ? !!fr && hit(pr, fr) : pr.top < textBottom - 1);
+      const spills = [...card.querySelectorAll('.peek-row, .peek-count')].some((el) => shown(el) && el.scrollWidth > el.clientWidth + 1);
       return {
         peek: shown(peek),
         note: shown(note) ? note.textContent : '',
@@ -1175,7 +1192,8 @@ async function cardCheck() {
         more: shown(card.querySelector('.peek-more')),
         arrow: shown(card.querySelector('.card-more')),
         fits: hero.offsetHeight <= stage.clientHeight + 1,
-        overlap: words.some((w) => tools.some((t) => hit(w, t))) || (pr ? pr.top < textBottom - 1 : false),
+        beside,
+        overlap: words.some((w) => tools.some((t) => hit(w, t))) || !!clash || spills,
       };
     })()`;
     await openCard('e65');
@@ -1192,6 +1210,17 @@ async function cardCheck() {
     expect(/2 of 2/.test(cap), `the second thumbnail opened the wrong photo: "${cap}"`);
     await b.key('Escape');
     await b.waitFor(`document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Esc did not close the photo'); });
+    // By keyboard: Tab from the last round button reaches the first thumbnail, and Space opens it (a real
+    // button, so Enter does too; the test's key presses send no keypress, which Enter on a button needs).
+    if (await b.ev(`document.querySelector('#popover').hidden`)) await openCard('e65');
+    await b.ev(`[...document.querySelectorAll('#popover .hero-tools .hero-btn')].pop().focus()`);
+    await b.key('Tab');
+    expect(await b.ev(`document.activeElement.matches('#popover .peek-thumb')`), `Tab from the card's buttons does not reach the thumbnails: ${await b.ev('document.activeElement.className')}`);
+    await b.key(' ');
+    await b.waitFor(`!document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Space on a thumbnail in the card did not open the photo'); });
+    expect(/1 of 2/.test(await b.ev(`document.querySelector('#lbCap').textContent`)), 'Space on the first thumbnail opened the wrong photo');
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Esc did not close the photo'); });
     // "More" scrolls to the details.
     if (await b.ev(`document.querySelector('#popover').hidden`)) await openCard('e65');
     await b.click('#popover .peek-more');
@@ -1202,14 +1231,37 @@ async function cardCheck() {
     s = await b.ev(LOOK);
     expect(!s.peek && !s.note && !s.thumbs && !s.more, `a memory without a note or photos shows a peek: ${JSON.stringify(s)}`);
     expect(!(await b.ev(`document.querySelector('#popover .ev-card').classList.contains('has-peek')`)), 'a card without a peek has its fade moved');
-    // A small window and a narrow one: the header still fits and nothing overlaps.
-    for (const [w, h] of [[1100, 700], [520, 700]]) {
+    // A photo-cover card (long title, three round buttons) and a flag card: still the note and, with or
+    // without thumbnails, the photo count, so the card always says it has photos.
+    await openCard('e9');
+    s = await b.ev(LOOK);
+    expect(s.fits && !s.overlap, `the photo-cover card's header overlaps or overflows: ${JSON.stringify(s)}`);
+    expect(s.peek && s.note && s.count === '5 more photos' && s.more, `the photo-cover card with 6 photos does not show its note, photo count and "More": ${JSON.stringify(s)}`);
+    // A long title: the peek gives way (thumbnails, then the note's second line, then all of it) and
+    // nothing overlaps.
+    await b.ev(`__lifelineUndo.change((d) => { d.events.find((x) => x.id === 'e9').title = 'Family flat in Surulere, with the balcony, the mango tree and the noisy neighbours'; })`);
+    await openCard('e9');
+    s = await b.ev(LOOK);
+    expect(s.fits && !s.overlap, `a card with a long title overlaps or overflows: ${JSON.stringify(s)}`);
+    expect(s.peek || s.arrow, `a card with a long title and no room for its peek has no way to the details: ${JSON.stringify(s)}`);
+    await openCard('e2');
+    s = await b.ev(LOOK);
+    expect(s.fits && !s.overlap, `the flag card's header overlaps or overflows: ${JSON.stringify(s)}`);
+    expect(s.peek && s.note && s.count === '2 photos', `the flag card does not show its note and photo count: ${JSON.stringify(s)}`);
+    expect(!s.more, `the flag card shows "More" with nothing more to see: ${JSON.stringify(s)}`);
+    // A small window, a narrow one and one under 500 px (the facts sit under the title): the header still
+    // fits, nothing overlaps, and the note and the photo count stay.
+    for (const [w, h] of [[1100, 700], [520, 700], [460, 700]]) {
       await b.setSize(w, h);
       await new Promise((r) => setTimeout(r, 400));
-      await openCard('e65');
-      s = await b.ev(LOOK);
-      expect(s.fits && !s.overlap, `in a ${w}×${h} window the card's header overlaps or overflows: ${JSON.stringify(s)}`);
-      expect(s.peek && s.more, `in a ${w}×${h} window the card lost its peek or "More": ${JSON.stringify(s)}`);
+      for (const id of ['e65', 'e9', 'e2']) {
+        await openCard(id);
+        s = await b.ev(LOOK);
+        // With no room for a peek the card is as it always was, with its ⌄ button (a very long title in
+        // a very narrow window may then scroll or reach the round buttons, as before the peek).
+        expect(s.peek ? s.fits && !s.overlap : s.arrow, `in a ${w}×${h} window the card of ${id} overlaps or overflows: ${JSON.stringify(s)}`);
+        if (id === 'e65') expect(s.peek && s.more && s.note && s.count, `in a ${w}×${h} window the card lost its note, photo count or "More": ${JSON.stringify(s)}`);
+      }
     }
   }, { tweak });
 }
