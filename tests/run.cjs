@@ -928,7 +928,30 @@ async function addFlow() {
     await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000);
     await b.click('.ev-form [name="title"]');
     await b.type('Learned to sail');
+    // The Layer buttons: a radio group with one chosen, one tab stop, 3 per row and no Country button.
+    const lp = `(() => { const g = document.querySelector('.ev-form .layer-pick'); const bs = g ? [...g.querySelectorAll('[role="radio"]')] : []; const r = bs.map((x) => x.getBoundingClientRect()); return { role: g && g.getAttribute('role'), label: g && g.getAttribute('aria-label'), ids: bs.map((x) => x.dataset.layerPick), on: bs.filter((x) => x.getAttribute('aria-checked') === 'true').map((x) => x.dataset.layerPick), tabs: bs.filter((x) => x.tabIndex === 0).map((x) => x.dataset.layerPick), row1: r.length > 3 && Math.abs(r[0].top - r[2].top) < 1 && r[3].top > r[0].bottom, h: r[0] && Math.round(r[0].height), layer: document.querySelector('.ev-form [name="layer"]').value, kind: document.querySelector('.ev-form').dataset.kind, focus: (document.activeElement && document.activeElement.dataset.layerPick) || null }; })()`;
+    let st = await b.ev(lp);
+    expect(st.role === 'radiogroup' && st.label === 'Layer' && st.ids.length === 7 && !st.ids.includes('l_countries'), `the Layer buttons are not a 7-button radio group without Countries: ${JSON.stringify(st)}`);
+    expect(st.on.length === 1 && st.on[0] === st.layer && st.tabs.length === 1 && st.tabs[0] === st.layer, `not exactly one Layer button is chosen and tabbable: ${JSON.stringify(st)}`);
+    expect(st.row1 && st.h >= 30 && st.h <= 34, `the Layer buttons are not 3 to a row and about 32 px high: ${JSON.stringify(st)}`);
+    // The hidden "layer" box still works with a 'change' event, and the buttons follow it.
     await b.ev(`(() => { const s = document.querySelector('.ev-form [name="layer"]'); s.value = 'l_hobby'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    st = await b.ev(lp);
+    expect(st.on.join() === 'l_hobby' && st.kind === 'moment', `setting the layer box to Hobbies left ${JSON.stringify(st)}`);
+    // A click picks a layer, and a new memory's kind follows it.
+    await b.click('.ev-form [data-layer-pick="l_travel"]');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_travel' && st.on.join() === 'l_travel' && st.kind === 'period' && st.focus === 'l_travel', `clicking Travel left ${JSON.stringify(st)}`);
+    // Arrow keys move and pick; a first letter picks the next layer with that letter, and no app shortcut fires.
+    await b.key('ArrowRight');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_hobby' && st.focus === 'l_hobby' && st.tabs.join() === 'l_hobby' && st.kind === 'moment', `→ from Travel left ${JSON.stringify(st)}`);
+    await b.key('ArrowLeft');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_travel' && st.focus === 'l_travel', `← from Hobbies left ${JSON.stringify(st)}`);
+    await b.key('h');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_hobby' && st.focus === 'l_hobby' && (await b.ev(`document.querySelectorAll('#popover form.ev-form').length`)) === 1, `typing "h" on Travel left ${JSON.stringify(st)}`);
     await b.click('.ev-form .yr');
     await b.type('2015');
     await b.click('.ev-form button[type="submit"]');
@@ -963,10 +986,10 @@ async function addFormSteady() {
     await openAdd();
     let st = await b.ev(formState);
     expect(st.layer === 'l_events' && st.kind === 'moment', `Add memory opened on ${JSON.stringify(st)}, not Events as a moment`);
-    const names = await b.ev(`[...document.querySelectorAll('.ev-form [name="layer"] option')].map((o) => [o.textContent, o.value])`);
+    const names = await b.ev(`[...document.querySelectorAll('.ev-form [data-layer-pick]')].map((o) => [o.title, o.dataset.layerPick])`);
     const d0 = await b.ev(`__lifelineUndo.data().layers.map((l) => [l.id, l.name])`);
-    const bad = names.filter(([t, v]) => { const l = d0.find((x) => x[0] === v); return !l || !t.startsWith(l[1]); });
-    expect(!bad.length, `Layer options that don't start with the layer's name: ${bad.map((x) => x[0]).join(' / ')}`);
+    const bad = names.filter(([t, v]) => { const l = d0.find((x) => x[0] === v); return !l || t !== l[1]; });
+    expect(names.length && !bad.length, `Layer buttons whose title isn't the layer's name: ${bad.map((x) => x[0]).join(' / ')}`);
     const top0 = await b.ev(`document.querySelector('#popover').getBoundingClientRect().top`);
     // The kind follows the layer while she hasn't picked one.
     await setLayer('l_home');
@@ -989,6 +1012,8 @@ async function addFormSteady() {
     await browser.sleep(300);
     expect(await b.ev(`!document.querySelector('.ev-form [data-note]').hidden`), 'leaving Until empty did not say it was saved as a moment for now');
     // More details open: the form keeps its top edge and Done is fully inside the window.
+    // (With the Layer buttons the form can be taller than the window, so scroll it clear of the Done row first, as she would.)
+    await b.ev(`document.querySelector('.ev-form .more-details > summary').scrollIntoView({ block: 'center' }), 1`);
     await b.click('.ev-form .more-details > summary');
     await browser.sleep(400);
     const fit = await b.ev(`(() => { const p = document.querySelector('#popover').getBoundingClientRect(); const d = document.querySelector('.ev-form button[type="submit"]').getBoundingClientRect(); return { open: document.querySelector('.ev-form .more-details').open, top: p.top, bottom: p.bottom, dTop: d.top, dBottom: d.bottom, vh: innerHeight }; })()`);
