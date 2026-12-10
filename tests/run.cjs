@@ -4,7 +4,7 @@
  *
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
- *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, backup, desktop)
+ *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, startover, backup, desktop)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -288,7 +288,7 @@ async function desktop() {
   const realConfigBefore = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
   // A timeline last opened in 1.0.0, so this version's What's new should open by itself.
   fs.mkdirSync(path.join(dir, 'data'));
-  fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [] }));
+  fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [{ id: 'seed1', layerId: 'l1', title: 'First flat', start: '2001-05-01', end: '2004-09-01' }] }));
   const fg = watchForeground(12);
   const child = spawn(electronExe, [appPath], {
     env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, LIFELINE_TEST_BACKUP_TO: backups, ELECTRON_ENABLE_LOGGING: '' },
@@ -330,6 +330,15 @@ async function desktop() {
   const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup .*\.zip$/.test(f));
   expect(zips.length === 1 && st.backupFile && path.resolve(st.backupFile.path) === path.resolve(backups, zips[0]), `backup file: ${zips.join(', ')} / backup.json ${JSON.stringify(st.backupFile)}`);
   expect(/Today’s backup wasn’t made/.test(st.failed || '') && /Plug the drive in/.test(st.failed) && /Last good backup: today at/.test(st.failed) && /Try again/.test(st.failed), `Settings, failed backup: "${st.failed}"`);
+  // Start over erases only once its backup file is written (the Save window faked as Cancel, a failed save, a saved one).
+  const so = c.startOver || {};
+  const sc = so.cancelled || {}, sf = so.failed || {}, ss = so.saved || {};
+  expect(sc.ticked && sc.open && sc.kept && /No backup was saved/.test(sc.msg) && /Nothing was erased/.test(sc.msg) && sc.yes === 'Back up and erase', `Start over, Save window cancelled: ${JSON.stringify(sc)}`);
+  expect(sf.ticked && sf.open && sf.kept && /couldn’t be saved/.test(sf.msg) && /not-a-folder/.test(sf.msg) && /Plug the drive in, or pick another place/.test(sf.msg), `Start over, backup failed: ${JSON.stringify(sf)}`);
+  expect(ss.ticked && !ss.open && !ss.kept && /^Backup saved in .*Start over · Your timeline is empty again\s*Undo$/.test(ss.toast) && !/Downloads/.test(ss.toast), `Start over, backup saved: ${JSON.stringify(ss)}`);
+  const soZips = fs.existsSync(path.join(backups, 'Start over')) ? fs.readdirSync(path.join(backups, 'Start over')).filter((f) => /^LifeLine backup .*\.zip$/.test(f)) : [];
+  expect(soZips.length === 1 && zipEntries(fs.readFileSync(path.join(backups, 'Start over', soZips[0]))).some((e) => e.startsWith('lifeline.json ')), `Start over's backup file: ${soZips.join(', ') || 'none'}`);
+  expect(so.undo && so.undo.clicked && so.undo.kept, `Undo after Start over: ${JSON.stringify(so.undo)}`);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
   const a = c.autoDownload || {};
   expect(a.shown && a.before === true && a.after === false && a.stateAfter === false, `Download updates automatically: ${JSON.stringify(a)}`);
@@ -1009,6 +1018,33 @@ async function unsavedFlow() {
   }, { allowErrors: true }); // a fetch to a stopped server is expected to fail
 }
 
+// Browser version: Start over with its backup ticked hands the file over, erases, says where it
+// went with Undo in one toast, and Settings then shows when the last backup was made.
+async function startOverFlow() {
+  await withDemo('startover', async (b, dir) => {
+    // Note each download instead of letting it land in a Downloads folder.
+    await b.ev(`(window.__downloads = [], document.addEventListener('click', (e) => { const a = e.target.closest && e.target.closest('a[download]'); if (a) { e.preventDefault(); window.__downloads.push(a.download); } }, true), 1)`);
+    expect(!(await b.ev(`localStorage.getItem('lifeline.lastBackup')`)), 'a last backup time was there before any backup');
+    await b.ev(`(document.querySelector('#menu [data-act="settings"]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal [data-erase]')`, 3000).catch(() => { throw new Error('Settings has no Start over'); });
+    await b.ev(`(document.querySelector('#modal [data-erase]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal [data-yes]') && document.querySelector('#modal [data-backup]').checked`, 3000).catch(() => { throw new Error('Start over did not offer a ticked backup'); });
+    await b.ev(`(document.querySelector('#modal [data-yes]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal').hidden && !document.querySelector('#toast').hidden`, 8000).catch(() => { throw new Error('Start over did not finish'); });
+    const toastText = await b.ev(`document.querySelector('#toast').innerText`);
+    expect(/^Backup saved in your Downloads folder · Your timeline is empty again\s*Undo$/.test(toastText), `the toast after Start over says: ${toastText}`);
+    const downloads = await b.ev(`window.__downloads`);
+    expect(downloads.length === 1 && /^LifeLine backup .*\.zip$/.test(downloads[0]), `downloads: ${JSON.stringify(downloads)}`);
+    await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'e1'), 'the erased timeline');
+    const at = Number(await b.ev(`localStorage.getItem('lifeline.lastBackup')`));
+    expect(at > Date.now() - 60000, 'Start over did not record when the backup was made');
+    await b.ev(`(document.querySelector('#menu [data-act="settings"]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal [data-backup-row]')`, 3000);
+    const row = await b.ev(`document.querySelector('#modal [data-backup-row]').innerText`);
+    expect(/Last backup: today at/.test(row), `Settings after Start over says: ${row}`);
+  });
+}
+
 // The app without a mouse: shortcuts, Tab to a memory, Enter, the menu key, Esc.
 async function keyboardFlow() {
   await withDemo('keyboard', async (b, dir) => {
@@ -1181,7 +1217,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, backup: backupCheck, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, startover: startOverFlow, backup: backupCheck, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

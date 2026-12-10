@@ -1709,6 +1709,7 @@ button.tag:hover { border-color: var(--accent); }
 .erase-backup input { margin-top: 2px; }
 .erase-backup em { font-style: normal; color: var(--muted); }
 .erase-backup small { display: block; margin-top: 2px; font-size: 12px; color: var(--faint); }
+.erase-msg { margin: 14px 0 0; line-height: 1.45; }
 
 /* ───── First-run tour ─────
    #tour itself is not positioned, so its pieces stack on their own: the dim sits just under the

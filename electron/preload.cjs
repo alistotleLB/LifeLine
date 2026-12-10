@@ -21,7 +21,8 @@ contextBridge.exposeInMainWorld('lifelineDesktop', {
     ipcRenderer.send('update-later');
   },
   setAutoDownload: (on) => ipcRenderer.invoke('update-set-auto', !!on),
-  // The last backup file: { last: { at, path, folder, sameDrive } | null, failed: { at, folder } | null }
+  // The last backup file: { last: { at, path, folder, sameDrive } | null, failed: { at, folder } | null,
+  //   done: { outcome: 'completed' | 'cancelled' | 'failed', folder, url } | null (how the backup that just ended went) }
   backup: {
     get: () => ipcRenderer.invoke('backup-get'),
     show: () => ipcRenderer.invoke('backup-show'),
