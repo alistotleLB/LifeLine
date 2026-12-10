@@ -148,6 +148,7 @@ async function boot() {
   // snapshot to the clipboard is allowed.
   win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'clipboard-sanitized-write'));
   win.webContents.session.on('will-download', watchBackupDownload);
+  win.webContents.session.on('will-download', watchSnapshotDownload);
 
   win.once('ready-to-show', () => quiet.showWindow(win));
   win.on('close', (e) => {
@@ -167,6 +168,7 @@ async function boot() {
 
   setUpStorage();
   setUpBackups();
+  setUpSnapshots();
   if (folderMissing) {
     win.loadFile(path.join(__dirname, 'missing-folder.html'), { query: { path: folder.broken ? '' : folder.dataDir } });
   } else if (appUrl) {
@@ -356,6 +358,52 @@ function setUpBackups() {
     if (!fromSender(e) || !backupLast) return false;
     if (fs.existsSync(backupLast.path)) shell.showItemInFolder(backupLast.path);
     else if (fs.existsSync(path.dirname(backupLast.path))) shell.openPath(path.dirname(backupLast.path));
+    else return false;
+    return true;
+  });
+}
+
+// ---- snapshot pictures ----
+// "Save picture…" in the snapshot dialog: a Save window that starts in Pictures, then the page says
+// where it went ("Picture saved in … · Show"). Show opens only the last path saved here.
+let snapshotLast = null;
+function sendSnapshotState(state) {
+  if (win && !win.isDestroyed()) win.webContents.send('snapshot-state', state);
+}
+function watchSnapshotDownload(_e, item) {
+  if (!/^LifeLine snapshot .*\.png$/i.test(item.getFilename())) return; // a backup, say
+  const testTo = !app.isPackaged && process.env.LIFELINE_TEST_SNAPSHOT_TO; // tests: no Save window
+  if (testTo) item.setSavePath(path.join(testTo, item.getFilename()));
+  else {
+    let pictures = '';
+    try {
+      pictures = app.getPath('pictures');
+    } catch {}
+    item.setSaveDialogOptions(pictures ? { title: 'Save a picture of your timeline', defaultPath: path.join(pictures, item.getFilename()) } : { title: 'Save a picture of your timeline' });
+  }
+  // A save that can't be written stops as "interrupted": stop it, and say so once.
+  let failed = false;
+  item.on('updated', (_ev, state) => {
+    if (state !== 'interrupted' || failed) return;
+    failed = true;
+    sendSnapshotState({ outcome: 'failed' });
+    item.cancel();
+  });
+  item.once('done', (_ev, state) => {
+    if (failed) return;
+    const saved = item.getSavePath();
+    if (state === 'completed' && saved) {
+      snapshotLast = saved;
+      sendSnapshotState({ outcome: 'completed', folder: path.dirname(saved) });
+    } else if (state === 'interrupted') sendSnapshotState({ outcome: 'failed' });
+    // cancelled: the person chose that, nothing to say
+  });
+}
+function setUpSnapshots() {
+  ipcMain.handle('snapshot-show', (e) => {
+    if (!win || e.sender !== win.webContents || !snapshotLast) return false;
+    if (fs.existsSync(snapshotLast)) shell.showItemInFolder(snapshotLast);
+    else if (fs.existsSync(path.dirname(snapshotLast))) shell.openPath(path.dirname(snapshotLast));
     else return false;
     return true;
   });
@@ -773,6 +821,28 @@ function runSelfTest(port) {
           return { clicked: true, kept: data.events.some(e => e.id === 'seed1') };
         })()`);
         report.checks.startOver = so;
+      }
+      // Snapshot → Save picture… (saved into LIFELINE_TEST_SNAPSHOT_TO instead of asking with the Save window).
+      if (process.env.LIFELINE_TEST_SNAPSHOT_TO) {
+        report.checks.snapshot = await js(`(async () => {
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const m = document.querySelector('#modal');
+          if (!m.hidden && m.querySelector('[data-close]')) m.querySelector('[data-close]').click();
+          await wait(200);
+          document.querySelector('#toast').hidden = true;
+          document.querySelector('#snapBtn').click();
+          let dl = null;
+          for (let i = 0; i < 100 && !(dl && !dl.disabled); i++) { await wait(100); dl = m.querySelector('[data-dl]'); }
+          const label = dl ? dl.textContent : '';
+          if (dl) dl.click();
+          const t = document.querySelector('#toast');
+          for (let i = 0; i < 100 && (t.hidden || !/Picture saved/.test(t.innerText)); i++) await wait(100);
+          const out = { label, toast: t.hidden ? '' : t.innerText };
+          if (m.querySelector('[data-close]')) m.querySelector('[data-close]').click();
+          return out;
+        })()`);
+        report.checks.snapshot.last = snapshotLast;
+        await shot('snapshot-saved');
       }
       setUpdate({ status: 'dev' });
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);

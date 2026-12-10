@@ -62,7 +62,7 @@ Everything stays on this computer. The server only accepts connections from this
 | Watch your life as a slideshow | **Play** — all of it, one chapter, one layer, or the times with one person |
 | See your life in numbers | **⋯ → Your life in numbers**: your life in weeks, where the time went, memories by decade |
 | Limit the timeline to certain years | **⋯ → Settings → Timeline starts in / ends in** |
-| Get a picture of your whole life | **Snapshot** → Download PNG or Copy image |
+| Get a picture of your whole life | **Snapshot** → Save picture… or Copy image |
 | Add, rename, recolor, reorder or hide a layer | **Layers +** above the layer names adds one. Click a layer's name to edit it; point at it and click the eye to hide it. Hidden layers wait under the timeline |
 | Mark memories with a meaning | **Color codes** in the bar under the timeline: a code shows as a small dot on the memory. Click one to highlight only those memories; right-click to edit it |
 | Save something you can't date yet | Leave the year empty — it waits in **Unplaced** |

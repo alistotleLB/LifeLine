@@ -631,10 +631,17 @@
     return { start, end, first: lo != null ? lo : a, last: hi != null ? hi : b, limitedEnd: hi != null };
   }
 
+  // How far the view can go. With no end year in Settings, it stops a little after today or the
+  // last memory's end, whichever is later: pad is how much of the visible span it may go past hi.
   function viewBounds() {
     const { lo, hi } = limits();
-    return { lo: lo != null ? lo : T_MIN, hi: hi != null ? hi : T_MAX };
+    const start = lo != null ? lo : T_MIN;
+    if (hi != null) return { lo: start, hi, pad: 0 };
+    // At least two years wide, so a start year after today can't turn the view inside out.
+    return { lo: start, hi: Math.min(T_MAX, Math.max(lifeRange(true).last, start + 2 * YEAR)), pad: 0.05 };
   }
+  // The widest view that still fits between those bounds.
+  const viewMaxSpan = (b) => Math.min(MAX_SPAN, (b.hi - b.lo) / (1 - b.pad));
 
   function matches(ev, q) {
     if (!q) return true;
@@ -1837,7 +1844,7 @@
       // No room on the right before the edge of the screen: the label goes on the left.
       q.push(labelMarkup(it, x0 - 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1, true));
     } else {
-      q.push(labelMarkup(it, x1 + 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
+      q.push(labelMarkup(it, x1 + 8, cy, it.cutW ?? LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
     }
     // The color code sits on the bar's top-right corner.
     if (it.code) q.push(badgeMarkup(Math.max(x1 - 3, x0 + 3), top + 1, clamp(M.barH * 0.2, 3.5, 5.5), it.code, t));
@@ -1861,10 +1868,11 @@
   }
 
   // Labels that would run off the right edge of the screen flip to the left of their memory,
-  // when nothing else is in the way there. This doesn't change how memories are stacked, so
-  // layers keep their height while you scroll.
+  // when nothing else is in the way there; otherwise they're shortened with "…" (it.cutW) so the
+  // edge doesn't cut them. This doesn't change how memories are stacked, so layers keep their
+  // height while you scroll.
   function markFlips(ln, g, W) {
-    for (const it of ln.items) it.flip = false;
+    for (const it of ln.items) (it.flip = false), (it.cutW = LABEL_MAX);
     if (ln.folded) return;
     const rows = new Map();
     for (const it of ln.items) {
@@ -1883,7 +1891,7 @@
         if (left >= Math.max(g + 2, prevEnd + 6)) {
           it.flip = true;
           it.f0 = left;
-        }
+        } else it.cutW = Math.max(0, W - 4 - (it.period ? it.x1v + 8 : it.x + it.half + 7));
       });
     }
   }
@@ -1929,7 +1937,7 @@
     }
     if (sfx !== 'S' && isLocked(ev)) q.push(lockMarkup(x + it.half - (it.code ? 9 : 0) - 2, cy - it.half - 1, t));
     if (it.flip) q.push(labelMarkup(it, x - it.half - 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1, true));
-    else q.push(labelMarkup(it, x + it.half + 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1));
+    else q.push(labelMarkup(it, x + it.half + 7, cy, it.cutW ?? LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1));
     return q.join('');
   }
 
@@ -2492,9 +2500,9 @@
   // ═══════════════════════════════════════════════════════════ view (pan / zoom)
   function setView(start, end) {
     const b = viewBounds();
-    const maxSpan = Math.min(MAX_SPAN, b.hi - b.lo);
+    const maxSpan = viewMaxSpan(b);
     const span = clamp(end - start, Math.min(MIN_SPAN, maxSpan), maxSpan);
-    const c = clamp((start + end) / 2, b.lo + span / 2, b.hi - span / 2);
+    const c = clamp((start + end) / 2, b.lo + span / 2, b.hi + span * b.pad - span / 2);
     S.view = { start: c - span / 2, end: c + span / 2 };
     requestRender();
     saveViewSoon();
@@ -2502,7 +2510,7 @@
   function zoomAt(factor, t) {
     const span = S.view.end - S.view.start;
     const b = viewBounds();
-    const ns = clamp(span * factor, MIN_SPAN, Math.min(MAX_SPAN, b.hi - b.lo));
+    const ns = clamp(span * factor, MIN_SPAN, viewMaxSpan(b));
     const f = (t - S.view.start) / span;
     setView(t - f * ns, t + (1 - f) * ns);
   }
@@ -4776,12 +4784,12 @@
     };
     const canPhoto = Store.mode === 'server';
     const html = `<div class="ev-card hero-${hero}" style="--ev:${color}">
+      <button type="button" class="hero-btn card-x" data-close aria-label="Close" title="Close">${IC.close}</button>
       <div class="card-stage"><div class="card-hero">
         <div class="card-media" aria-hidden="true">${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : flag ? `<svg viewBox="0 0 600 340" preserveAspectRatio="xMidYMin slice">${LLFlags.svg(flag, 600, 340)}</svg>` : ''}</div>
         <div class="hero-tools">
           <div class="hero-row">
             ${locked ? `<button type="button" class="hero-btn lock" data-unlock aria-label="Locked in place. Click to unlock." title="Locked in place. Click to unlock.">${IC.lock}</button>` : ''}
-            <button type="button" class="hero-btn" data-close aria-label="Close" title="Close">${IC.close}</button>
           </div>
           ${cov ? `<button type="button" class="hero-btn sq" data-photo="${cov.id}" aria-label="See the photo large" title="See the photo large">${IC.open}</button>` : ''}
           ${canPhoto ? `<button type="button" class="hero-btn sq" data-cover-pick aria-haspopup="dialog" aria-label="${cov ? 'Change the photo' : 'Add a photo'}" title="${cov ? 'Change the photo' : 'Add a photo'}">${IC.photo}</button>` : ''}
@@ -4869,7 +4877,7 @@
     function drawPanel() {
       panel.innerHTML = `<p class="cover-pick-h">${cov ? 'Change the photo' : 'Add a photo'}</p>
         ${ev.photos.length ? `<div class="cover-pick-grid">${ev.photos.map((p) => `<button type="button" data-cover="${p.id}" class="${cov && cov.id === p.id ? 'on' : ''}" aria-label="Use this photo" title="Use this photo"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : '<p class="cover-pick-note">This memory has no photos yet.</p>'}
-        <button type="button" class="btn small" data-cover-upload>${IC.photo}Upload a photo…</button>
+        <button type="button" class="btn small" data-cover-upload>${IC.photo}Choose a photo…</button>
         ${cov ? `<button type="button" class="link-btn small" data-cover-none>${flag ? 'Show the flag instead' : 'No photo on the card'}</button>` : ''}`;
     }
     const pickBtn = $('[data-cover-pick]', pop);
@@ -4905,7 +4913,7 @@
         const up = $('[data-cover-upload]', panel);
         if (up) {
           up.disabled = true;
-          up.textContent = 'Uploading…';
+          up.textContent = 'Adding…';
         }
         try {
           const photo = await uploadPhoto(f);
@@ -4915,7 +4923,7 @@
           toast(`Couldn’t add “${f.name}”: ${err.message}`);
           if (up) {
             up.disabled = false;
-            up.textContent = 'Upload a photo…';
+            up.textContent = 'Choose a photo…';
           }
         }
       });
@@ -5678,6 +5686,8 @@
     Object.assign(PL, { sc: s.sc, list, playing: true });
     drawPlayerFrame();
     showSlide(0);
+    const scopeEl = playerEl.querySelector('.pl-scope'); // the list was redrawn: keep keyboard focus on the new one (Esc still leaves Play)
+    if (scopeEl) scopeEl.focus();
   });
   // The controls fade away while you watch, and come back when you move the mouse.
   let plIdle = 0;
@@ -7070,6 +7080,14 @@
 
   // ═══════════════════════════════════════════════════════════ snapshot (whole-life picture)
   let snapUrl = null;
+  // Desktop: "Save picture…" opens a Save window; main.cjs says where the picture went (once, here).
+  if (Desk && Desk.snapshot) {
+    Desk.snapshot.onState((s) => {
+      if (!s) return;
+      if (s.outcome === 'completed') toast(`Picture saved in ${shortPath(s.folder || '', 46)}`, { label: 'Show', fn: () => Desk.snapshot.show() });
+      else if (s.outcome === 'failed') toast('The picture wasn’t saved. Try again, or pick another folder.');
+    });
+  }
   async function buildSnapshot() {
     const W = 1800;
     const SCALE = 2;
@@ -7142,7 +7160,7 @@
       <div class="modal-actions">
         <span class="hint">Every visible layer, with photo thumbnails.</span><span class="sp"></span>
         <button type="button" class="btn" data-copy disabled>Copy image</button>
-        <button type="button" class="btn primary" data-dl disabled>Download PNG</button>
+        <button type="button" class="btn primary" data-dl disabled>Save picture…</button>
       </div>`,
       {
         wide: true,
@@ -7169,7 +7187,7 @@
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
           toast('Snapshot copied — paste it anywhere');
         } catch {
-          toast('Copying isn’t available here — use Download instead');
+          toast('Copying isn’t available here — use Save picture instead');
         }
       });
     } catch (err) {
@@ -8101,8 +8119,9 @@
 
   document.addEventListener('keydown', (e) => {
     if (!playerEl.hidden) {
-      if (e.target.matches && e.target.matches('select')) return;
       const k = e.key;
+      // Escape always leaves Play, even with the "Your whole life" list focused.
+      if (k !== 'Escape' && e.target.matches && e.target.matches('select')) return;
       if (k === 'Escape') closePlayer();
       else if (k === ' ' || k === 'k') togglePlay();
       else if (k === 'ArrowRight') showSlide(PL.i + 1);

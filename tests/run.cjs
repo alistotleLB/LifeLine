@@ -4,7 +4,7 @@
  *
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
- *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, search, startover, backup, desktop,
+ *                                    add, dates, drag, undokeys, unsaved, keyboard, view, focus, search, startover, backup, desktop,
  *                                    dblclick)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
@@ -271,6 +271,16 @@ async function missing() {
   expect(r2.checks && r2.checks.dataDir && path.resolve(r2.checks.dataDir) === path.resolve(gone), `after the folder came back, LifeLine opened ${r2.checks && r2.checks.dataDir}`);
 }
 
+// Snapshot → Save picture… in the desktop app: the file is saved and the toast says where, with Show.
+function desktopSnapshot(sn, pictures) {
+  sn = sn || {};
+  const pngs = fs.readdirSync(pictures).filter((f) => /^LifeLine snapshot .*\.png$/.test(f));
+  expect(sn.label === 'Save picture…', `Snapshot button: "${sn.label}"`);
+  expect(pngs.length === 1 && fs.statSync(path.join(pictures, pngs[0])).size > 1000, `snapshot file: ${pngs.join(', ') || 'none'}`);
+  expect(sn.last && path.resolve(sn.last) === path.resolve(pictures, pngs[0] || ''), `snapshot path main recorded: ${sn.last}`);
+  expect(/^Picture saved in .*Pictures\s*Show$/.test(sn.toast || ''), `snapshot toast: "${sn.toast}"`);
+}
+
 async function desktop() {
   const electronExe = require('electron'); // path to the dev Electron binary
   const appPath = BUILT ? path.join(ROOT, 'release', 'win-unpacked', 'resources', 'app.asar') : ROOT;
@@ -285,6 +295,9 @@ async function desktop() {
   // Settings → Back up now saves here (instead of opening the Save window).
   const backups = path.join(dir, 'Backups');
   fs.mkdirSync(backups);
+  // Snapshot → Save picture… saves here (instead of opening the Save window).
+  const pictures = path.join(dir, 'Pictures');
+  fs.mkdirSync(pictures);
   const realConfig = path.join(process.env.APPDATA || '', 'LifeLine', 'folder.json');
   const realConfigBefore = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
   // A timeline last opened in 1.0.0, so this version's What's new should open by itself.
@@ -292,7 +305,7 @@ async function desktop() {
   fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [{ id: 'seed1', layerId: 'l1', title: 'First flat', start: '2001-05-01', end: '2004-09-01' }] }));
   const fg = watchForeground(12);
   const child = spawn(electronExe, [appPath], {
-    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, LIFELINE_TEST_BACKUP_TO: backups, ELECTRON_ENABLE_LOGGING: '' },
+    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, LIFELINE_TEST_BACKUP_TO: backups, LIFELINE_TEST_SNAPSHOT_TO: pictures, ELECTRON_ENABLE_LOGGING: '' },
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -341,6 +354,7 @@ async function desktop() {
   const soZips = fs.existsSync(path.join(backups, 'Start over')) ? fs.readdirSync(path.join(backups, 'Start over')).filter((f) => /^LifeLine backup .*\.zip$/.test(f)) : [];
   expect(soZips.length === 1 && zipEntries(fs.readFileSync(path.join(backups, 'Start over', soZips[0]))).some((e) => e.startsWith('lifeline.json ')), `Start over's backup file: ${soZips.join(', ') || 'none'}`);
   expect(so.undo && so.undo.clicked && so.undo.kept, `Undo after Start over: ${JSON.stringify(so.undo)}`);
+  desktopSnapshot(c.snapshot, pictures);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
   // A download that fails after "Update now": the dialog says so, "Update available" stays, Settings
   // doesn't say "Couldn't check", and keyboard focus stays on the update buttons.
@@ -1342,6 +1356,66 @@ async function keyboardFlow() {
     expect(await b.ev(`document.querySelector('#ctxMenu').contains(document.activeElement)`), 'the arrow keys do not move into the memory menu');
     await b.key('Escape');
     await b.waitFor(`document.querySelector('#ctxMenu').hidden`, 3000).catch(() => { throw new Error('Esc did not close the memory menu'); });
+    await playEscape(b);
+  });
+}
+
+// Esc leaves Play, also after using the "Your whole life" list (and with that list focused).
+async function playEscape(b) {
+  await b.click('#playBtn');
+  await b.waitFor(`!document.querySelector('#player').hidden && document.querySelector('#player .pl-scope')`, 3000).catch(() => { throw new Error('Play did not start'); });
+  const changed = await b.ev(`(() => {
+    const s = document.querySelector('#player .pl-scope');
+    if (s.options.length < 2) return false;
+    s.focus();
+    s.value = '1';
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  expect(changed, 'the "What to play" list has only one choice');
+  expect(await b.ev(`document.activeElement === document.querySelector('#player .pl-scope')`), 'focus left the "What to play" list after choosing');
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play after choosing what to play'); });
+  // With the list itself focused.
+  await b.click('#playBtn');
+  await b.waitFor(`!document.querySelector('#player').hidden && document.querySelector('#player .pl-scope')`, 3000);
+  await b.ev(`document.querySelector('#player .pl-scope').focus(); 1`);
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play with the "What to play" list focused'); });
+}
+
+// The mouse wheel stops a little after today (or the last memory), not in 2200; an end year in Settings still wins.
+async function viewCheck() {
+  await withDemo('view', async (b) => {
+    const wheelToEnd = async () => {
+      await b.ev(`(() => {
+        const tl = document.querySelector('#timeline');
+        const r = document.querySelector('#lanesWrap').getBoundingClientRect();
+        for (let i = 0; i < 400; i++) tl.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000, clientX: r.left + r.width * 0.6, clientY: r.top + 40, bubbles: true, cancelable: true }));
+        return 1;
+      })()`);
+      await new Promise((r) => setTimeout(r, 700)); // the view is saved 400 ms after it stops
+      return b.ev(`JSON.parse(localStorage.getItem('lifeline.view.v1'))`);
+    };
+    const last = await b.ev(`(() => {
+      let t = Date.now();
+      for (const e of __lifelineUndo.data().events) for (const d of [e.start, e.end]) if (d) t = Math.max(t, Date.parse(String(d).length === 4 ? d + '-12-31' : d));
+      return t;
+    })()`);
+    const v = await wheelToEnd();
+    const span = v.end - v.start;
+    const yr = (t) => new Date(t).getUTCFullYear();
+    expect(v.end >= last && v.end <= last + span * 0.06 + 400 * 86400000, `the wheel stopped at ${yr(v.end)} (today or the last memory: ${yr(last)})`);
+    // An end year in Settings: the wheel goes as far as it, and no further.
+    await b.ev(`__lifelineUndo.change((d) => { d.settings.endYear = 2060; }, 'End year'); 1`);
+    await new Promise((r) => setTimeout(r, 300));
+    const v2 = await wheelToEnd();
+    expect(Math.abs(v2.end - Date.UTC(2061, 0, 1)) < 86400000, `with the end year 2060 the wheel stopped at ${new Date(v2.end).toISOString().slice(0, 10)}`);
+    // A start year after today with no end year: the view must not turn inside out.
+    await b.ev(`__lifelineUndo.change((d) => { d.settings.endYear = null; d.settings.startYear = 2040; }, 'Start year'); 1`);
+    await new Promise((r) => setTimeout(r, 300));
+    const v3 = await wheelToEnd();
+    expect(v3.end > v3.start && v3.start >= Date.UTC(2040, 0, 1) - 86400000, `with the start year 2040 the view went from ${new Date(v3.start).toISOString().slice(0, 10)} to ${new Date(v3.end).toISOString().slice(0, 10)}`);
   });
 }
 
@@ -1523,7 +1597,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();
