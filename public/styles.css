@@ -1025,7 +1025,8 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .cover-pick-grid button.on { border-color: var(--accent); }
 .cover-pick-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
 /* ───── The card's peek: the note's first two lines and the other photos, under the date ─────
-   (openEventCard builds it; fitPeek drops the photo row, then the note's second line, when room is short.)
+   (openEventCard builds it; fitPeek drops the thumbnails (the count joins the note's line), then the note's
+   second line, when room is short.)
    "More ›" ends its last line and scrolls to the details, like the ⌄ button on a card without a peek. */
 .card-peek { position: relative; z-index: 1; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .card-peek[hidden] { display: none; }
@@ -1067,6 +1068,9 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .peek-plus { display: grid; place-items: center; font-size: 15px; font-weight: 650; }
 .peek-count { margin-left: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--muted); }
 .card-peek.no-thumbs .peek-count { margin-left: 0; }
+/* Thumbnails dropped for room: the count ends the note's last line, just before "More ›". */
+.peek-note ~ .peek-count { flex: none; margin-left: auto; align-self: flex-end; padding: 3px 0; }
+.peek-note ~ .peek-count ~ .peek-more { margin-left: 4px; }
 .peek-more {
   flex: none;
   margin-left: auto;

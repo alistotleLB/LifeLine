@@ -4825,29 +4825,43 @@
 
   // ═══════════════════════════════════════════════════════════ memory card
   // Fits the card's peek (note and photos under the date) into the title card. When space is short it
-  // drops, in turn: the photo row (with a note, "More ›" then ends the note's line), the note's second
-  // line, then the whole peek (the card then looks as it does without one). The title, date, facts and
-  // the round buttons never overlap. "More ›" shows only when the details hold something the peek
-  // doesn't show in full.
+  // first tries the peek in the title's column, beside the facts (so the facts don't climb into the round
+  // buttons, which are three tall on a photo card); then drops, in turn: the thumbnails (with a note, the
+  // photo count and "More ›" then end the note's last line, so the card still says it has photos), the
+  // note's second line, then the whole peek (the card then looks as it does without one). The title,
+  // date, facts, peek and the round buttons never overlap, and no peek line runs out of its room.
+  // "More ›" shows only when the details hold something the peek doesn't show in full.
   function fitPeek(peekEl, body, nOthers, showArrow) {
     const card = peekEl.closest('.ev-card');
     const stage = $('.card-stage', card);
     const hero = $('.card-hero', card);
     const heroText = $('.hero-text', card);
+    const heroMain = $('.hero-main', card);
     const note = $('.peek-note', peekEl);
     const moreBtn = $('[data-peek-more]', peekEl);
-    // Each step keeps what the one before it dropped.
-    const steps = [''];
-    if (nOthers) steps.push(note ? 'no-pics' : 'no-thumbs');
-    if (note) steps.push(nOthers ? 'no-pics note-1' : 'note-1');
-    steps.push('off');
+    const count = $('.peek-count', peekEl);
+    const focused = peekEl.contains(document.activeElement) ? document.activeElement : null;
+    // Each step keeps what the one before it dropped, first under the whole title block, then 'beside'
+    // the facts. With a note, 'no-pics' hides the photo row and its count moves up to the end of the
+    // note's last line, so dropping the thumbnails costs no height.
+    const drops = [''];
+    if (nOthers) drops.push(note ? 'no-pics' : 'no-thumbs');
+    if (note) drops.push(nOthers ? 'no-pics note-1' : 'note-1');
+    const steps = [...drops.flatMap((d) => [d, `${d} beside`.trim()]), 'off'];
     const pad = 4;
     const hit = (a, b) => a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
     const textRects = (el) => { const r = document.createRange(); r.selectNodeContents(el); return [...r.getClientRects()]; };
+    const shown = (el) => el.offsetParent !== null;
     const fits = () => {
       if (hero.offsetHeight > stage.clientHeight + 1) return false;
+      if ($$('.peek-row, .peek-count', peekEl).some((el) => shown(el) && el.scrollWidth > el.clientWidth + 1)) return false;
       const tools = $$('.card-x, .hero-tools .hero-btn', card).map((b) => b.getBoundingClientRect());
-      const words = [...$$('.card-layer, h3, .card-when', heroText).flatMap(textRects), ...$$('.card-facts li', heroText).map((li) => li.getBoundingClientRect())];
+      const words = [
+        ...$$('.card-layer, h3, .card-when', heroText).flatMap(textRects),
+        ...$$('.card-facts li', heroText).map((li) => li.getBoundingClientRect()),
+        ...$$('.peek-thumb, .peek-count, .peek-more', peekEl).filter(shown).map((el) => el.getBoundingClientRect()),
+        ...(note ? textRects(note) : []),
+      ];
       return !words.some((w) => tools.some((t) => hit(w, t)));
     };
     moreBtn.hidden = false; // measured at its widest, so a note that fits beside it fits without it too
@@ -4855,11 +4869,20 @@
     for (const s of steps) {
       peekEl.hidden = s === 'off';
       peekEl.className = `card-peek ${s}`.trim();
-      // "More ›" ends the last line that shows.
+      // Under the title block, or in the title's column. (Moved only when out of place.)
+      const beside = /beside/.test(s);
+      if (beside ? peekEl.parentNode !== heroMain : peekEl.previousElementSibling !== heroText) {
+        if (beside) heroMain.append(peekEl);
+        else heroText.after(peekEl);
+      }
+      // The photo count, then "More ›", end the last line that shows.
       const row = note && (!nOthers || /no-pics/.test(s)) ? $('.peek-text', peekEl) : $('.peek-pics', peekEl);
-      if (row && moreBtn.parentNode !== row) row.append(moreBtn);
+      const tail = count ? [count, moreBtn] : [moreBtn];
+      if (row && [...row.children].slice(-tail.length).some((el, i) => el !== tail[i])) row.append(...tail);
       if (s === 'off' || fits()) { step = s; break; }
     }
+    // Moving a focused thumbnail or "More ›" loses the focus: give it back.
+    if (focused && document.activeElement !== focused && shown(focused)) focused.focus({ preventScroll: true });
     const on = step !== 'off';
     card.classList.toggle('has-peek', on);
     showArrow(!on);
