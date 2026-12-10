@@ -468,6 +468,7 @@ async function tour() {
       await b.waitFor(`!document.querySelector('form.ev-form')`, 4000).catch(() => { throw new Error('the memory form did not close after Done'); });
       await atStep(b, 'memory', 'tour-5-memory');
       expect(await b.ev(`document.querySelector('#tourCard .tour-body').textContent.includes(${JSON.stringify(TITLE)})`), 'the memory step does not show the title that was typed');
+      expect(await b.ev(`document.querySelector('#tourCard .tour-body').textContent.includes('Next time, click straight on a layer at the year you want.')`), 'the memory step does not teach clicking on a layer');
       expect(await b.ev(`!!document.querySelector('#lanes [data-ev]')`), 'no memory appears on the timeline');
       await next(b);
       await atStep(b, 'whole', 'tour-6-whole');
@@ -508,9 +509,9 @@ async function tour() {
       await atStep(b, 'title', 'tour-small-2-title');
       const covers = await b.ev(`(() => { const c = document.querySelector('#tourCard').getBoundingClientRect(); const i = document.querySelector('.ev-form [name="title"]').getBoundingClientRect(); return c.left < i.right && c.right > i.left && c.top < i.bottom && c.bottom > i.top; })()`);
       expect(!covers, 'in a small window the tour card covers the title box');
+      await tourEscInForm(b, { visibleStep, typeTitle, title: TITLE });
       await b.key('Escape');
       await tourHidden(b);
-      expect(await b.ev(`!!document.querySelector('form.ev-form')`), 'Esc closed the memory form as well as the tour');
       await waitSaved(b.dataDir, (d) => tourDone(d) === true, 'tourDone true after Esc');
       await b.reload();
       await browser.sleep(1200);
@@ -538,6 +539,24 @@ async function tour() {
       await b.close();
     }
   }
+}
+
+// Esc in the memory form during the tour closes only the form (keeping what was typed) and goes back
+// to "click Add memory"; the tour carries on from there. Called from tour() with the form open at the title step.
+async function tourEscInForm(b, { visibleStep, typeTitle, title }) {
+  const browser = require('./browser.cjs');
+  await typeTitle(b);
+  await browser.sleep(700); // typing saves after a short pause
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('form.ev-form')`, 3000).catch(() => { throw new Error('Esc in the memory form during the tour did not close the form'); });
+  await visibleStep(b, 'add');
+  expect(await b.ev(`window.__lifelineTour.step === 'add'`), 'Esc in the memory form ended the whole tour');
+  expect(await b.ev(`__lifelineUndo.data().events.some((e) => e.title === ${JSON.stringify(title)})`), 'Esc in the memory form during the tour lost what was typed');
+  // The tour still works from there: Add memory opens the form at the title step again.
+  await b.click('#addBtn');
+  await visibleStep(b, 'title');
+  await b.key('Escape');
+  await visibleStep(b, 'add');
 }
 
 // ---------- safety: files that are odd, broken or crafted to attack ----------
@@ -894,6 +913,84 @@ async function addFlow() {
     expect(await b.ev(`!!document.querySelector('#lanes [data-ev="${ev.id}"]')`), 'the new memory does not appear on the timeline');
     expect(await b.ev(`document.querySelector('#savePill').classList.contains('saved')`), 'the save pill does not say Saved');
   });
+  await addFormSteady();
+}
+
+// The New memory form: Add memory always starts on Events as a moment, the kind follows the layer,
+// the "Saved as a moment for now" note waits until Until is left empty, the form never runs past the
+// window (Done stays reachable with More details open), Done says where the memory went, the Layer
+// list answers type-ahead, and an undated memory opens with the cursor in its Year box.
+async function addFormSteady() {
+  const browser = require('./browser.cjs');
+  const events = (d) => d.layers.push({ id: 'l_events', name: 'Events', icon: '⭐', color: '#e2a614', kind: 'moment' });
+  await withDemo('addform', async (b) => {
+    await b.setSize(1384, 861);
+    await browser.sleep(300);
+    const formState = `(() => { const f = document.querySelector('#popover form.ev-form'); return f && { layer: f.querySelector('[name="layer"]').value, kind: f.dataset.kind }; })()`;
+    const openAdd = async () => {
+      await b.click('#addBtn');
+      await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('"Add" did not open the memory form'); });
+      await browser.sleep(200);
+    };
+    const setLayer = (id) => b.ev(`(() => { const s = document.querySelector('.ev-form [name="layer"]'); s.value = '${id}'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    await openAdd();
+    let st = await b.ev(formState);
+    expect(st.layer === 'l_events' && st.kind === 'moment', `Add memory opened on ${JSON.stringify(st)}, not Events as a moment`);
+    const names = await b.ev(`[...document.querySelectorAll('.ev-form [name="layer"] option')].map((o) => [o.textContent, o.value])`);
+    const d0 = await b.ev(`__lifelineUndo.data().layers.map((l) => [l.id, l.name])`);
+    const bad = names.filter(([t, v]) => { const l = d0.find((x) => x[0] === v); return !l || !t.startsWith(l[1]); });
+    expect(!bad.length, `Layer options that don't start with the layer's name: ${bad.map((x) => x[0]).join(' / ')}`);
+    const top0 = await b.ev(`document.querySelector('#popover').getBoundingClientRect().top`);
+    // The kind follows the layer while she hasn't picked one.
+    await setLayer('l_home');
+    st = await b.ev(formState);
+    expect(st.kind === 'period', `switching a new memory to Home left it as a ${st.kind}`);
+    await b.click('.ev-form [name="title"]');
+    await b.type('Moved to the coast');
+    await b.click('.ev-form [name="sy"]');
+    await b.type('2010');
+    await browser.sleep(900); // typing saves after a short pause
+    expect(await b.ev(`document.querySelector('.ev-form [data-note]').hidden`), 'the "Saved as a moment for now" note showed before the Until row was reached');
+    await setLayer('l_events');
+    expect((await b.ev(formState)).kind === 'moment', 'switching back to Events did not make it a moment again');
+    await setLayer('l_home');
+    expect((await b.ev(formState)).kind === 'period', 'switching to Home again did not make it a period');
+    await b.click('.ev-form [name="ey"]');
+    await browser.sleep(200);
+    expect(await b.ev(`document.querySelector('.ev-form [data-note]').hidden`), 'the "Saved as a moment for now" note showed while the Until row was in use');
+    await b.click('.ev-form [name="notes"]');
+    await browser.sleep(300);
+    expect(await b.ev(`!document.querySelector('.ev-form [data-note]').hidden`), 'leaving Until empty did not say it was saved as a moment for now');
+    // More details open: the form keeps its top edge and Done is fully inside the window.
+    await b.click('.ev-form .more-details > summary');
+    await browser.sleep(400);
+    const fit = await b.ev(`(() => { const p = document.querySelector('#popover').getBoundingClientRect(); const d = document.querySelector('.ev-form button[type="submit"]').getBoundingClientRect(); return { open: document.querySelector('.ev-form .more-details').open, top: p.top, bottom: p.bottom, dTop: d.top, dBottom: d.bottom, vh: innerHeight }; })()`);
+    expect(fit.open, 'More details did not open');
+    expect(Math.abs(fit.top - top0) < 1, `the form moved from ${top0} to ${fit.top} while filling it in`);
+    expect(fit.bottom <= fit.vh && fit.dTop >= 0 && fit.dBottom <= fit.vh, `with More details open, Done is not inside the window: ${JSON.stringify(fit)}`);
+    await b.click('.ev-form button[type="submit"]');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('the memory form did not close after Done'); });
+    await browser.sleep(200);
+    const said = await toastText(b);
+    expect(said.includes('Added “Moved to the coast” to Home') && /Undo$|Show me$/.test(said), `after Done the message said "${said}"`);
+    // Adding to Home does not change where the next Add memory starts.
+    await openAdd();
+    st = await b.ev(formState);
+    expect(st.layer === 'l_events' && st.kind === 'moment', `after adding to Home, Add memory opened on ${JSON.stringify(st)}`);
+    // An undated memory goes to Unplaced; opening it there puts the cursor in its Year box.
+    await b.click('.ev-form [name="title"]');
+    await b.type('A day at the fair');
+    await b.click('.ev-form button[type="submit"]');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 4000);
+    await browser.sleep(200);
+    await b.click('#unplacedBtn');
+    await b.waitFor(`document.querySelector('#popover .lens-pop [data-id]')`, 3000).catch(() => { throw new Error('the Unplaced list did not open'); });
+    const id = await b.ev(`__lifelineUndo.data().events.find((e) => e.title === 'A day at the fair').id`);
+    await b.click(`#popover [data-id="${id}"] button`);
+    await b.waitFor(`document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Add date did not open the memory'); });
+    expect(await b.ev(`document.activeElement && document.activeElement.name === 'sy'`), 'Add date did not put the cursor in the Year box');
+    await b.key('Escape');
+  }, { tweak: events });
 }
 
 // Every memory shows its own dates: in what the timeline says about each memory, and on its card.

@@ -2573,6 +2573,8 @@
     if (!pop.hidden) closePopover();
     hideTooltip();
     pop.className = `popover ${cls}`;
+    pop.style.maxHeight = '';
+    delete pop.dataset.fitTop;
     pop.innerHTML = html;
     pop.hidden = false;
     popDim.hidden = !/\bpop-card\b/.test(cls); // an open memory card dims and blurs what's behind it
@@ -2590,6 +2592,9 @@
     const m = 12;
     let x;
     let y;
+    // The memory form keeps the top edge it opened with and grows (then scrolls) downward, so it never
+    // jumps and its Discard / Done row always stays inside the window.
+    const holdTop = pop.classList.contains('pop-ev') && pop.dataset.fitTop != null;
     if (!a) {
       x = (vw - r.width) / 2;
       y = Math.max(m, vh * 0.1);
@@ -2603,6 +2608,14 @@
       if (y + r.height > vh - m) y = vh - r.height - m;
     }
     pop.style.left = `${clamp(x, m, Math.max(m, vw - r.width - m))}px`;
+    if (pop.classList.contains('pop-ev')) {
+      // A window made much smaller moves it up just enough to leave room for a few fields.
+      const top = holdTop ? clamp(Number(pop.dataset.fitTop), m, Math.max(m, vh - 300 - m)) : clamp(y, m, Math.max(m, vh - r.height - m));
+      pop.dataset.fitTop = String(top);
+      pop.style.top = `${top}px`;
+      pop.style.maxHeight = `${Math.max(0, vh - top - m)}px`;
+      return;
+    }
     pop.style.top = `${clamp(y, m, Math.max(m, vh - r.height - m))}px`;
   }
   function closePopover() {
@@ -3973,7 +3986,9 @@
         if (!anchor) anchor = tourAnchor();
       }
     }
-    let layerId = (ev && ev.layerId) || preset.layerId || S.lastLayerId;
+    // Add memory always starts on the same layer (Events, else the first visible layer that isn't Country),
+    // so the Layer box never holds a surprise; a click on a layer row presets that row instead.
+    let layerId = (ev && ev.layerId) || preset.layerId || (isNew ? (tourLayer() || {}).id : S.lastLayerId);
     if (!layerById(layerId)) layerId = (visibleLayers()[0] || S.data.layers[0]).id;
     // Countries are added by clicking the Country layer itself, not with Add memory.
     const otherLayers = S.data.layers.filter((l) => !isCountryLayer(l));
@@ -4009,7 +4024,7 @@
         : `<input class="title-in" name="title" type="text" maxlength="200" placeholder="What do you remember?" value="${esc(ev ? ev.title : '')}" aria-label="Title">
       <label class="field"><span>Layer</span><select name="layer">${S.data.layers
         .filter((l) => l.id === layerId || !isCountryLayer(l))
-        .map((l) => `<option value="${l.id}"${l.id === layerId ? ' selected' : ''}>${esc(l.icon ? `${l.icon}  ${l.name}` : l.name)}</option>`)
+        .map((l) => `<option value="${l.id}"${l.id === layerId ? ' selected' : ''}>${esc(l.icon ? `${l.name}  ${l.icon}` : l.name)}</option>`)
         .join('')}</select></label>`}
       <div class="seg" role="radiogroup" aria-label="Kind of memory">
         <button type="button" data-kind="moment" class="${period ? '' : 'on'}">A moment</button>
@@ -4018,7 +4033,7 @@
       <div class="field"><span data-from-label>${period ? 'From' : 'When'}</span><div class="date-row">${dateInputs('s', start)}</div></div>
       <p class="form-note offer" data-offer hidden></p>
       <div class="field" data-until${period ? '' : ' hidden'}><span>Until</span><div class="date-row">${dateInputs('e', end)}</div>
-        <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still ongoing</label></div>
+        <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still going on</label></div>
       <p class="form-note" data-note hidden></p>
       <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="${countryMode ? 'Where you lived, what life was like there…' : 'Who was there, where it was, how it felt…'}">${esc(ev ? ev.notes : '')}</textarea></label>
       <div class="field"><span>Photos</span><div class="photo-grid" data-photos></div><p class="photo-hint" data-photo-hint hidden>★ marks the thumbnail shown on your timeline. Click a photo to see it large.</p>
@@ -4048,7 +4063,7 @@
         <button type="submit" class="btn primary">Done</button>
       </div>
     </form>`;
-    openPopover(html, anchor, 'pop-form', () => finalize('close'));
+    openPopover(html, anchor, 'pop-form pop-ev', () => finalize('close'));
     const form = $('form', pop);
     const field = (n) => $(`[name="${n}"]`, form);
     if (target) {
@@ -4057,6 +4072,7 @@
     }
     form.dataset.kind = period ? 'period' : 'moment';
     let kindTouched = !!preset.kind;
+    let untilTouched = false; // she has been to the Until row and left it (or pressed Done)
     wireDateRow(form, 's');
     wireDateRow(form, 'e');
 
@@ -4090,8 +4106,9 @@
             if (dEnd(en.s) <= dStart(s.s)) return { err: 'The end date is before the start date.', hasContent };
             endS = en.s;
           } else {
-            // Don't lose it: keep it as a moment until you know when it ended.
-            note = 'Saved as a moment for now — add when it ended (or tick “Still ongoing”) to show it as a period.';
+            // Don't lose it: keep it as a moment until you know when it ended. Said only once
+            // she has left the Until row empty, never while she is still on her way to it.
+            if (untilTouched) note = 'Saved as a moment for now — add when it ended (or tick “Still going on”) to show it as a period.';
           }
         }
       }
@@ -4195,7 +4212,8 @@
         else {
           const ex = extent(added);
           const inView = ex.b > S.view.start && ex.a < S.view.end;
-          toast(`Added “${added.title}”`, inView ? null : { label: 'Show me', fn: () => focusEvent(added.id) });
+          const lay = layerById(added.layerId);
+          toast(lay ? `Added “${added.title}” to ${lay.name}` : `Added “${added.title}”`, inView ? { label: 'Undo', fn: undo } : { label: 'Show me', fn: () => focusEvent(added.id) });
         }
       }
     }
@@ -4241,8 +4259,29 @@
       const l = layerById(field('layer').value);
       if (!l) return;
       $('[data-layer-dot]', form).style.background = l.color;
-      if (isNew && !target && !kindTouched) setKind(l.kind === 'period' ? 'period' : 'moment');
+      // A new memory takes the new layer's usual kind until she picks one herself.
+      if (isNew && !kindTouched) {
+        setKind(l.kind === 'period' ? 'period' : 'moment');
+        apply();
+      }
     });
+    // Leaving the Until row (to anywhere outside it) is when the "Saved as a moment for now" note may show.
+    $('[data-until]', form).addEventListener('focusout', (e) => {
+      if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return;
+      untilTouched = true;
+      apply();
+    });
+    // Opening More details or anything else that makes the form taller keeps it inside the window.
+    $('.more-details', form).addEventListener('toggle', () => {
+      if (!pop.hidden && pop.contains(form)) positionPopover();
+    });
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (!pop.hidden && pop.contains(form)) positionPopover();
+        else if (!form.isConnected) ro.disconnect();
+      });
+      ro.observe(form);
+    }
 
     const colorIn = field('color');
     const markChip = (el) => $$('.chip', form).forEach((c) => c.classList.toggle('on', c === el));
@@ -4461,6 +4500,7 @@
         if (el) el.focus();
         return;
       }
+      untilTouched = true;
       const ok = apply();
       if (!ok && lastErr) return;
       closePopover();
@@ -4601,9 +4641,16 @@
     }
     renderPhotos();
     renderLinks();
-    const ti = countryInput || (countryMode ? null : field('title'));
+    // A memory that has no date yet (from Unplaced) opens with the cursor in its Year box.
+    const ti = !isNew && !target.start ? field('sy') : countryInput || (countryMode ? null : field('title'));
     if (ti) ti.focus();
-    if (!isNew) ti.setSelectionRange(ti.value.length, ti.value.length);
+    if (!isNew && ti) {
+      try {
+        ti.setSelectionRange(ti.value.length, ti.value.length);
+      } catch {
+        /* number boxes have no text selection */
+      }
+    }
     if (isNew && !countryMode) tourFormOpened(form, () => target);
   }
 
@@ -7520,7 +7567,7 @@
       ev.ongoing = toNow;
       ev.end = toNow ? '' : end;
     } else {
-      // "Still ongoing": drag the end back into the past to say when it ended.
+      // "Still going on": drag the end back into the past to say when it ended.
       const B = nearestBoundary(d.b0 + dt, u);
       if (B > Date.now()) {
         ev.ongoing = true;
@@ -8165,7 +8212,7 @@
       case 'memory':
         return T.unplaced
           ? { title: 'Kept safe for later', body: `“${name}” is waiting in Unplaced. You can give it a year whenever you remember.`, next: 'Next' }
-          : { title: 'There it is', body: `“${name}” is now on your timeline. Later, you can click it to read it or change it.`, next: 'Next' };
+          : { title: 'There it is', body: `“${name}” is now on your timeline. Later, you can click it to read it or change it. Next time, click straight on a layer at the year you want.`, next: 'Next' };
       case 'whole':
         return { title: 'Never get lost', body: 'Whole life always brings you back to your full timeline. Click Whole life now.' };
       default:
@@ -8495,7 +8542,7 @@
   }
   ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu'].forEach((t) => window.addEventListener(t, tourGuard, true));
   window.addEventListener('wheel', tourGuard, { capture: true, passive: false });
-  // Esc ends the coaching at once and leaves an open form alone.
+  // Esc ends the coaching at once; in the memory form it closes just the form and goes back a step.
   window.addEventListener(
     'keydown',
     (e) => {
@@ -8507,6 +8554,13 @@
       }
       e.preventDefault();
       e.stopPropagation();
+      if (TOUR_FORM_STEPS.includes(T.step) && T.form && !pop.hidden && pop.contains(T.form)) {
+        // Esc in her memory form closes only the form (what she typed is kept) and goes back to "Click Add memory".
+        T.form = null;
+        T.getTarget = null;
+        closePopover();
+        return tourGo('add');
+      }
       tourEnd('skip');
     },
     true
