@@ -6394,8 +6394,10 @@
   let backupError = ''; // a backup LifeLine couldn't make this session (the reason)
   let settingsInvalid = false; // a year in Settings that isn't saved yet
 
-  // "today at 14:02", "yesterday at 09:15", "3 December 2026 at 09:15"
-  function whenText(ms) {
+  // When something happened, for Settings: "today at 14:02", "yesterday at 09:15", "3 December 2026 at 09:15".
+  // Not called whenText: that name is taken by a memory's dates, and a second function with the same
+  // name would silently replace it everywhere (1.7.0 shipped with every date reading "Invalid Date").
+  function stampText(ms) {
     const d = new Date(ms);
     const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -6410,7 +6412,7 @@
     if (m < 60) return `${m} ${m === 1 ? 'minute' : 'minutes'} ago`;
     const h = Math.floor(m / 60);
     if (h < 24) return `${h} ${h === 1 ? 'hour' : 'hours'} ago`;
-    return whenText(ms);
+    return stampText(ms);
   }
   // A long folder path, shortened in the middle so the drive and the last folders stay visible.
   function shortPath(p, max = 58) {
@@ -6464,7 +6466,7 @@
     const failed = Desk && Desk.backup ? backupState.failed : null;
     const acts = (label) =>
       `<div class="set-acts"><button type="button" class="btn" data-backup>${label}</button><button type="button" class="link-btn" data-restore>Restore from backup…</button></div>`;
-    const lastGood = last ? ` Last good backup: ${whenText(last.at)}.` : '';
+    const lastGood = last ? ` Last good backup: ${stampText(last.at)}.` : '';
     if (failed || backupError) {
       const what = failed
         ? `Today’s backup wasn’t made. LifeLine couldn’t save it${failed.folder ? ` to ${esc(shortPath(failed.folder))}` : ''}.`
@@ -6478,7 +6480,7 @@
       where = `<p class="set-note"><span title="${esc(last.folder)}">In ${esc(shortPath(last.folder, 46))}</span> · <button type="button" class="link-btn small" data-backup-show>Show</button></p>`;
       if (last.sameDrive) where += `<p class="set-note">That’s the same drive as your memories. Another drive is safer.</p>`;
     }
-    return `<p class="set-line">Last backup: ${whenText(last.at)}</p>${where}${acts('Back up now')}`;
+    return `<p class="set-line">Last backup: ${stampText(last.at)}</p>${where}${acts('Back up now')}`;
   }
   function refreshBackupRow() {
     const row = $('[data-backup-row]', modalCard);

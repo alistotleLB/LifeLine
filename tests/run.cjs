@@ -4,7 +4,7 @@
  *
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
- *                                    add, drag, undokeys, unsaved, keyboard, focus, backup, desktop)
+ *                                    add, dates, drag, undokeys, unsaved, keyboard, focus, backup, desktop)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -36,6 +36,21 @@ function expect(cond, msg) {
 async function syntax() {
   for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'electron/storage.cjs', 'electron/storage.cjs', 'public/app.js', 'scripts/publish.cjs', 'tests/browser.cjs', 'tests/edge.cjs']) {
     execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
+  }
+  // Two functions with the same name in one scope pass --check, but the later one silently replaces the
+  // earlier one everywhere: 1.7.0 shipped with every memory's date reading "Invalid Date at Invalid Date"
+  // because a new whenText(ms) for Settings replaced the timeline's whenText(ev). Check each file's
+  // shared scope: the top level, or two spaces in for the page scripts, which are one big function.
+  const scopes = [['public/app.js', '  '], ['public/flags.js', '  '], ['server.js', ''], ['electron/main.cjs', ''], ['electron/storage.cjs', ''], ['electron/quiet.cjs', '']];
+  for (const [f, indent] of scopes) {
+    const seen = new Map();
+    fs.readFileSync(path.join(ROOT, f), 'utf8').split(/\r?\n/).forEach((line, i) => {
+      const m = line.match(/^([ \t]*)(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/);
+      if (!m || m[1] !== indent) return;
+      expect(!seen.has(m[2]), `${f}: function ${m[2]} is declared twice (lines ${seen.get(m[2])} and ${i + 1}), so the second one silently replaces the first`);
+      seen.set(m[2], i + 1);
+    });
+    expect(seen.size > 2, `${f}: found no functions at its top level, so the duplicate check is looking in the wrong place`);
   }
 }
 
@@ -872,6 +887,38 @@ async function addFlow() {
   });
 }
 
+// Every memory shows its own dates: in what the timeline says about each memory, and on its card.
+async function datesCheck() {
+  await withDemo('dates', async (b) => {
+    const broken = await b.ev(`(() => {
+      const said = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label'));
+      const text = [document.body.innerText, document.querySelector('#lanes').textContent, ...said].join(' | ');
+      const m = text.match(/.{0,50}(Invalid Date|NaN).{0,20}/);
+      return m ? m[0] : '';
+    })()`);
+    expect(!broken, `the timeline shows a broken date: "${broken}"`);
+    const labels = await b.ev(`(() => {
+      const d = __lifelineUndo.data();
+      const els = [...document.querySelectorAll('#lanes [data-ev][aria-label]')];
+      const wrong = els.filter((el) => {
+        const e = d.events.find((x) => x.id === el.dataset.ev);
+        return e && e.start && !el.getAttribute('aria-label').includes(String(e.start).slice(0, 4));
+      }).map((el) => el.getAttribute('aria-label'));
+      return { n: els.length, wrong };
+    })()`);
+    expect(labels.n > 5, `only ${labels.n} memories on the timeline have a spoken label`);
+    expect(!labels.wrong.length, `memories whose label doesn't name the year they started: ${labels.wrong.slice(0, 3).join(' / ')}`);
+    // The card of a memory that lasted a while says when it started and ended.
+    const bar = await wideBar(b);
+    await b.click({ x: bar.x, y: bar.y });
+    await b.waitFor(`document.querySelector('.card-when')`, 4000).catch(() => { throw new Error('clicking a memory did not open its card'); });
+    const when = await b.ev(`document.querySelector('.card-when').textContent`);
+    const y1 = String(bar.start).slice(0, 4);
+    const y2 = String(bar.end).slice(0, 4);
+    expect(when.includes(y1) && when.includes(y2) && when.includes('–') && !/Invalid|NaN/.test(when), `the card of "${bar.title}" (${bar.start} to ${bar.end}) says "${when}"`);
+  });
+}
+
 // Dragging a bar moves it in time; dragging its end changes only when it ended.
 async function dragFlow() {
   await withDemo('drag', async (b, dir) => {
@@ -1134,7 +1181,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, backup: backupCheck, desktop };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, backup: backupCheck, desktop };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();
