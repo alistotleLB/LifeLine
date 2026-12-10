@@ -1009,7 +1009,8 @@
   // and color code is a record, kept as JSON text, and a step holds those records before and after.
   const HIST_MAX = 100;
   const LISTS = ['layers', 'colors', 'chapters', 'people', 'events'];
-  const Hist = { past: [], future: [], cur: null, group: null };
+  // seq goes up with every new step or reset, so an Undo button on an older message can tell it's stale.
+  const Hist = { past: [], future: [], cur: null, group: null, seq: 0 };
 
   // The timeline cut into records: { top, settings, lists: { events: { ids, rec: Map(id → JSON) }, … } }.
   function snap(d) {
@@ -1113,6 +1114,7 @@
   }
 
   function histReset() {
+    Hist.seq++;
     Hist.past = [];
     Hist.future = [];
     Hist.cur = S.data ? snap(S.data) : null;
@@ -1149,6 +1151,11 @@
     Hist.cur = now;
     Hist.future = [];
     Hist.group = group;
+    if (!whole) {
+      // A new step: an Undo or Redo still on screen would now act on something else, so take it away.
+      Hist.seq++;
+      if (toastHasUndo && !toastEl.hidden) hideToast();
+    }
     HistFile.changed();
   }
   const histBreak = () => (Hist.group = null); // the next change starts a new step
@@ -2705,7 +2712,14 @@
     toastHeld.focus = false; // the old button (if it had focus) is gone
     toastHeld.hover = toastEl.matches(':hover'); // a new message under a mouse that hasn't moved
     if (action) {
+      const seq = Hist.seq;
       toastEl.querySelector('button').onclick = () => {
+        if (isUndoAction(action) && seq !== Hist.seq) {
+          // Something else changed since this message: its Undo would take back the wrong step.
+          toastQueued = [];
+          hideToast(true);
+          return toast('That isn’t the last change any more. Press Ctrl+Z to undo step by step.');
+        }
         if (isUndoAction(action)) toastQueued = [];
         hideToast(true);
         action.fn();
@@ -4086,7 +4100,8 @@
     const countryMode = isCountryLayer(layer);
     const start = ev ? parseD(ev.start) : preset.t != null ? parseD(msToD(preset.t, clickPrecision())) : null;
     const end = ev && ev.end ? parseD(ev.end) : null;
-    const period = ev ? isPeriod(ev) : preset.kind ? preset.kind === 'period' : layer.kind === 'period';
+    // Add memory (no preset layer) always starts as a moment; a layer row starts as that layer's kind.
+    const period = ev ? isPeriod(ev) : preset.kind ? preset.kind === 'period' : preset.layerId ? layer.kind === 'period' : false;
     const sel = ev && ev.hex ? `x:${ev.hex}` : ev && ev.colorId && colorById(ev.colorId) ? `c:${ev.colorId}` : 'layer';
     const customHex = ev && ev.hex ? ev.hex : '#7d8796';
     const serverMode = Store.mode === 'server';
@@ -5116,8 +5131,10 @@
         filterBar.hidden = true;
         return;
       }
-      const n = S.data.events.filter((ev) => !isDimmed(ev)).length;
-      filterBar.innerHTML = `<span class="fb-who fb-query" title="${esc(q)}">Search: ${esc(q)}</span><span class="fb-sub">${n ? `${plural(n, 'memory matches', 'memories match')} · the rest are faded` : 'No memories match · everything is faded'}</span><span class="sp"></span>${n ? '<button type="button" class="btn small" data-fb="fit">Show them all</button>' : ''}<button type="button" class="x" data-fb="clear" title="Clear search (Esc)" aria-label="Clear search">×</button>`;
+      const hits = S.data.events.filter((ev) => !isDimmed(ev));
+      const n = hits.length;
+      const placed = hits.some((ev) => ev.start); // Show them all can only fit memories that have a date
+      filterBar.innerHTML = `<span class="fb-who fb-query" title="${esc(q)}">Search: ${esc(q)}</span><span class="fb-sub">${n ? `${plural(n, 'memory matches', 'memories match')} · the rest are faded` : 'No memories match · everything is faded'}</span><span class="sp"></span>${placed ? '<button type="button" class="btn small" data-fb="fit">Show them all</button>' : ''}<button type="button" class="x" data-fb="clear" title="Clear search (Esc)" aria-label="Clear search">×</button>`;
       filterBar.hidden = false;
       return;
     }
@@ -7227,12 +7244,20 @@
       return { ok: false, where: '', msg: `${msg} Nothing was erased.` };
     };
     if (Store.mode !== 'server') {
-      download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${backupFileStamp()}.json`);
+      const jsonBlob = new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' });
+      if (opts.wait && deskBackup) return waitForSave(jsonBlob, `LifeLine backup ${backupFileStamp()}.json`);
+      download(jsonBlob, `LifeLine backup ${backupFileStamp()}.json`);
       handedOver();
       if (!opts.wait) toast('Backup downloaded');
       return { ok: true, where: '', handed: true, msg: '' };
     }
+    // The backup is made from the saved file, so wait until the latest changes are in it.
     await Store.flush();
+    for (let i = 0; i < 50 && (Store.saving || Store.dirty) && !Store.blocked; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      if (!Store.saving && Store.dirty) await Store.flush();
+    }
+    if (Store.saving || Store.dirty) return fail('Your latest changes aren’t saved yet, so a backup would miss them. Try again in a moment.');
     const unreachable = (err) => (err.message === 'Failed to fetch' ? (Desk ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message);
     let info;
     try {
@@ -7270,8 +7295,21 @@
         handedOver();
         return { ok: true, where: '', handed: true, msg: '' };
       }
-      // Desktop: Windows' Save window asks where; erase only once this file (matched by its blob:
-      // address, since a Back up now may still be writing) is really written.
+      return waitForSave(blob, name);
+    }
+    const a = document.createElement('a');
+    a.href = `api/backup.zip?t=${Date.now()}`;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    handedOver();
+    toast(`Backing up ${what} into one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB)`);
+    return { ok: true, where: '', msg: '' };
+
+    // Desktop: Windows' Save window asks where; erase only once this file (matched by its blob:
+    // address, since a Back up now may still be writing) is really written.
+    async function waitForSave(blob, name) {
       if (backupWaiter) backupWaiter.resolve({ outcome: 'cancelled', folder: '' }); // never two waiting at once
       const waiter = { url: '', resolve: null };
       const ended = new Promise((res) => (waiter.resolve = res));
@@ -7292,15 +7330,6 @@
         msg: `The backup couldn’t be saved${d.folder ? ` to ${shortPath(d.folder, 46)}` : ''}, so nothing was erased. Plug the drive in, or pick another place, then try again.`,
       };
     }
-    const a = document.createElement('a');
-    a.href = `api/backup.zip?t=${Date.now()}`;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    handedOver();
-    toast(`Backing up ${what} into one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB)`);
-    return { ok: true, where: '', msg: '' };
   }
 
   // Reading a backup .zip in the browser, one piece at a time (no need to load it all).

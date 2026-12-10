@@ -400,10 +400,17 @@ function watchSnapshotDownload(_e, item) {
   });
 }
 function setUpSnapshots() {
+  const isFolder = (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
   ipcMain.handle('snapshot-show', (e) => {
     if (!win || e.sender !== win.webContents || !snapshotLast) return false;
     if (fs.existsSync(snapshotLast)) shell.showItemInFolder(snapshotLast);
-    else if (fs.existsSync(path.dirname(snapshotLast))) shell.openPath(path.dirname(snapshotLast));
+    else if (isFolder(path.dirname(snapshotLast))) shell.openPath(path.dirname(snapshotLast)); // a folder only, never a file
     else return false;
     return true;
   });
@@ -416,6 +423,7 @@ function setUpSnapshots() {
 // When it's off, LifeLine only checks, and downloads when the person picks Update now.
 let update = { status: 'dev' };
 let autoUpdater = null;
+let downloadToken = null; // cancels the update download under way, so a stalled one can be started again
 let updateChangedAt = 0;
 let installWhenReady = false; // "Update now" was picked before the download finished
 let checkedAt = 0; // when GitHub last answered a check (Settings: "Checked 5 minutes ago")
@@ -450,20 +458,37 @@ function checkForUpdates() {
   if (update.status === 'downloading') {
     // A download that has gone quiet for 30 minutes has stalled. Say so (About then offers
     // "Check for updates"), rather than show "Downloading" for ever.
-    if (Date.now() - updateChangedAt > 30 * 60 * 1000) updateDownloadFailed();
+    if (Date.now() - updateChangedAt > 30 * 60 * 1000) {
+      // Cancel it, or Try again would only wait on the same stalled download.
+      try { if (downloadToken) downloadToken.cancel(); } catch {}
+      downloadToken = null;
+      updateDownloadFailed();
+    }
     return;
   }
   const keep = update.status === 'available' ? update : null; // the button stays while it checks again
   if (!keep) setUpdate({ status: 'checking' });
   autoUpdater
     .checkForUpdates()
-    .then((r) => r && r.downloadPromise && r.downloadPromise.catch(() => {}))
+    .then((r) => {
+      if (r && r.downloadPromise) {
+        downloadToken = r.cancellationToken || null;
+        r.downloadPromise.catch(() => {});
+      }
+    })
     .catch(() => {});
 }
 function downloadUpdate() {
   if (!autoUpdater || update.status !== 'available') return;
   setUpdate({ ...update, status: 'downloading', percent: 0, downloadFailed: false });
-  autoUpdater.downloadUpdate().catch(() => {});
+  let token;
+  try {
+    token = new (require('builder-util-runtime').CancellationToken)();
+  } catch {
+    token = undefined;
+  }
+  downloadToken = token || null;
+  autoUpdater.downloadUpdate(token).catch(() => {});
 }
 // A download that stopped (offline, say): the update is still there, so "Update available" stays
 // and the page says the download didn't finish, rather than "Couldn't check for updates".

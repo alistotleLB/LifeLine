@@ -1000,6 +1000,18 @@ async function addFormSteady() {
     await browser.sleep(200);
     const said = await toastText(b);
     expect(said.includes('Added “Moved to the coast” to Home') && /Undo$|Show me$/.test(said), `after Done the message said "${said}"`);
+    // A message's Undo must never take back a later change: a new step takes an Undo message away.
+    await b.ev(`(() => { const t = document.querySelector('#toast'); t.innerHTML = ''; return 1; })()`);
+    await b.ev(`__lifelineUndo.undo(), 1`);
+    await browser.sleep(100);
+    await b.ev(`__lifelineUndo.redo(), 1`); // "Redid …" with Undo, and the memory is back
+    await browser.sleep(150);
+    const redoShown = await toastText(b);
+    await b.ev(`__lifelineUndo.change((d) => { d.events[0].title += ' (renamed)'; }, 'Rename'), 1`);
+    await browser.sleep(150);
+    const afterChange = await b.ev(`(() => { const t = document.querySelector('#toast'); return t.hidden ? '' : t.textContent; })()`);
+    expect(/Undo$/.test(redoShown) && !/Redo|Undo/.test(afterChange), `an Undo message stayed after a new change: "${redoShown}" then "${afterChange}"`);
+    await b.ev(`__lifelineUndo.undo(), 1`); // take the rename back so the rest of the check starts as before
     // Adding to Home does not change where the next Add memory starts.
     await openAdd();
     st = await b.ev(formState);
