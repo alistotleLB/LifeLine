@@ -630,7 +630,8 @@
     const { lo, hi } = limits();
     const start = lo != null ? lo : T_MIN;
     if (hi != null) return { lo: start, hi, pad: 0 };
-    return { lo: start, hi: Math.min(T_MAX, lifeRange(true).last), pad: 0.05 };
+    // At least two years wide, so a start year after today can't turn the view inside out.
+    return { lo: start, hi: Math.min(T_MAX, Math.max(lifeRange(true).last, start + 2 * YEAR)), pad: 0.05 };
   }
   // The widest view that still fits between those bounds.
   const viewMaxSpan = (b) => Math.min(MAX_SPAN, (b.hi - b.lo) / (1 - b.pad));
@@ -5542,7 +5543,8 @@
     Object.assign(PL, { sc: s.sc, list, playing: true });
     drawPlayerFrame();
     showSlide(0);
-    if (document.activeElement && document.activeElement.matches('.pl-scope')) document.activeElement.blur(); // so Space and the arrows work again
+    const scopeEl = playerEl.querySelector('.pl-scope'); // the list was redrawn: keep keyboard focus on the new one (Esc still leaves Play)
+    if (scopeEl) scopeEl.focus();
   });
   // The controls fade away while you watch, and come back when you move the mouse.
   let plIdle = 0;

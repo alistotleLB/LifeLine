@@ -1134,6 +1134,7 @@ async function playEscape(b) {
     return true;
   })()`);
   expect(changed, 'the "What to play" list has only one choice');
+  expect(await b.ev(`document.activeElement === document.querySelector('#player .pl-scope')`), 'focus left the "What to play" list after choosing');
   await b.key('Escape');
   await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play after choosing what to play'); });
   // With the list itself focused.
@@ -1171,6 +1172,11 @@ async function viewCheck() {
     await new Promise((r) => setTimeout(r, 300));
     const v2 = await wheelToEnd();
     expect(Math.abs(v2.end - Date.UTC(2061, 0, 1)) < 86400000, `with the end year 2060 the wheel stopped at ${new Date(v2.end).toISOString().slice(0, 10)}`);
+    // A start year after today with no end year: the view must not turn inside out.
+    await b.ev(`__lifelineUndo.change((d) => { d.settings.endYear = null; d.settings.startYear = 2040; }, 'Start year'); 1`);
+    await new Promise((r) => setTimeout(r, 300));
+    const v3 = await wheelToEnd();
+    expect(v3.end > v3.start && v3.start >= Date.UTC(2040, 0, 1) - 86400000, `with the start year 2040 the view went from ${new Date(v3.start).toISOString().slice(0, 10)} to ${new Date(v3.end).toISOString().slice(0, 10)}`);
   });
 }
 
