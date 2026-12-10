@@ -218,6 +218,8 @@ kbd {
 .search-icon { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linecap: round; pointer-events: none; }
 .search kbd { position: absolute; right: 9px; top: 8px; pointer-events: none; }
 .search input:focus ~ kbd, .search input:not(:placeholder-shown) ~ kbd { display: none; }
+.search-clear { position: absolute; right: 6px; top: 6px; }
+.search input:placeholder-shown ~ .search-clear { display: none; }
 .search-results {
   position: absolute;
   top: 40px;
@@ -1478,6 +1480,8 @@ button.tag:hover { border-color: var(--accent); }
   font-size: 14px;
 }
 .filter-bar .fb-who { font-weight: 700; display: inline-flex; align-items: center; gap: 7px; }
+/* A search is free text of any length: shorten it so the bar's buttons stay on screen. */
+.filter-bar .fb-query { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .filter-bar .fb-sub { color: var(--muted); }
 
