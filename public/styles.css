@@ -773,6 +773,44 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
 
+/* ───── Memory form: the Layer buttons ─────
+   A radio group, 3 equal buttons per row. Each shows the layer's line icon in its color and its name;
+   the chosen one is filled with the layer's color (--lp-fill, darkened in app.js so white text reads at 4.5:1).
+   The outline is mixed from the text color so it reaches 3:1 against the form in both themes. */
+.layer-pick {
+  --lp-line: color-mix(in srgb, var(--text) 50%, var(--input));
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .layer-pick { --lp-line: color-mix(in srgb, var(--text) 40%, var(--input)); }
+}
+:root[data-theme="dark"] .layer-pick { --lp-line: color-mix(in srgb, var(--text) 40%, var(--input)); }
+.layer-pick button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--lp-line);
+  border-radius: 9px;
+  background: var(--input);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.layer-pick button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-pick button:hover { background: linear-gradient(var(--hover), var(--hover)), var(--input); }
+.layer-pick button[aria-checked="true"] { background: var(--lp-fill); border-color: var(--lp-fill); color: #fff; }
+.layer-pick button[aria-checked="true"] .lmark { color: #fff !important; } /* the icon's own color is inline */
+.layer-pick button[aria-checked="true"] .lmark.ldot { background: #fff !important; }
+.layer-pick button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   display: inline-flex;

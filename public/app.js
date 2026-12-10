@@ -742,6 +742,18 @@
     const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
     return L > 0.3 ? '#1b1d21' : '#ffffff';
   }
+  // A layer's color, darkened only as much as white text on it needs to stay readable (4.5:1 or more).
+  function fillForWhite(hex) {
+    const lin = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const n = parseInt(hex.slice(1), 16);
+    let rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    const ratio = () => 1.05 / (0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]) + 0.05);
+    for (let i = 0; i < 60 && ratio() < 4.6; i++) rgb = rgb.map((v) => Math.floor(v * 0.96));
+    return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  }
 
   let themeCache = null;
   function themeColors() {
@@ -4126,10 +4138,10 @@
         ? `<input type="hidden" name="title" value="${esc(ev ? ev.title : '')}"><input type="hidden" name="layer" value="${layerId}">
       <div class="field country-field"><span>Country</span><div class="place-field" data-country-field></div></div>`
         : `<input class="title-in" name="title" type="text" maxlength="200" placeholder="What do you remember?" value="${esc(ev ? ev.title : '')}" aria-label="Title">
-      <label class="field"><span>Layer</span><select name="layer">${S.data.layers
+      <div class="field"><span>Layer</span><input type="hidden" name="layer" value="${layerId}"><div class="layer-pick" role="radiogroup" aria-label="Layer">${S.data.layers
         .filter((l) => l.id === layerId || !isCountryLayer(l))
-        .map((l) => `<option value="${l.id}"${l.id === layerId ? ' selected' : ''}>${esc(l.icon ? `${l.name}  ${l.icon}` : l.name)}</option>`)
-        .join('')}</select></label>`}
+        .map((l) => `<button type="button" role="radio" data-layer-pick="${l.id}" aria-checked="${l.id === layerId}" tabindex="${l.id === layerId ? 0 : -1}" title="${esc(l.name)}" style="--lp-fill:${fillForWhite(l.color)}">${layerMark(l, 'lmark sm')}<span>${esc(l.name)}</span></button>`)
+        .join('')}</div></div>`}
       <div class="seg" role="radiogroup" aria-label="Kind of memory">
         <button type="button" data-kind="moment" class="${period ? '' : 'on'}">A moment</button>
         <button type="button" data-kind="period" class="${period ? 'on' : ''}">A period of time</button>
@@ -4359,9 +4371,57 @@
     ongoing.addEventListener('change', syncOngoing);
     syncOngoing();
 
-    field('layer').addEventListener('change', () => {
-      const l = layerById(field('layer').value);
+    // The Layer buttons are one radio group: one tab stop, arrows (or a first letter) move and pick.
+    // Picking sets the hidden "layer" input and fires its 'change', so everything below runs as it did for the list.
+    const layerIn = field('layer');
+    const pickBtns = $$('[data-layer-pick]', form);
+    const markLayer = (id) =>
+      pickBtns.forEach((b) => {
+        const on = b.dataset.layerPick === id;
+        b.setAttribute('aria-checked', String(on));
+        b.tabIndex = on ? 0 : -1;
+      });
+    const pickLayer = (b) => {
+      b.focus();
+      if (layerIn.value === b.dataset.layerPick) return;
+      layerIn.value = b.dataset.layerPick;
+      layerIn.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const pickRow = $('.layer-pick', form);
+    if (pickRow) {
+      pickRow.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-layer-pick]');
+        if (b) pickLayer(b);
+      });
+      pickRow.addEventListener('keydown', (e) => {
+        const i = pickBtns.indexOf(document.activeElement);
+        const n = pickBtns.length;
+        if (i < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+        let j = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % n;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + n) % n;
+        else if (e.key === 'Home') j = 0;
+        else if (e.key === 'End') j = n - 1;
+        else if (e.key.length === 1 && e.key !== ' ') {
+          // A first letter picks the next layer whose name starts with it (and never reaches the app's shortcuts).
+          const k = e.key.toLowerCase();
+          for (let s = 1; s <= n && j < 0; s++) {
+            const b = pickBtns[(i + s) % n];
+            if (b.title.toLowerCase().startsWith(k)) j = (i + s) % n;
+          }
+          e.stopPropagation();
+          if (j < 0) return;
+        } else return;
+        e.preventDefault();
+        e.stopPropagation();
+        pickLayer(pickBtns[j]);
+      });
+    }
+
+    layerIn.addEventListener('change', () => {
+      const l = layerById(layerIn.value);
       if (!l) return;
+      markLayer(l.id);
       $('[data-layer-dot]', form).style.background = l.color;
       // A new memory takes the new layer's usual kind until she picks one herself.
       if (isNew && !kindTouched) {
