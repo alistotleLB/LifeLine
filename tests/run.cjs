@@ -330,6 +330,12 @@ async function desktop() {
   const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup .*\.zip$/.test(f));
   expect(zips.length === 1 && st.backupFile && path.resolve(st.backupFile.path) === path.resolve(backups, zips[0]), `backup file: ${zips.join(', ')} / backup.json ${JSON.stringify(st.backupFile)}`);
   expect(/Today’s backup wasn’t made/.test(st.failed || '') && /Plug the drive in/.test(st.failed) && /Last good backup: today at/.test(st.failed) && /Try again/.test(st.failed), `Settings, failed backup: "${st.failed}"`);
+  const rs = c.restore || {};
+  expect(rs.cancelAskedIn && path.resolve(rs.cancelAskedIn) === path.resolve(backups), `Restore from backup: the Open window started in "${rs.cancelAskedIn}", not the last backup's folder`);
+  expect(rs.afterCancel && !rs.afterCancel.modalOpen && !rs.afterCancel.toast, `Restore from backup, cancelled: ${JSON.stringify(rs.afterCancel)}`);
+  expect(rs.askedIn && path.resolve(rs.askedIn) === path.resolve(backups), `Restore from backup: asked in "${rs.askedIn}"`);
+  expect(/Replace your timeline with this backup\?/.test(rs.confirm || '') && /Saved \d{1,2} \w+ \d{4}\./.test(rs.confirm) && /You can undo right after/.test(rs.confirm), `Restore from backup, confirm: "${rs.confirm}"`);
+  expect(/Backup restored/.test(rs.done || '') && /Undo/.test(rs.done) && rs.saved, `Restore from backup, after Replace: "${rs.done}"`);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
   const a = c.autoDownload || {};
   expect(a.shown && a.before === true && a.after === false && a.stateAfter === false, `Download updates automatically: ${JSON.stringify(a)}`);

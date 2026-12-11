@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('lifelineDesktop', {
   backup: {
     get: () => ipcRenderer.invoke('backup-get'),
     show: () => ipcRenderer.invoke('backup-show'),
+    // The Open window for Restore from backup…: { token, name, modified } | { canceled } | { error }
+    pickRestore: () => ipcRenderer.invoke('backup-pick-restore'),
     onState(cb) {
       ipcRenderer.on('backup-state', (_e, state) => cb(state));
     },
