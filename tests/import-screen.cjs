@@ -203,11 +203,21 @@ async function check({ shots = null } = {}) {
     await toChoose();
     let s7 = await st();
     expect(s7.calc.posts === 0 && s7.calc.already === def, `a second look should find all ${def} posts already in: ${JSON.stringify(s7.calc)}`);
-    // The photo missing from the backup and the video that can't be played were remembered by the first
-    // import: they aren't offered again, and the screen says they're left out.
-    expect(s7.calc.media === 0 && s7.calc.failed === 2, `the pictures that couldn’t come in last time should be left out, not offered again: ${JSON.stringify(s7.calc)}`);
-    expect(/2 photos and videos that couldn’t be read last time are left out/.test(await text('#fbiEmpty')) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), `the empty state should say the 2 files are left out: “${await text('#fbiEmpty')}”`);
-    expect((await b.ev(`JSON.stringify(__lifelineUndo.data().removedImports.failed.length)`)) === '2', 'the 2 files are not remembered in the saved file');
+    // The video that can't be played was remembered by the first import: it isn't offered again, and the
+    // screen says so. The photo the backup names but the folder doesn't hold is left out and said so,
+    // but never remembered: choosing the whole backup later brings it in.
+    expect(s7.calc.media === 0 && s7.calc.failed === 1 && s7.calc.absent === 1, `the video that couldn’t come in last time and the photo not in the folder should both be left out: ${JSON.stringify(s7.calc)}`);
+    const empty7 = await text('#fbiEmpty');
+    expect(/1 photo or video that couldn’t be read last time is left out/.test(empty7) && /1 photo or video isn’t in this folder/.test(empty7) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), `the empty state should say what is left out and why: “${empty7}”`);
+    const gone7 = await b.ev(`(() => { const r = __lifelineUndo.data().removedImports; return { n: r.failed.length, v: r.failedIn }; })()`);
+    const ver = await b.ev(`fetch('api/version').then((r) => r.json()).then((v) => v.version)`);
+    expect(gone7.n === 1 && gone7.v === ver, `only the unplayable video should be remembered, with this version (${ver}): ${JSON.stringify(gone7)}`);
+    // After an update the files an older version couldn't use are tried again.
+    await b.ev(`__lifelineUndo.change((d) => { d.removedImports.failedIn = '0.0.1'; }, 'Older list'), 1`);
+    await b.waitFor(`__lifelineImportScreen.state().calc && __lifelineImportScreen.state().calc.failed === 0`, 5000);
+    expect((await st()).calc.media === 1 && !(await b.ev(`document.querySelector('#fbiGo').disabled`)), `a list from another version should not block the video: ${JSON.stringify((await st()).calc)}`);
+    await b.ev(`__lifelineUndo.change((d) => { d.removedImports.failedIn = ${JSON.stringify(ver)}; }, 'This version'), 1`);
+    await b.waitFor(`__lifelineImportScreen.state().calc && __lifelineImportScreen.state().calc.failed === 1`, 5000);
     await b.ev(`(() => { const m = document.querySelector('#fbiToM'); m.value = '2'; m.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
     expect((await st()).to === '2019-03', 'the To month did not change to March');
     expect(/already on your timeline/.test(await text('#fbiEmpty')) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), 'the “already on your timeline” empty state is missing, or Import is not disabled');

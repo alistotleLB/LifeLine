@@ -345,9 +345,12 @@
     const posts = keys(r.posts);
     const media = keys(r.media); // taken off a photos-layer day
     const postMedia = keys(r.postMedia); // taken off a posts-layer day
-    const failed = keys(r.failed); // files an import could never bring in (not in the backup, can't be played)
+    const failed = keys(r.failed); // files an import couldn't use (not a picture, can't be played, too big)
     if (!(posts.length || media.length || postMedia.length || failed.length)) return null;
-    return failed.length ? { posts, media, postMedia, failed } : { posts, media, postMedia };
+    if (!failed.length) return { posts, media, postMedia };
+    // failedIn: the LifeLine version that wrote failed (after an update they are tried again).
+    const failedIn = typeof r.failedIn === 'string' && /^\d+\.\d+\.\d+[\w.-]{0,20}$/.test(r.failedIn) ? r.failedIn : '';
+    return failedIn ? { posts, media, postMedia, failed, failedIn } : { posts, media, postMedia, failed };
   }
   // A post's own details, edited in the day sheet. Every field is optional and left out when empty.
   function postDetails(r, p, refs) {
@@ -1704,6 +1707,7 @@
   const DL_H = 64; // a day layer's height
   const DL_CY = 40; // the bead line, from the layer's top
   const DL_BEADS = 3; // pixels a day from which each day is drawn
+  const DL_MIXED = 30; // imported days a layer with your own memories needs to become a day layer
   const DL_M = { ...metrics(SIZE_DEFAULT), rowH: DL_H - LANE_PAD * 2, two: false, thumb: 0, pThumb: 0, dotR: 5 };
   const WD3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const dlFont = `600 13px ${FONT}`;
@@ -1772,7 +1776,9 @@
       b.evs.push(ev);
     }
     for (const L of layers.values()) {
-      L.day = L.days * 2 > L.all;
+      // Your own layer becomes a day layer only once imported days are most of it and many: a few
+      // dragged onto it never take its rows and labels away. A layer of only imported days always is.
+      L.day = L.days * 2 > L.all && (L.days === L.all || L.days >= DL_MIXED);
       L.photos = L.media * 2 > L.days;
       L.list.sort((a, b) => a.t - b.t);
       for (const b of L.bins.values()) L.maxBin = Math.max(L.maxBin, b.n);
@@ -10423,12 +10429,25 @@
     }
     return !(Store.dirty || Store.saving || Store.failed || Store.blocked);
   }
+  // This LifeLine's version, asked once (the import's list of files it couldn't use is per version).
+  let appVer = null;
+  const appVersion = () =>
+    (appVer = appVer || fetch('api/version', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((v) => String((v && v.version) || ''))
+      .catch(() => {
+        appVer = null; // ask again next time
+        return '';
+      }));
+  // The files an earlier import couldn't use, while they still count (written by this version).
+  const failedNow = (r, ver) => (r && Array.isArray(r.failed) && String(r.failedIn || '') === ver ? r.failed : []);
   async function runImport(source, opts = {}) {
     const L = window.LLImport;
     if (!L) throw new Error('the import part of LifeLine (import.js) is missing');
     const t0 = performance.now();
     const res = L.result();
-    const o = L.options(opts);
+    const version = Store.mode === 'server' ? await appVersion() : '';
+    const o = L.options({ ...opts, version });
     const lap = (k, since) => (res.ms[k] = Math.round(performance.now() - since));
     const stop = (reason) => {
       res.reason = reason;
@@ -10458,12 +10477,13 @@
       if (filtered.reason) return stop(filtered.reason);
       res.posts.filteredOut = filtered.filteredOut;
       res.posts.empty = filtered.empty;
-      const planned = L.plan(filtered, L.index(S.data.events, S.data.removedImports));
+      const planned = L.plan(filtered, L.index(S.data.events, S.data.removedImports, version));
       res.plan = { memories: planned.memories, posts: planned.posts.length, photos: planned.photos, videos: planned.videos, bytes: planned.bytes };
       res.posts.already = planned.already;
       res.posts.removed = planned.removed; // deleted by you: not brought back
       res.photos.removed = planned.mediaRemoved;
       res.photos.failedBefore = planned.mediaFailed; // couldn't come in last time: not tried again
+      res.photos.absent = planned.mediaAbsent; // not in the chosen folder: left out, tried again next time
       if (o.dryRun) {
         res.ok = true;
         // For the import screen's preview: what was chosen and what would come in (not enumerable, so
@@ -10487,7 +10507,7 @@
       const host = { uploadPhoto, putPhoto, head: havePhoto };
       const copied = await L.copy(source, planned, { ...opts, onProgress: progress }, host);
       lap('media', t);
-      res.photos = { ...copied.photos, removed: planned.mediaRemoved, failedBefore: planned.mediaFailed };
+      res.photos = { ...copied.photos, removed: planned.mediaRemoved, failedBefore: planned.mediaFailed, absent: planned.mediaAbsent };
       res.videos = copied.videos;
       const failures = [['photos-failed', copied.photos.failed], ['videos-failed', copied.videos.failed], ['videos-unplayable', copied.videos.unplayable], ['videos-too-big', copied.videos.tooBig]];
       for (const [code, n] of failures) if (n) res.problems.push({ code, n });
@@ -10502,7 +10522,7 @@
       // it is saved and closed first (its edit is its own Undo step).
       settleForHistory();
       const before = snap(S.data);
-      const made = L.build(S.data, filtered, copied.stored, o, { uid, now: nowIso });
+      const made = L.build(S.data, filtered, copied.stored, o, { uid, now: nowIso }); // o carries the version
       // The estimate above is rough: the real file must still fit what the server takes.
       if (made.days && dataBytes() > 0.9 * L.MAX_JSON) {
         const stamp = S.data.updatedAt;
@@ -10520,7 +10540,8 @@
       const never = [...new Set((copied.never || []).filter((k) => typeof k === 'string' && k))];
       if (never.length) {
         const r = S.data.removedImports || {};
-        S.data.removedImports = { posts: [], media: [], postMedia: [], ...r, failed: [...new Set([...(r.failed || []), ...never])].slice(-REMOVED_MAX) };
+        // A list from another version is replaced: its files were just tried again.
+        S.data.removedImports = { posts: [], media: [], postMedia: [], ...r, failed: [...new Set([...failedNow(r, version), ...never])].slice(-REMOVED_MAX), failedIn: version };
       }
       if (made.days || never.length) {
         t = performance.now();
@@ -10541,7 +10562,7 @@
       importState.running = false;
     }
   }
-  // For tests and the main session while the guided screen doesn't exist yet (spec 6.4).
+  // For tests: the engine without the screen (spec 6.4).
   let importCtl = null;
   const needImport = () => {
     if (!window.LLImport) throw new Error('the import part of LifeLine (import.js) is missing');
@@ -10714,11 +10735,7 @@
   }
   async function fbiRead(files) {
     const src = LLImport.folderSource(files);
-    const f0 = files[0];
-    const rel = String((f0 && f0.webkitRelativePath) || '');
-    // The desktop app knows where the folder is; a browser only knows its name.
-    const full = f0 && typeof f0.path === 'string' && rel && f0.path.replace(/\\/g, '/').endsWith(rel) ? f0.path.slice(0, f0.path.length - rel.length) + rel.split('/')[0] : '';
-    Object.assign(FB, { source: src, name: src.name, path: full || src.name, state: 'reading', read: { done: 0, total: 0 }, sum: null, records: null });
+    Object.assign(FB, { source: src, name: src.name, path: src.name, state: 'reading', read: { done: 0, total: 0 }, sum: null, records: null });
     const ctl = new AbortController();
     FB.ctl = ctl;
     fbiDraw();
@@ -10876,7 +10893,7 @@
     const R = FB.records;
     const gone = S.data.removedImports || {};
     const gonePosts = new Set(Array.isArray(gone.posts) ? gone.posts : []);
-    const goneMedia = new Set([...(Array.isArray(gone.media) ? gone.media : []), ...(Array.isArray(gone.failed) ? gone.failed : [])]);
+    const goneMedia = new Set([...(Array.isArray(gone.media) ? gone.media : []), ...failedNow(gone, FB.ver || '')]);
     const n = FB.K1 - FB.K0 + 1;
     const z = () => new Array(n).fill(0);
     const P = { add: z(), ink: z(), grey: z() };
@@ -10909,7 +10926,7 @@
       if (m.type === 'video' && k >= a && k <= b) vids++;
     }
     return {
-      P, M, kinds, vids, days: days.size, failed: planned.mediaFailed || 0, posts: planned.posts.length, media: planned.media.length, photos: planned.photos, videos: planned.videos,
+      P, M, kinds, vids, days: days.size, failed: planned.mediaFailed || 0, absent: planned.mediaAbsent || 0, posts: planned.posts.length, media: planned.media.length, photos: planned.photos, videos: planned.videos,
       bytes: planned.bytes, already: planned.already, chosen: filtered.posts.length, chosenMedia: filtered.media.length,
     };
   }
@@ -10987,8 +11004,13 @@
         q('fbiSpaceOk').innerHTML = short ? 'May not fit' : `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.4 5.8 10 11 4.2"/></svg>Plenty of space`;
         q('fbiSpaceB').style.width = c.bytes ? `${Math.min(100, Math.max(1.5, (c.bytes / Math.max(1, FB.free)) * 100))}%` : '0';
       }
-      q('fbiAlready').hidden = !c.already && !c.failed;
-      q('fbiAlreadyT').innerHTML = `${c.already ? `<b>${c.already === 1 ? '1 post is' : `${fnum(c.already)} posts are`} already on your timeline</b> from an earlier import. They stay as they are and aren’t added twice.` : ''}${c.already && c.failed ? ' ' : ''}${fbiFailedText(c)}`;
+      q('fbiAlready').hidden = !c.already && !c.failed && !c.absent;
+      $('#fbiAlready > i', fbiEl).hidden = !c.already; // the square means “already on your timeline”, nothing else
+      q('fbiAlreadyT').innerHTML = [
+        c.already ? `<b>${c.already === 1 ? '1 post is' : `${fnum(c.already)} posts are`} already on your timeline</b> from an earlier import. They stay as they are and aren’t added twice.` : '',
+        fbiAbsentText(c),
+        fbiFailedText(c),
+      ].filter(Boolean).join(' ');
     } else {
       const none = c.chosen + c.chosenMedia === 0;
       q('fbiEmpty').innerHTML = !FB.cats.size
@@ -10996,14 +11018,16 @@
         : none
           ? 'Nothing to add with these choices.<small>Tick another kind, or choose more months.</small>'
           : FB.allIn
-            ? `Everything in this backup is already on your timeline.<small>Nothing is added twice.${c.failed ? ` ${fbiFailedText(c)}` : ''}</small>`
-            : `Everything you chose is already on your timeline.<small>Nothing is added twice.${c.failed ? ` ${fbiFailedText(c)}` : ''}</small>`;
+            ? `Everything in this backup is already on your timeline.<small>${['Nothing is added twice.', fbiAbsentText(c), fbiFailedText(c)].filter(Boolean).join(' ')}</small>`
+            : `Everything you chose is already on your timeline.<small>${['Nothing is added twice.', fbiAbsentText(c), fbiFailedText(c)].filter(Boolean).join(' ')}</small>`;
     }
     const go = q('fbiGo');
     go.disabled = !any;
     q('fbiGoT').textContent = c.posts ? `Import ${fpl(c.posts, 'post', 'posts')}` : c.media ? `Import ${fpl(c.media, 'photo or video', 'photos and videos')}` : 'Import';
   }
   // Files an earlier import could never bring in: left out, and said so.
+  // Files the backup names that aren't in the chosen folder: left out this time, never remembered.
+  const fbiAbsentText = (c) => (c.absent ? `<b>${fpl(c.absent, 'photo or video isn’t', 'photos and videos aren’t')} in this folder</b>, so ${c.absent === 1 ? 'it’s' : 'they’re'} left out. If Facebook split your download into parts, unzip them all into one folder and choose that.` : '');
   const fbiFailedText = (c) => (c.failed ? `${fpl(c.failed, 'photo or video', 'photos and videos')} that couldn’t be read last time ${c.failed === 1 ? 'is' : 'are'} left out.` : '');
   function fbiSetEdge(which, v) {
     if (FB.step !== 'choose') return;
@@ -11075,7 +11099,7 @@
     const c = FB.calc;
     if (!c || !(c.posts + c.media) || FB.step !== 'choose') return;
     const ctl = new AbortController();
-    Object.assign(FB, { ctl, step: 'import', state: 'running', result: null, undoStep: null, ran: { days: c.days } });
+    Object.assign(FB, { ctl, step: 'import', state: 'running', result: null, undoStep: null });
     FB.seq++;
     fbiDraw();
     fbiFocus();
@@ -11106,7 +11130,12 @@
     const ph = r.photos.copied + r.photos.reused;
     const vd = r.videos.copied + r.videos.reused;
     const parts = [];
-    if (r.posts.added) parts.push(`${fpl(r.posts.added, 'post', 'posts')} on ${fpl(FB.ran.days, 'day', 'days')}`);
+    if (r.posts.added) {
+      // The days that really got posts (an earlier day can gain one), not the preview's guess.
+      const ids = new Set(r.eventIds || []);
+      const days = S.data.events.filter((ev) => ids.has(ev.id) && ev.source && ev.source.part === 'posts').length;
+      parts.push(days ? `${fpl(r.posts.added, 'post', 'posts')} on ${fpl(days, 'day', 'days')}` : fpl(r.posts.added, 'post', 'posts'));
+    }
     if (ph) parts.push(fpl(ph, 'photo', 'photos'));
     if (vd) parts.push(fpl(vd, 'video', 'videos'));
     const was = (n) => (n === 1 ? 'was' : 'were');
@@ -11119,6 +11148,7 @@
     line(r.videos.unplayable, `${fpl(r.videos.unplayable, 'video', 'videos')} can’t be played`, 'warn');
     line(r.videos.failed, `${fpl(r.videos.failed, 'video', 'videos')} couldn’t be read`, 'warn');
     line(r.videos.tooBig, `${fpl(r.videos.tooBig, 'video is', 'videos are')} too big for LifeLine (over 2 GB)`, 'warn');
+    line(r.photos.absent, `${fpl(r.photos.absent, 'photo or video wasn’t', 'photos and videos weren’t')} in the folder you chose`, 'warn');
     line(r.photos.failedBefore, `${fpl(r.photos.failedBefore, 'photo or video', 'photos and videos')} that couldn’t be read last time ${r.photos.failedBefore === 1 ? 'was' : 'were'} left out`, '');
     const head = parts.length ? `Added ${andList(parts)}.` : 'Nothing new was added.';
     return {
@@ -11165,6 +11195,7 @@
       return;
     }
     const can = Store.mode === 'server' && window.LLFacebook && window.LLImport;
+    if (can) appVersion().then((v) => (FB.ver = v));
     Object.assign(FB, { open: true, step: 'backup', state: can ? '' : 'needs-server', name: '', path: '', source: null, records: null, sum: null, calc: null, result: null, undoStep: null, prevView: null, ctl: null });
     closePopover();
     fbiEl.hidden = false;
@@ -11440,6 +11471,8 @@
     h.focus({ preventScroll: true });
     document.body.classList.add('fbi-dragging');
     const move = (ev) => {
+      // The button was let go where LifeLine couldn't see it: stop, as the other drags do.
+      if (ev.pointerType === 'mouse' && !(ev.buttons & 1)) return up();
       const tm = tAtX(ev.clientX - lanesSvg.getBoundingClientRect().left);
       const d = new Date(tm);
       const k = d.getUTCFullYear() * 12 + d.getUTCMonth();
@@ -11475,7 +11508,7 @@
     files: (list) => fbiUseFiles(Array.from(list || [])),
     state: () => ({
       open: FB.open, step: FB.step, state: FB.state, mode: FB.mode || '', from: FB.records ? monthArg(FB.from) : '', to: FB.records ? monthArg(FB.to) : '',
-      calc: FB.calc ? { posts: FB.calc.posts, media: FB.calc.media, photos: FB.calc.photos, videos: FB.calc.videos, days: FB.calc.days, already: FB.calc.already, failed: FB.calc.failed, chosen: FB.calc.chosen } : null,
+      calc: FB.calc ? { posts: FB.calc.posts, media: FB.calc.media, photos: FB.calc.photos, videos: FB.calc.videos, days: FB.calc.days, already: FB.calc.already, failed: FB.calc.failed, absent: FB.calc.absent, chosen: FB.calc.chosen } : null,
       undo: FB.step === 'done' && fbiCanUndo(),
       view: { ...S.view },
     }),

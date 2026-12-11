@@ -257,7 +257,8 @@
       to: String(o.to || ''),
       layers: { posts: String(layers.posts || 'Facebook posts').slice(0, 60), media: String(layers.media || 'Facebook photos').slice(0, 60) },
       tag: String(o.tag ?? 'Facebook').trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 40),
-      fold: o.fold === true || o.fold === false ? o.fold : 'auto',
+      fold: o.fold === true,
+      version: String(o.version || ''),
       dryRun: !!o.dryRun,
       signal: o.signal || null,
       onProgress: typeof o.onProgress === 'function' ? o.onProgress : null,
@@ -331,13 +332,16 @@
   const keysOf = (x) => (x ? [x.key, ...(Array.isArray(x.keys) ? x.keys : [])].filter(Boolean) : []);
   // What the timeline already holds: posts by key, pictures on photos-layer days, and each day's home
   // memory; and what you removed from imported days (the file's removedImports), never brought back.
-  function index(events, removed) {
+  // version: this LifeLine's version. Files an import couldn't use (failed) are skipped only when that
+  // list was written by the same version: after an update they are tried again, as the new version
+  // may read or play what the old one couldn't.
+  function index(events, removed, version = '') {
     const posts = new Map();
     const media = new Set();
     const homes = new Map();
     const r = removed && typeof removed === 'object' ? removed : {};
     const list = (a) => new Set(Array.isArray(a) ? a : []);
-    const gone = { posts: list(r.posts), media: list(r.media), postMedia: list(r.postMedia), failed: list(r.failed) };
+    const gone = { posts: list(r.posts), media: list(r.media), postMedia: list(r.postMedia), failed: list(String(r.failedIn || '') === String(version || '') ? r.failed : []) };
     for (const ev of Array.isArray(events) ? events : []) {
       const src = ev && ev.source;
       if (src && src.kind === 'facebook' && !homes.has(`${src.part}|${src.day}`)) homes.set(`${src.part}|${src.day}`, ev);
@@ -359,10 +363,22 @@
     const failed = gone.failed || new Set(); // files an earlier import could never bring in
     const skipped = new Set(); // those left out this time, each counted once
     const byKey = filtered.byKey || new Map();
-    const res = { posts: [], topUp: [], already: 0, removed: 0, media: [], mediaAlready: 0, mediaRemoved: 0, mediaFailed: 0, files: new Map(), postDays: new Set(), mediaDays: new Set() };
+    const res = { posts: [], topUp: [], already: 0, removed: 0, media: [], mediaAlready: 0, mediaRemoved: 0, mediaFailed: 0, mediaAbsent: 0, files: new Map(), postDays: new Set(), mediaDays: new Set() };
+    // A file the backup names but the chosen folder doesn't hold (only some parts of a download chosen,
+    // or an unzip cut short): left out this time and counted, never remembered, so choosing the whole
+    // backup later brings it in.
+    const absent = new Set();
+    const here = (k) => {
+      const m = byKey.get(k);
+      if (m && !m.path) {
+        absent.add(k);
+        return false;
+      }
+      return true;
+    };
     const need = (k) => {
       const m = byKey.get(k);
-      if (m && !res.files.has(m.key)) res.files.set(m.key, m);
+      if (m && m.path && !res.files.has(m.key)) res.files.set(m.key, m);
     };
     const keysIn = (ev, id) => keysOf([...(ev.photos || []), ...(ev.videos || [])].find((y) => y.id === id));
     for (let p of filtered.posts) {
@@ -380,13 +396,13 @@
       const hit = (ex.posts.get(p.key) || []).find((h) => Math.abs(dayNum(h.post.time || h.ev.start) - dayNum(p.day)) <= 1);
       if (!hit) {
         res.posts.push(p);
-        p.media.forEach(need);
+        p.media.forEach((k) => here(k) && need(k));
         res.postDays.add(p.day);
         continue;
       }
       res.already++;
       const have = new Set([...(hit.post.photos || []), ...(hit.post.videos || [])].flatMap((id) => keysIn(hit.ev, id)));
-      const missing = p.media.filter((k) => !have.has(k));
+      const missing = p.media.filter((k) => !have.has(k) && here(k));
       // A post from an earlier import that has no link to its page yet gains it.
       const url = !hit.post.url ? postUrl(p.url) : '';
       if (missing.length || url) {
@@ -408,11 +424,13 @@
         skipped.add(m.key);
         continue;
       }
+      if (!here(m.key)) continue;
       res.media.push(m);
       need(m.key);
       res.mediaDays.add(m.day);
     }
     res.mediaFailed = skipped.size;
+    res.mediaAbsent = absent.size;
     const files = [...res.files.values()];
     res.memories = res.postDays.size + res.mediaDays.size;
     res.photos = files.filter((m) => m.type !== 'video').length;
@@ -523,9 +541,10 @@
         if (s.kind === 'video') await storeVideo(m, raw, s, at);
         else if (s.kind !== 'photo') {
           // Nothing LifeLine can show. A video in another container (FLV…) counts as "can't be played".
+          // A file gone since the backup was read is a failure, but isn't remembered.
           if (raw && m.type === 'video') out.videos.unplayable++;
           else out[kind].failed++;
-          out.never.push(m.key);
+          if (raw) out.never.push(m.key);
         } else if (o.photos) {
           // Too big for LifeLine: skipped before it is read into memory to be hashed.
           if (raw.size > MAX_PHOTO) {
@@ -641,7 +660,7 @@
   // ctx: { uid(), now() }. Returns what was made; data is changed in place.
   function build(data, filtered, stored, opts, ctx) {
     const o = options(opts);
-    const ex = index(data.events, data.removedImports);
+    const ex = index(data.events, data.removedImports, o.version);
     const p = plan(filtered, ex);
     const byKey = filtered.byKey || new Map();
     const now = ctx.now();
@@ -649,7 +668,7 @@
     const touched = new Map(); // memory → its words and title before this import changed it
     const before = new Map(); // the same, for memories this import may change (taken before it does)
 
-    const layerFor = (part, holds) => {
+    const layerFor = (part) => {
       const counts = new Map();
       for (const ev of data.events) if (ev.source && ev.source.part === part) counts.set(ev.layerId, (counts.get(ev.layerId) || 0) + 1);
       let best = null;
@@ -699,7 +718,7 @@
       postsByDay.get(post.day).push(post);
     }
     if (postsByDay.size) {
-      const layer = layerFor('posts', postsByDay.size);
+      const layer = layerFor('posts');
       res.layerIds.posts = layer.id;
       for (const [day, list] of postsByDay) {
         const ev = homeOf('posts', day, layer);
@@ -744,7 +763,7 @@
       mediaByDay.get(m.day).push(m);
     }
     if (mediaByDay.size) {
-      const layer = layerFor('media', mediaByDay.size);
+      const layer = layerFor('media');
       res.layerIds.media = layer.id;
       for (const [day, list] of mediaByDay) {
         const ev = homeOf('media', day, layer);

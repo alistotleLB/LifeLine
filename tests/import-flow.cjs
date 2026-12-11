@@ -404,7 +404,8 @@ async function part2(browser) {
     const r = await run({ categories: 'all' });
     expect(r.ok, `the import failed: ${r.reason}`);
     expect(r.posts.added === 16 && r.made.postDays === 13 && r.made.mediaDays === 7, `expected 16 posts on 13 days and 7 photos days, got ${r.posts.added} posts, ${r.made.postDays} and ${r.made.mediaDays} days`);
-    expect(r.photos.failed === 1 && r.videos.unplayable === 1 && r.photos.copied === 6 && r.videos.copied === 2, `the files: ${JSON.stringify({ photos: r.photos, videos: r.videos })}`);
+    // The photo the backup names but doesn't hold is left out and counted (absent), never tried as a failure.
+    expect(r.photos.failed === 0 && r.photos.absent === 1 && r.videos.unplayable === 1 && r.photos.copied === 6 && r.videos.copied === 2, `the files: ${JSON.stringify({ photos: r.photos, videos: r.videos })}`);
     const files = photosIn(dir);
     expect(files.length === 16, `expected 16 files in photos/ (6 photos and their thumbnails, 2 videos and their posters), found ${files.length}: ${files.join(', ')}`);
     expect(files.some((n) => /^fb[0-9a-f]{22}\.png$/.test(n)) && files.filter((n) => /\.mp4$/.test(n)).length === 2 && !files.some((n) => /\.tmp$/.test(n)), `the extensionless PNG and MP4 were not stored with their right extensions: ${files.join(', ')}`);
