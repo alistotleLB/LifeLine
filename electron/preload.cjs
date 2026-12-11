@@ -1,5 +1,5 @@
 'use strict';
-// The only bridge between the page and the desktop app: updates, backups and the memories folder.
+// The only bridge between the page and the desktop app: updates, backups, snapshot pictures and the memories folder.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lifelineDesktop', {
@@ -21,12 +21,22 @@ contextBridge.exposeInMainWorld('lifelineDesktop', {
     ipcRenderer.send('update-later');
   },
   setAutoDownload: (on) => ipcRenderer.invoke('update-set-auto', !!on),
-  // The last backup file: { last: { at, path, folder, sameDrive } | null, failed: { at, folder } | null }
+  // The last backup file: { last: { at, path, folder, sameDrive } | null, failed: { at, folder } | null,
+  //   done: { outcome: 'completed' | 'cancelled' | 'failed', folder, url } | null (how the backup that just ended went) }
   backup: {
     get: () => ipcRenderer.invoke('backup-get'),
     show: () => ipcRenderer.invoke('backup-show'),
+    // The Open window for Restore from backup…: { token, name, modified } | { canceled } | { error }
+    pickRestore: () => ipcRenderer.invoke('backup-pick-restore'),
     onState(cb) {
       ipcRenderer.on('backup-state', (_e, state) => cb(state));
+    },
+  },
+  // A snapshot picture saved from "Save picture…": { outcome: 'completed', folder } | { outcome: 'failed' }
+  snapshot: {
+    show: () => ipcRenderer.invoke('snapshot-show'),
+    onState(cb) {
+      ipcRenderer.on('snapshot-state', (_e, state) => cb(state));
     },
   },
   // Where memories are saved: { dataDir, custom, defaultDir, missing }

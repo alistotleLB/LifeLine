@@ -4,8 +4,8 @@
  *
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
- *                                    add, drag, undokeys, unsaved, keyboard, focus, backup, reader, media,
- *                                    import, daysheet, desktop)
+ *                                    add, dates, drag, undokeys, unsaved, keyboard, view, focus, search, startover, backup,
+ *                                    reader, media, import, daysheet, desktop, dblclick, card, photoimport)
  *   node tests/import-reader.cjs     the Facebook reader, the media server and the import also run alone
  *   node tests/server-media.cjs      (import-flow.cjs --alone skips the part that needs the fixture)
  *   node tests/import-flow.cjs
@@ -40,6 +40,21 @@ function expect(cond, msg) {
 async function syntax() {
   for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'electron/storage.cjs', 'public/app.js', 'public/fbimport.js', 'public/import.js', 'public/platforms.js', 'scripts/publish.cjs', 'tools/make-fb-fixture.cjs', 'tests/browser.cjs', 'tests/edge.cjs', 'tests/import-reader.cjs', 'tests/server-media.cjs', 'tests/import-flow.cjs', 'tests/day-sheet.cjs', 'tools/screenshot-shots.cjs']) {
     execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
+  }
+  // Two functions with the same name in one scope pass --check, but the later one silently replaces the
+  // earlier one everywhere: 1.7.0 shipped with every memory's date reading "Invalid Date at Invalid Date"
+  // because a new whenText(ms) for Settings replaced the timeline's whenText(ev). Check each file's
+  // shared scope: the top level, or two spaces in for the page scripts, which are one big function.
+  const scopes = [['public/app.js', '  '], ['public/flags.js', '  '], ['server.js', ''], ['electron/main.cjs', ''], ['electron/storage.cjs', ''], ['electron/quiet.cjs', '']];
+  for (const [f, indent] of scopes) {
+    const seen = new Map();
+    fs.readFileSync(path.join(ROOT, f), 'utf8').split(/\r?\n/).forEach((line, i) => {
+      const m = line.match(/^([ \t]*)(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/);
+      if (!m || m[1] !== indent) return;
+      expect(!seen.has(m[2]), `${f}: function ${m[2]} is declared twice (lines ${seen.get(m[2])} and ${i + 1}), so the second one silently replaces the first`);
+      seen.set(m[2], i + 1);
+    });
+    expect(seen.size > 2, `${f}: found no functions at its top level, so the duplicate check is looking in the wrong place`);
   }
 }
 
@@ -266,6 +281,16 @@ async function missing() {
   expect(r2.checks && r2.checks.dataDir && path.resolve(r2.checks.dataDir) === path.resolve(gone), `after the folder came back, LifeLine opened ${r2.checks && r2.checks.dataDir}`);
 }
 
+// Snapshot → Save picture… in the desktop app: the file is saved and the toast says where, with Show.
+function desktopSnapshot(sn, pictures) {
+  sn = sn || {};
+  const pngs = fs.readdirSync(pictures).filter((f) => /^LifeLine snapshot .*\.png$/.test(f));
+  expect(sn.label === 'Save picture…', `Snapshot button: "${sn.label}"`);
+  expect(pngs.length === 1 && fs.statSync(path.join(pictures, pngs[0])).size > 1000, `snapshot file: ${pngs.join(', ') || 'none'}`);
+  expect(sn.last && path.resolve(sn.last) === path.resolve(pictures, pngs[0] || ''), `snapshot path main recorded: ${sn.last}`);
+  expect(/^Picture saved in .*Pictures\s*Show$/.test(sn.toast || ''), `snapshot toast: "${sn.toast}"`);
+}
+
 async function desktop() {
   const electronExe = require('electron'); // path to the dev Electron binary
   const appPath = BUILT ? path.join(ROOT, 'release', 'win-unpacked', 'resources', 'app.asar') : ROOT;
@@ -280,14 +305,17 @@ async function desktop() {
   // Settings → Back up now saves here (instead of opening the Save window).
   const backups = path.join(dir, 'Backups');
   fs.mkdirSync(backups);
+  // Snapshot → Save picture… saves here (instead of opening the Save window).
+  const pictures = path.join(dir, 'Pictures');
+  fs.mkdirSync(pictures);
   const realConfig = path.join(process.env.APPDATA || '', 'LifeLine', 'folder.json');
   const realConfigBefore = fs.existsSync(realConfig) ? fs.readFileSync(realConfig, 'utf8') : null;
   // A timeline last opened in 1.0.0, so this version's What's new should open by itself.
   fs.mkdirSync(path.join(dir, 'data'));
-  fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [] }));
+  fs.writeFileSync(path.join(dir, 'data', 'lifeline.json'), JSON.stringify({ version: 2, updatedAt: 'seed', settings: { seenVersion: '1.0.0' }, layers: [{ id: 'l1', name: 'Home', color: '#e8892d', kind: 'period' }], events: [{ id: 'seed1', layerId: 'l1', title: 'First flat', start: '2001-05-01', end: '2004-09-01' }] }));
   const fg = watchForeground(12);
   const child = spawn(electronExe, [appPath], {
-    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, LIFELINE_TEST_BACKUP_TO: backups, ELECTRON_ENABLE_LOGGING: '' },
+    env: { ...process.env, LIFELINE_TEST_QUIET: '1', LIFELINE_DATA_DIR: path.join(dir, 'data'), LIFELINE_TEST_REPORT: report, LIFELINE_TEST_PICK: picked, LIFELINE_TEST_BACKUP_TO: backups, LIFELINE_TEST_SNAPSHOT_TO: pictures, ELECTRON_ENABLE_LOGGING: '' },
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -323,10 +351,35 @@ async function desktop() {
   expect(st.update && st.update.includes(`LifeLine ${VERSION} is up to date`) && /Checked 5 minutes ago/.test(st.update) && /Check for updates/.test(st.update), `Settings, updates: "${st.update}"`);
   expect(/No backup yet/.test(st.backupBefore || '') && /Back up now/.test(st.backupBefore), `Settings, backup before: "${st.backupBefore}"`);
   expect(/Last backup: today at/.test(st.backupAfter || '') && (st.backupAfter || '').includes('Backups'), `Settings, backup after: "${st.backupAfter}"`);
-  const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup .*\.zip$/.test(f));
+  expect(/All changes saved .*Last backup: today at/.test(st.pillTitle || ''), `the Saved chip's tooltip after a backup: "${st.pillTitle}"`);
+  const zips = fs.readdirSync(backups).filter((f) => /^LifeLine backup \d{4}-\d\d-\d\d \d\d\.\d\d\.zip$/.test(f));
   expect(zips.length === 1 && st.backupFile && path.resolve(st.backupFile.path) === path.resolve(backups, zips[0]), `backup file: ${zips.join(', ')} / backup.json ${JSON.stringify(st.backupFile)}`);
   expect(/Today’s backup wasn’t made/.test(st.failed || '') && /Plug the drive in/.test(st.failed) && /Last good backup: today at/.test(st.failed) && /Try again/.test(st.failed), `Settings, failed backup: "${st.failed}"`);
+  // Start over erases only once its backup file is written (the Save window faked as Cancel, a failed save, a saved one).
+  const so = c.startOver || {};
+  const sc = so.cancelled || {}, sf = so.failed || {}, ss = so.saved || {};
+  expect(sc.ticked && sc.open && sc.kept && /No backup was saved/.test(sc.msg) && /Nothing was erased/.test(sc.msg) && sc.yes === 'Back up and erase', `Start over, Save window cancelled: ${JSON.stringify(sc)}`);
+  expect(sf.ticked && sf.open && sf.kept && /couldn’t be saved/.test(sf.msg) && /not-a-folder/.test(sf.msg) && /Plug the drive in, or pick another place/.test(sf.msg), `Start over, backup failed: ${JSON.stringify(sf)}`);
+  expect(ss.ticked && !ss.open && !ss.kept && /^Backup saved in .*Start over · Your timeline is empty again\s*Undo$/.test(ss.toast) && !/Downloads/.test(ss.toast), `Start over, backup saved: ${JSON.stringify(ss)}`);
+  const soZips = fs.existsSync(path.join(backups, 'Start over')) ? fs.readdirSync(path.join(backups, 'Start over')).filter((f) => /^LifeLine backup .*\.zip$/.test(f)) : [];
+  expect(soZips.length === 1 && zipEntries(fs.readFileSync(path.join(backups, 'Start over', soZips[0]))).some((e) => e.startsWith('lifeline.json ')), `Start over's backup file: ${soZips.join(', ') || 'none'}`);
+  expect(so.undo && so.undo.clicked && so.undo.kept, `Undo after Start over: ${JSON.stringify(so.undo)}`);
+  desktopSnapshot(c.snapshot, pictures);
+  const rs = c.restore || {};
+  const lastBackupDir = fs.existsSync(path.join(backups, 'Start over')) ? path.join(backups, 'Start over') : backups; // Start over saved the last backup there
+  expect(rs.cancelAskedIn && path.resolve(rs.cancelAskedIn) === path.resolve(lastBackupDir), `Restore from backup: the Open window started in "${rs.cancelAskedIn}", not the last backup's folder`);
+  expect(rs.afterCancel && !rs.afterCancel.modalOpen && !rs.afterCancel.toast, `Restore from backup, cancelled: ${JSON.stringify(rs.afterCancel)}`);
+  expect(rs.askedIn && path.resolve(rs.askedIn) === path.resolve(lastBackupDir), `Restore from backup: asked in "${rs.askedIn}"`);
+  expect(/Replace your timeline with this backup\?/.test(rs.confirm || '') && /Saved [^.]*\d{4}\./.test(rs.confirm) && /You can undo right after/.test(rs.confirm), `Restore from backup, confirm: "${rs.confirm}"`);
+  expect(/Backup restored/.test(rs.done || '') && /Undo/.test(rs.done) && rs.saved, `Restore from backup, after Replace: "${rs.done}"`);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
+  // A download that fails after "Update now": the dialog says so, "Update available" stays, Settings
+  // doesn't say "Couldn't check", and keyboard focus stays on the update buttons.
+  const uf = c.updateFailed || {};
+  expect(c.updateFocus === 'Update later', `keyboard focus after "Update now" greyed out: ${c.updateFocus}`);
+  expect(/The download didn’t finish/.test(uf.dialog || '') && /Try again/.test(uf.dialog) && uf.button, `the update dialog after a failed download: ${JSON.stringify(uf)}`);
+  expect(/The download didn’t finish/.test(uf.settings || '') && !/Couldn’t check/.test(uf.settings) && /Try again/.test(uf.settings), `Settings after a failed download: "${uf.settings}"`);
+  expect(uf.focusAfterRedraw === 'now', `keyboard focus after Settings redrew its updates: ${uf.focusAfterRedraw}`);
   const a = c.autoDownload || {};
   expect(a.shown && a.before === true && a.after === false && a.stateAfter === false, `Download updates automatically: ${JSON.stringify(a)}`);
   expect(a.file && a.file.autoDownload === false && a.fileBack && a.fileBack.autoDownload === true, `updates.json: ${JSON.stringify(a)}`);
@@ -455,6 +508,7 @@ async function tour() {
       await b.waitFor(`!document.querySelector('form.ev-form')`, 4000).catch(() => { throw new Error('the memory form did not close after Done'); });
       await atStep(b, 'memory', 'tour-5-memory');
       expect(await b.ev(`document.querySelector('#tourCard .tour-body').textContent.includes(${JSON.stringify(TITLE)})`), 'the memory step does not show the title that was typed');
+      expect(await b.ev(`document.querySelector('#tourCard .tour-body').textContent.includes('Next time, click straight on a layer at the year you want.')`), 'the memory step does not teach clicking on a layer');
       expect(await b.ev(`!!document.querySelector('#lanes [data-ev]')`), 'no memory appears on the timeline');
       await next(b);
       await atStep(b, 'whole', 'tour-6-whole');
@@ -495,9 +549,9 @@ async function tour() {
       await atStep(b, 'title', 'tour-small-2-title');
       const covers = await b.ev(`(() => { const c = document.querySelector('#tourCard').getBoundingClientRect(); const i = document.querySelector('.ev-form [name="title"]').getBoundingClientRect(); return c.left < i.right && c.right > i.left && c.top < i.bottom && c.bottom > i.top; })()`);
       expect(!covers, 'in a small window the tour card covers the title box');
+      await tourEscInForm(b, { visibleStep, typeTitle, title: TITLE });
       await b.key('Escape');
       await tourHidden(b);
-      expect(await b.ev(`!!document.querySelector('form.ev-form')`), 'Esc closed the memory form as well as the tour');
       await waitSaved(b.dataDir, (d) => tourDone(d) === true, 'tourDone true after Esc');
       await b.reload();
       await browser.sleep(1200);
@@ -525,6 +579,28 @@ async function tour() {
       await b.close();
     }
   }
+}
+
+// Esc in the memory form during the tour closes only the form, as a click outside does: with nothing typed
+// the tour goes back to "click Add memory"; with a title typed the memory is kept (once) and the tour shows it.
+// Called from tour() with the form open, empty, at the title step.
+async function tourEscInForm(b, { visibleStep, typeTitle, title }) {
+  const browser = require('./browser.cjs');
+  const count = `__lifelineUndo.data().events.filter((e) => e.title === ${JSON.stringify(title)}).length`;
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('form.ev-form')`, 3000).catch(() => { throw new Error('Esc in the memory form during the tour did not close the form'); });
+  await visibleStep(b, 'add');
+  expect(await b.ev(`window.__lifelineTour.step === 'add'`), 'Esc in the empty memory form ended the whole tour');
+  expect((await b.ev(count)) === 0, 'Esc in the empty memory form saved a memory');
+  // Again, with a title typed: the memory is kept and the tour moves on to it, not back to a new form.
+  await b.click('#addBtn');
+  await visibleStep(b, 'title');
+  await typeTitle(b);
+  await browser.sleep(700); // typing saves after a short pause
+  await b.key('Escape');
+  await b.waitFor(`!document.querySelector('form.ev-form')`, 3000).catch(() => { throw new Error('Esc in the memory form during the tour did not close the form'); });
+  await visibleStep(b, 'memory');
+  expect((await b.ev(count)) === 1, 'Esc in the memory form during the tour lost what was typed, or saved it twice');
 }
 
 // ---------- safety: files that are odd, broken or crafted to attack ----------
@@ -869,7 +945,36 @@ async function addFlow() {
     await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000);
     await b.click('.ev-form [name="title"]');
     await b.type('Learned to sail');
+    // The Layer buttons: a radio group with one chosen, one tab stop, 3 per row and no Country button.
+    const lp = `(() => { const g = document.querySelector('.ev-form .layer-pick'); const bs = g ? [...g.querySelectorAll('[role="radio"]')] : []; const r = bs.map((x) => x.getBoundingClientRect()); return { role: g && g.getAttribute('role'), label: g && g.getAttribute('aria-label'), ids: bs.map((x) => x.dataset.layerPick), on: bs.filter((x) => x.getAttribute('aria-checked') === 'true').map((x) => x.dataset.layerPick), tabs: bs.filter((x) => x.tabIndex === 0).map((x) => x.dataset.layerPick), row1: r.length > 3 && Math.abs(r[0].top - r[2].top) < 1 && r[3].top > r[0].bottom, h: r[0] && Math.round(r[0].height), layer: document.querySelector('.ev-form [name="layer"]').value, kind: document.querySelector('.ev-form').dataset.kind, focus: (document.activeElement && document.activeElement.dataset.layerPick) || null }; })()`;
+    let st = await b.ev(lp);
+    expect(st.role === 'radiogroup' && st.label === 'Layer' && st.ids.length === 7 && !st.ids.includes('l_countries'), `the Layer buttons are not a 7-button radio group without Countries: ${JSON.stringify(st)}`);
+    expect(st.on.length === 1 && st.on[0] === st.layer && st.tabs.length === 1 && st.tabs[0] === st.layer, `not exactly one Layer button is chosen and tabbable: ${JSON.stringify(st)}`);
+    expect(st.row1 && st.h >= 30 && st.h <= 34, `the Layer buttons are not 3 to a row and about 32 px high: ${JSON.stringify(st)}`);
+    // The hidden "layer" box still works with a 'change' event, and the buttons follow it.
     await b.ev(`(() => { const s = document.querySelector('.ev-form [name="layer"]'); s.value = 'l_hobby'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    st = await b.ev(lp);
+    expect(st.on.join() === 'l_hobby' && st.kind === 'moment', `setting the layer box to Hobbies left ${JSON.stringify(st)}`);
+    // A click picks a layer, and a new memory's kind follows it.
+    await b.click('.ev-form [data-layer-pick="l_travel"]');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_travel' && st.on.join() === 'l_travel' && st.kind === 'period' && st.focus === 'l_travel', `clicking Travel left ${JSON.stringify(st)}`);
+    // Arrow keys move and pick; a first letter picks the next layer with that letter, and no app shortcut fires.
+    await b.key('ArrowRight');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_hobby' && st.focus === 'l_hobby' && st.tabs.join() === 'l_hobby' && st.kind === 'moment', `→ from Travel left ${JSON.stringify(st)}`);
+    // The chosen button keeps the layer's own color (Hobbies is a light one), and its name reads on it at 4.5:1.
+    await new Promise((r) => setTimeout(r, 250)); // past the color transition
+    const fill = await b.ev(`(() => { const x = document.querySelector('.ev-form [data-layer-pick="l_hobby"]'); const rgb = (c) => c.match(/\\d+/g).slice(0, 3).map(Number); const lum = (c) => { const [r, g, bl] = rgb(c).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; }; const cs = getComputedStyle(x); const a = lum(cs.backgroundColor); const t = lum(cs.color); const hex = '#' + rgb(cs.backgroundColor).map((v) => v.toString(16).padStart(2, '0')).join(''); return { hex, color: __lifelineUndo.data().layers.find((l) => l.id === 'l_hobby').color, ratio: Math.round(((Math.max(a, t) + 0.05) / (Math.min(a, t) + 0.05)) * 100) / 100 }; })()`);
+    expect(fill.hex === fill.color.toLowerCase() && fill.ratio >= 4.5, `the chosen Hobbies button is not in the layer's own color with readable text: ${JSON.stringify(fill)}`);
+    await b.key('ArrowLeft');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_travel' && st.focus === 'l_travel', `← from Hobbies left ${JSON.stringify(st)}`);
+    await b.key('h');
+    st = await b.ev(lp);
+    expect(st.layer === 'l_hobby' && st.focus === 'l_hobby' && (await b.ev(`document.querySelectorAll('#popover form.ev-form').length`)) === 1, `typing "h" on Travel left ${JSON.stringify(st)}`);
+    // Switching to a moment reshapes the form; let it settle before clicking into the date, as a person would.
+    await new Promise((r) => setTimeout(r, 400));
     await b.click('.ev-form .yr');
     await b.type('2015');
     await b.click('.ev-form button[type="submit"]');
@@ -881,6 +986,305 @@ async function addFlow() {
     expect(await b.ev(`!!document.querySelector('#lanes [data-ev="${ev.id}"]')`), 'the new memory does not appear on the timeline');
     expect(await b.ev(`document.querySelector('#savePill').classList.contains('saved')`), 'the save pill does not say Saved');
   });
+  await addFormSteady();
+}
+
+// The New memory form: Add memory always starts on Events as a moment, the kind follows the layer,
+// the "Saved as a moment for now" note waits until Until is left empty, the form never runs past the
+// window (Done stays reachable with More details open), Done says where the memory went, the Layer
+// list answers type-ahead, and an undated memory opens with the cursor in its Year box.
+async function addFormSteady() {
+  const browser = require('./browser.cjs');
+  const events = (d) => d.layers.push({ id: 'l_events', name: 'Events', icon: '⭐', color: '#e2a614', kind: 'moment' });
+  await withDemo('addform', async (b) => {
+    await b.setSize(1384, 861);
+    await browser.sleep(300);
+    const formState = `(() => { const f = document.querySelector('#popover form.ev-form'); return f && { layer: f.querySelector('[name="layer"]').value, kind: f.dataset.kind }; })()`;
+    const openAdd = async () => {
+      await b.click('#addBtn');
+      await b.waitFor(`document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('"Add" did not open the memory form'); });
+      await browser.sleep(200);
+    };
+    const setLayer = (id) => b.ev(`(() => { const s = document.querySelector('.ev-form [name="layer"]'); s.value = '${id}'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    await openAdd();
+    let st = await b.ev(formState);
+    expect(st.layer === 'l_events' && st.kind === 'moment', `Add memory opened on ${JSON.stringify(st)}, not Events as a moment`);
+    const names = await b.ev(`[...document.querySelectorAll('.ev-form [data-layer-pick]')].map((o) => [o.title, o.dataset.layerPick])`);
+    const d0 = await b.ev(`__lifelineUndo.data().layers.map((l) => [l.id, l.name])`);
+    const bad = names.filter(([t, v]) => { const l = d0.find((x) => x[0] === v); return !l || t !== l[1]; });
+    expect(names.length && !bad.length, `Layer buttons whose title isn't the layer's name: ${bad.map((x) => x[0]).join(' / ')}`);
+    const top0 = await b.ev(`document.querySelector('#popover').getBoundingClientRect().top`);
+    // The kind follows the layer while she hasn't picked one.
+    await setLayer('l_home');
+    st = await b.ev(formState);
+    expect(st.kind === 'period', `switching a new memory to Home left it as a ${st.kind}`);
+    await b.click('.ev-form [name="title"]');
+    await b.type('Moved to the coast');
+    await b.click('.ev-form [name="sy"]');
+    await b.type('2010');
+    await browser.sleep(900); // typing saves after a short pause
+    expect(await b.ev(`document.querySelector('.ev-form [data-note]').hidden`), 'the "Saved as a moment for now" note showed before the Until row was reached');
+    await setLayer('l_events');
+    expect((await b.ev(formState)).kind === 'moment', 'switching back to Events did not make it a moment again');
+    await setLayer('l_home');
+    expect((await b.ev(formState)).kind === 'period', 'switching to Home again did not make it a period');
+    await b.click('.ev-form [name="ey"]');
+    await browser.sleep(200);
+    expect(await b.ev(`document.querySelector('.ev-form [data-note]').hidden`), 'the "Saved as a moment for now" note showed while the Until row was in use');
+    await b.click('.ev-form [name="notes"]');
+    await browser.sleep(300);
+    expect(await b.ev(`!document.querySelector('.ev-form [data-note]').hidden`), 'leaving Until empty did not say it was saved as a moment for now');
+    // More details open: the form keeps its top edge and Done is fully inside the window.
+    // (With the Layer buttons the form can be taller than the window, so scroll it clear of the Done row first, as she would.)
+    await b.ev(`document.querySelector('.ev-form .more-details > summary').scrollIntoView({ block: 'center' }), 1`);
+    await b.click('.ev-form .more-details > summary');
+    await browser.sleep(400);
+    const fit = await b.ev(`(() => { const p = document.querySelector('#popover').getBoundingClientRect(); const d = document.querySelector('.ev-form button[type="submit"]').getBoundingClientRect(); return { open: document.querySelector('.ev-form .more-details').open, top: p.top, bottom: p.bottom, dTop: d.top, dBottom: d.bottom, vh: innerHeight }; })()`);
+    expect(fit.open, 'More details did not open');
+    expect(Math.abs(fit.top - top0) < 1, `the form moved from ${top0} to ${fit.top} while filling it in`);
+    expect(fit.bottom <= fit.vh && fit.dTop >= 0 && fit.dBottom <= fit.vh, `with More details open, Done is not inside the window: ${JSON.stringify(fit)}`);
+    await b.click('.ev-form button[type="submit"]');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 4000).catch(() => { throw new Error('the memory form did not close after Done'); });
+    await browser.sleep(200);
+    const said = await toastText(b);
+    expect(said.includes('Added “Moved to the coast” to Home') && /Undo$|Show me$/.test(said), `after Done the message said "${said}"`);
+    // A message's Undo must never take back a later change: a new step takes an Undo message away.
+    await b.ev(`(() => { const t = document.querySelector('#toast'); t.innerHTML = ''; return 1; })()`);
+    await b.ev(`__lifelineUndo.undo(), 1`);
+    await browser.sleep(100);
+    await b.ev(`__lifelineUndo.redo(), 1`); // "Redid …" with Undo, and the memory is back
+    await browser.sleep(150);
+    const redoShown = await toastText(b);
+    await b.ev(`__lifelineUndo.change((d) => { d.events[0].title += ' (renamed)'; }, 'Rename'), 1`);
+    await browser.sleep(150);
+    const afterChange = await b.ev(`(() => { const t = document.querySelector('#toast'); return t.hidden ? '' : t.textContent; })()`);
+    expect(/Undo$/.test(redoShown) && !/Redo|Undo/.test(afterChange), `an Undo message stayed after a new change: "${redoShown}" then "${afterChange}"`);
+    await b.ev(`__lifelineUndo.undo(), 1`); // take the rename back so the rest of the check starts as before
+    // Adding to Home does not change where the next Add memory starts.
+    await openAdd();
+    st = await b.ev(formState);
+    expect(st.layer === 'l_events' && st.kind === 'moment', `after adding to Home, Add memory opened on ${JSON.stringify(st)}`);
+    // An undated memory goes to Unplaced; opening it there puts the cursor in its Year box.
+    await b.click('.ev-form [name="title"]');
+    await b.type('A day at the fair');
+    await b.click('.ev-form button[type="submit"]');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 4000);
+    await browser.sleep(200);
+    await b.click('#unplacedBtn');
+    await b.waitFor(`document.querySelector('#popover .lens-pop [data-id]')`, 3000).catch(() => { throw new Error('the Unplaced list did not open'); });
+    const id = await b.ev(`__lifelineUndo.data().events.find((e) => e.title === 'A day at the fair').id`);
+    await b.click(`#popover [data-id="${id}"] button`);
+    await b.waitFor(`document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Add date did not open the memory'); });
+    expect(await b.ev(`document.activeElement && document.activeElement.name === 'sy'`), 'Add date did not put the cursor in the Year box');
+    await b.key('Escape');
+    await b.waitFor(`!document.querySelector('#popover form.ev-form')`, 3000);
+    await addFormFitsAfterRender(b);
+  }, { tweak: events });
+}
+
+// A memory with many links opened (menu → Edit) low in the window: the form is placed after its links are drawn,
+// so it moves up and shows all of itself instead of keeping the top it had before they were drawn.
+async function addFormFitsAfterRender(b) {
+  const browser = require('./browser.cjs');
+  // A tall window, so the whole form fits once it is placed with its links.
+  await b.setSize(1384, 1800);
+  await browser.sleep(400);
+  // The lowest memory on screen gets three links (they live under More details, which then opens by itself).
+  const low = await b.ev(`(() => { const els = [...document.querySelectorAll('#lanes [data-ev]')].map((el) => ({ id: el.dataset.ev, r: el.getBoundingClientRect() })).filter((x) => x.r.width > 6 && x.r.height > 4 && x.r.top > 0 && x.r.bottom < innerHeight && x.r.left > 0 && x.r.right < innerWidth); els.sort((p, q) => q.r.bottom - p.r.bottom); const x = els[0]; return x && { id: x.id, x: x.r.left + Math.min(x.r.width / 2, 20), y: x.r.top + x.r.height / 2 }; })()`);
+  expect(low, 'no memory is on screen to open');
+  await b.ev(`__lifelineUndo.change((d) => { d.events.find((e) => e.id === ${JSON.stringify(low.id)}).links = Array.from({ length: 3 }, (_, i) => ({ url: 'https://example.com/page' + i, label: 'Example page ' + i })); }, 'Test links')`);
+  await browser.sleep(300);
+  // Right-click it and choose Edit: the form opens anchored where the menu was asked for.
+  await b.ev(`document.querySelector('#lanes [data-ev="${low.id}"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${low.x}, clientY: ${low.y} }))`);
+  await b.waitFor(`!document.querySelector('#ctxMenu').hidden`, 3000).catch(() => { throw new Error('right-click did not open the memory menu'); });
+  await b.ev(`[...document.querySelectorAll('#ctxMenu button')].find((x) => /^Edit/.test(x.textContent.trim())).click()`);
+  await b.waitFor(`document.querySelector('#popover form.ev-form')`, 3000).catch(() => { throw new Error('Edit in the memory menu did not open the memory form'); });
+  await browser.sleep(400);
+  const fit = await b.ev(`(() => { const p = document.querySelector('#popover'); const r = p.getBoundingClientRect(); return { y: ${low.y}, top: r.top, bottom: r.bottom, vh: innerHeight, scroll: p.scrollHeight - p.clientHeight, links: document.querySelectorAll('.ev-form .link-list li').length }; })()`);
+  expect(fit.links === 3, `the form shows ${fit.links} links, not 3`);
+  expect(fit.scroll <= 1, `the form kept a top edge from before its links were drawn and scrolls by ${fit.scroll}px with room above it: ${JSON.stringify(fit)}`);
+  expect(fit.bottom <= fit.vh, `the form runs past the window: ${JSON.stringify(fit)}`);
+  await b.key('Escape');
+}
+
+// Every memory shows its own dates: in what the timeline says about each memory, and on its card.
+async function datesCheck() {
+  await withDemo('dates', async (b) => {
+    const broken = await b.ev(`(() => {
+      const said = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label'));
+      const text = [document.body.innerText, document.querySelector('#lanes').textContent, ...said].join(' | ');
+      const m = text.match(/.{0,50}(Invalid Date|NaN).{0,20}/);
+      return m ? m[0] : '';
+    })()`);
+    expect(!broken, `the timeline shows a broken date: "${broken}"`);
+    const labels = await b.ev(`(() => {
+      const d = __lifelineUndo.data();
+      const els = [...document.querySelectorAll('#lanes [data-ev][aria-label]')];
+      const wrong = els.filter((el) => {
+        const e = d.events.find((x) => x.id === el.dataset.ev);
+        return e && e.start && !el.getAttribute('aria-label').includes(String(e.start).slice(0, 4));
+      }).map((el) => el.getAttribute('aria-label'));
+      return { n: els.length, wrong };
+    })()`);
+    expect(labels.n > 5, `only ${labels.n} memories on the timeline have a spoken label`);
+    expect(!labels.wrong.length, `memories whose label doesn't name the year they started: ${labels.wrong.slice(0, 3).join(' / ')}`);
+    // The card of a memory that lasted a while says when it started and ended.
+    const bar = await wideBar(b);
+    await b.click({ x: bar.x, y: bar.y });
+    await b.waitFor(`document.querySelector('.card-when')`, 4000).catch(() => { throw new Error('clicking a memory did not open its card'); });
+    const when = await b.ev(`document.querySelector('.card-when').textContent`);
+    const y1 = String(bar.start).slice(0, 4);
+    const y2 = String(bar.end).slice(0, 4);
+    expect(when.includes(y1) && when.includes(y2) && when.includes('–') && !/Invalid|NaN/.test(when), `the card of "${bar.title}" (${bar.start} to ${bar.end}) says "${when}"`);
+  });
+}
+
+// The memory card shows what's inside in its header: the note's first lines, the other photos and
+// "More ›". A memory with nothing to peek at keeps the plain card with its ⌄ button.
+async function cardCheck() {
+  const NOTE = 'We filled the garden with fairy lights and Grandma danced with every one of her grandchildren, then made a speech nobody will forget, and the little ones fell asleep on the cushions.';
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const PHOTOS = ['peekaa1', 'peekaa2', 'peekaa3', 'peekaa4', 'peekaa5', 'peekaa6'];
+  let plain = null;
+  const tweak = (d) => {
+    const e = d.events.find((x) => x.id === 'e65');
+    e.notes = NOTE;
+    e.noCover = true;
+    e.photos = ['peekaa1', 'peekaa2'].map((n, i) => ({ id: `pk${i}`, file: `${n}.png`, thumb: `${n}.thumb.png`, w: 1, h: 1 }));
+    // A photo-cover memory with 6 photos (its open-photo button makes the round buttons three tall),
+    // and a country (flag) card with a note and 2 photos.
+    const big = d.events.find((x) => x.id === 'e9');
+    big.notes = NOTE;
+    big.noCover = false;
+    big.photos = PHOTOS.map((n, i) => ({ id: `pc${i}`, file: `${n}.png`, thumb: `${n}.thumb.png`, w: 1, h: 1 }));
+    const uk = d.events.find((x) => x.id === 'e2');
+    uk.notes = 'Ten years of rain, friends for life, and the job that started everything. I still miss the Sunday markets.';
+    uk.noCover = true;
+    uk.photos = e.photos.map((p) => ({ ...p, id: `uk${p.id}` }));
+    // A memory with no note and no photos, on screen at the start.
+    plain = d.events.find((x) => !x.notes && !(x.photos || []).length && x.start && x.layerId !== 'l_countries' && x.id !== 'e65');
+    if (plain) plain.title = 'Plain memory for the card check';
+  };
+  await withDemo('card', async (b, dir) => {
+    fs.mkdirSync(path.join(dir, 'photos'), { recursive: true });
+    for (const n of PHOTOS) for (const f of [`${n}.png`, `${n}.thumb.png`]) fs.writeFileSync(path.join(dir, 'photos', f), PNG);
+    // Opens a memory's card with the keyboard (or from the search when its bar is off screen).
+    const openCard = async (id) => {
+      await b.ev(`(async () => {
+        if (!document.querySelector('#popover').hidden) document.querySelector('#popover [data-close]')?.click();
+        const bar = document.querySelector('#lanes [data-ev="${id}"]');
+        if (bar) { bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 1; }
+        const s = document.querySelector('#search');
+        s.focus(); s.value = __lifelineUndo.data().events.find((x) => x.id === '${id}').title.slice(0, 12);
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 500));
+        document.querySelector('#searchResults button[data-id="${id}"]').click();
+        return 1;
+      })()`);
+      await b.waitFor(`document.querySelector('#popover .ev-card')`, 4000).catch(() => { throw new Error(`the card of ${id} did not open`); });
+      await new Promise((r) => setTimeout(r, 300));
+    };
+    // What the header shows, and whether anything in it overlaps or runs out of the card.
+    const LOOK = `(() => {
+      const card = document.querySelector('#popover .ev-card');
+      const peek = card.querySelector('[data-peek]');
+      const shown = (el) => !!el && el.offsetParent !== null && !el.hidden;
+      const stage = card.querySelector('.card-stage');
+      const hero = card.querySelector('.card-hero');
+      const note = card.querySelector('.peek-note');
+      const rects = (el) => { const r = document.createRange(); r.selectNodeContents(el); return [...r.getClientRects()]; };
+      const words = [...card.querySelectorAll('.hero-text .card-layer, .hero-text h3, .hero-text .card-when')].flatMap(rects).concat([...card.querySelectorAll('.card-facts li, .peek-thumb, .peek-count, .peek-more')].filter(shown).map((li) => li.getBoundingClientRect()), note && shown(note) ? rects(note) : []);
+      const tools = [...card.querySelectorAll('.card-x, .hero-tools .hero-btn')].map((x) => x.getBoundingClientRect());
+      const hit = (a, c) => a.left < c.right && a.right > c.left && a.top < c.bottom && a.bottom > c.top;
+      const pr = shown(peek) ? peek.getBoundingClientRect() : null;
+      const textBottom = card.querySelector('.hero-text').getBoundingClientRect().bottom;
+      // The peek sits under the title block, or (when room is short) in the title's column beside the facts.
+      const beside = !!(peek && peek.closest('.hero-main'));
+      const facts = card.querySelector('.card-facts');
+      const fr = facts ? facts.getBoundingClientRect() : null;
+      const clash = pr && (beside ? !!fr && hit(pr, fr) : pr.top < textBottom - 1);
+      const spills = [...card.querySelectorAll('.peek-row, .peek-count')].some((el) => shown(el) && el.scrollWidth > el.clientWidth + 1);
+      return {
+        peek: shown(peek),
+        note: shown(note) ? note.textContent : '',
+        noteLines: shown(note) ? Math.round(note.clientHeight / parseFloat(getComputedStyle(note).lineHeight)) : 0,
+        thumbs: [...card.querySelectorAll('.peek-thumb')].filter(shown).length,
+        count: shown(card.querySelector('.peek-count')) ? card.querySelector('.peek-count').textContent : '',
+        more: shown(card.querySelector('.peek-more')),
+        arrow: shown(card.querySelector('.card-more')),
+        fits: hero.offsetHeight <= stage.clientHeight + 1,
+        beside,
+        overlap: words.some((w) => tools.some((t) => hit(w, t))) || !!clash || spills,
+      };
+    })()`;
+    await openCard('e65');
+    let s = await b.ev(LOOK);
+    expect(s.peek && s.note.startsWith('We filled the garden'), `a memory with a note does not show it in its card's header: ${JSON.stringify(s)}`);
+    expect(s.noteLines <= 2, `the note in the card's header runs past two lines: ${JSON.stringify(s)}`);
+    expect(s.thumbs === 2 && s.count === '2 photos', `a memory with 2 photos does not show them and their count in its header: ${JSON.stringify(s)}`);
+    expect(s.more && !s.arrow, `the card shows "More" ${s.more} and the ⌄ button ${s.arrow}`);
+    expect(s.fits && !s.overlap, `the card's header overlaps or overflows: ${JSON.stringify(s)}`);
+    // A thumbnail opens that photo in the viewer.
+    await b.click('#popover .peek-thumb:nth-of-type(2)');
+    await b.waitFor(`!document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('clicking a thumbnail in the card did not open the photo'); });
+    const cap = await b.ev(`document.querySelector('#lbCap').textContent`);
+    expect(/2 of 2/.test(cap), `the second thumbnail opened the wrong photo: "${cap}"`);
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Esc did not close the photo'); });
+    // By keyboard: Tab from the last round button reaches the first thumbnail, and Space opens it (a real
+    // button, so Enter does too; the test's key presses send no keypress, which Enter on a button needs).
+    if (await b.ev(`document.querySelector('#popover').hidden`)) await openCard('e65');
+    await b.ev(`[...document.querySelectorAll('#popover .hero-tools .hero-btn')].pop().focus()`);
+    await b.key('Tab');
+    expect(await b.ev(`document.activeElement.matches('#popover .peek-thumb')`), `Tab from the card's buttons does not reach the thumbnails: ${await b.ev('document.activeElement.className')}`);
+    await b.key(' ');
+    await b.waitFor(`!document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Space on a thumbnail in the card did not open the photo'); });
+    expect(/1 of 2/.test(await b.ev(`document.querySelector('#lbCap').textContent`)), 'Space on the first thumbnail opened the wrong photo');
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#lightbox').hidden`, 3000).catch(() => { throw new Error('Esc did not close the photo'); });
+    // "More" scrolls to the details.
+    if (await b.ev(`document.querySelector('#popover').hidden`)) await openCard('e65');
+    await b.click('#popover .peek-more');
+    await b.waitFor(`document.querySelector('#popover .card-stage').scrollTop > 40`, 3000).catch(() => { throw new Error('"More" in the card did not scroll to the details'); });
+    // No note and no photos: no peek, the card looks as before.
+    expect(plain, 'the demo life has no memory without a note to check');
+    await openCard(plain.id);
+    s = await b.ev(LOOK);
+    expect(!s.peek && !s.note && !s.thumbs && !s.more, `a memory without a note or photos shows a peek: ${JSON.stringify(s)}`);
+    expect(!(await b.ev(`document.querySelector('#popover .ev-card').classList.contains('has-peek')`)), 'a card without a peek has its fade moved');
+    // A photo-cover card (long title, three round buttons) and a flag card: still the note and, with or
+    // without thumbnails, the photo count, so the card always says it has photos.
+    await openCard('e9');
+    s = await b.ev(LOOK);
+    expect(s.fits && !s.overlap, `the photo-cover card's header overlaps or overflows: ${JSON.stringify(s)}`);
+    expect(s.peek && s.note && s.count === '5 more photos' && s.more, `the photo-cover card with 6 photos does not show its note, photo count and "More": ${JSON.stringify(s)}`);
+    // A long title: the peek gives way (thumbnails, then the note's second line, then all of it) and
+    // nothing overlaps.
+    await b.ev(`__lifelineUndo.change((d) => { d.events.find((x) => x.id === 'e9').title = 'Family flat in Surulere, with the balcony, the mango tree and the noisy neighbours'; })`);
+    await openCard('e9');
+    s = await b.ev(LOOK);
+    expect(s.fits && !s.overlap, `a card with a long title overlaps or overflows: ${JSON.stringify(s)}`);
+    expect(s.peek || s.arrow, `a card with a long title and no room for its peek has no way to the details: ${JSON.stringify(s)}`);
+    await openCard('e2');
+    s = await b.ev(LOOK);
+    expect(s.fits && !s.overlap, `the flag card's header overlaps or overflows: ${JSON.stringify(s)}`);
+    expect(s.peek && s.note && s.count === '2 photos', `the flag card does not show its note and photo count: ${JSON.stringify(s)}`);
+    expect(!s.more, `the flag card shows "More" with nothing more to see: ${JSON.stringify(s)}`);
+    // A small window, a narrow one and one under 500 px (the facts sit under the title): the header still
+    // fits, nothing overlaps, and the note and the photo count stay.
+    for (const [w, h] of [[1100, 700], [520, 700], [460, 700]]) {
+      await b.setSize(w, h);
+      await new Promise((r) => setTimeout(r, 400));
+      for (const id of ['e65', 'e9', 'e2']) {
+        await openCard(id);
+        s = await b.ev(LOOK);
+        // With no room for a peek the card is as it always was, with its ⌄ button (a very long title in
+        // a very narrow window may then scroll or reach the round buttons, as before the peek).
+        expect(s.peek ? s.fits && !s.overlap : s.arrow, `in a ${w}×${h} window the card of ${id} overlaps or overflows: ${JSON.stringify(s)}`);
+        if (id === 'e65') expect(s.peek && s.more && s.note && s.count, `in a ${w}×${h} window the card lost its note, photo count or "More": ${JSON.stringify(s)}`);
+      }
+    }
+  }, { tweak });
 }
 
 // Dragging a bar moves it in time; dragging its end changes only when it ended.
@@ -947,7 +1351,287 @@ async function undoKeys() {
     const count = (await b.ev('__lifelineUndo.steps()')).past;
     await b.key('z', { ctrl: true });
     expect((await b.ev('__lifelineUndo.steps()')).past === count, 'Ctrl+Z in the search box undid a timeline change');
+    await b.key('Escape');
+    await toastHold(b);
   });
+}
+
+// A message with Undo stays while the mouse is over it, and a plain message waits for it instead
+// of replacing it. The plain message here is the "Saved" chip's, which also says when the last backup was.
+async function toastHold(b) {
+  const bar = await wideBar(b);
+  await b.drag({ x: bar.x, y: bar.y }, { x: bar.x + 120, y: bar.y });
+  await b.waitFor(`/^Moved “/.test(document.querySelector('#toast').textContent) && !!document.querySelector('#toast button')`, 3000)
+    .catch(async () => { throw new Error(`no "Moved" message with Undo after a drag: ${await toastText(b)}`); });
+  await b.hover('#toast span');
+  await b.waitFor(`document.querySelector('#savePill').classList.contains('saved')`, 5000);
+  await b.ev(`(document.querySelector('#savePill').click(), 1)`); // a plain message
+  expect(/^Moved “/.test(await toastText(b)), `a plain message replaced the Undo message: ${await toastText(b)}`);
+  await new Promise((r) => setTimeout(r, 11000)); // longer than the message would stay
+  expect(/^Moved “.*Undo$/.test(await toastText(b)), `the Undo message went while the mouse was over it: "${await toastText(b)}"`);
+  await b.hover({ x: 700, y: 30 }); // with a message waiting, the Undo message goes after a few seconds
+  await b.waitFor(`/^All changes saved .*No backup yet/.test(document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').textContent)`, 6000)
+    .catch(async () => { throw new Error(`the plain message didn't show within a few seconds of the Undo message going: "${await toastText(b)}"`); });
+  // Clicking Undo drops a message that was waiting: it was about what came before.
+  await b.waitFor(`document.querySelector('#toast').hidden`, 6000);
+  const bar2 = await wideBar(b);
+  await b.drag({ x: bar2.x, y: bar2.y }, { x: bar2.x - 120, y: bar2.y });
+  await b.waitFor(`/^Moved “/.test(document.querySelector('#toast').textContent) && !!document.querySelector('#toast button')`, 3000);
+  await b.ev(`(document.querySelector('#savePill').click(), 1)`);
+  await b.click('#toast button');
+  await b.waitFor(`/^Undid: /.test(document.querySelector('#toast').textContent)`, 3000)
+    .catch(async () => { throw new Error(`clicking Undo in the message gave: "${await toastText(b)}"`); });
+  await b.hover({ x: 700, y: 30 });
+  await b.waitFor(`document.querySelector('#toast').hidden`, 13000).catch(async () => { throw new Error(`the Undid message did not go: "${await toastText(b)}"`); });
+  await new Promise((r) => setTimeout(r, 600));
+  expect(!(await toastText(b)), `a message from before Undo showed after it: "${await toastText(b)}"`);
+}
+
+// Double-clicking a memory opens its edit form, quick or a little slower; one click opens its card.
+async function dblclickFlow() {
+  await withDemo('dblclick', async (b, dir) => {
+    const bar = await wideBar(b);
+    const form = `document.querySelector('#popover form.ev-form') && document.querySelector('#popover form.ev-form [name="title"]').value === ${JSON.stringify(bar.title)}`;
+    await b.click({ x: bar.x, y: bar.y });
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error('one click on a memory did not open its card'); });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(await b.ev(`!!document.querySelector('#popover .ev-card') && !document.querySelector('#popover form.ev-form')`), 'one click on a memory did not keep its card open');
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+    await new Promise((r) => setTimeout(r, 600));
+    for (const [how, opts] of [['quick', 2], ['slower', { count: 2, gap: 400 }]]) {
+      await b.click({ x: bar.x, y: bar.y }, opts);
+      await b.waitFor(form, 3000).catch(async () => { throw new Error(`a ${how} double-click on “${bar.title}” did not open its edit form (open: ${await b.ev(`document.querySelector('#popover').className`)})`); });
+      await b.key('Escape');
+      await b.waitFor(`document.querySelector('#popover').hidden`, 2000).catch(() => { throw new Error('Esc did not close the edit form'); });
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    const after = evIn(savedFile(dir), bar.id);
+    expect(after.start === bar.start && after.end === bar.end && after.title === bar.title, 'double-clicking a memory changed it');
+    await dblclickUnderCard(b);
+  });
+}
+
+// In a narrow window the card that opens on the first click can cover the memory, so the second
+// press lands on the card: that must still edit the memory.
+async function dblclickUnderCard(b) {
+  await b.setSize(760, 700);
+  await new Promise((r) => setTimeout(r, 500));
+  const spots = await b.ev(`(() => {
+    const d = __lifelineUndo.data();
+    const w = document.querySelector('#lanesWrap').getBoundingClientRect();
+    const out = [];
+    for (const e of d.events) {
+      const layer = d.layers.find((l) => l.id === e.layerId);
+      if (e.locked || !layer || layer.locked) continue;
+      const el = document.querySelector('#lanes [data-ev="' + CSS.escape(e.id) + '"] .shape');
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+      if (x < w.left + 120 || x > w.right - 10 || y < w.top + 4 || y > w.bottom - 4) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !hit.closest('[data-ev="' + CSS.escape(e.id) + '"]')) continue;
+      out.push({ id: e.id, title: e.title, x, y });
+    }
+    return out.sort((a, b) => b.y - a.y).slice(0, 12);
+  })()`);
+  let covered = null;
+  for (const s of spots) {
+    await b.click({ x: s.x, y: s.y });
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 3000).catch(() => { throw new Error(`one click on “${s.title}” in a narrow window did not open its card`); });
+    const under = await b.ev(`document.querySelector('#popover').contains(document.elementFromPoint(${s.x}, ${s.y}))`);
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+    await new Promise((r) => setTimeout(r, 600));
+    if (under) { covered = s; break; }
+  }
+  expect(covered, 'in a 760 px window no memory card covered its memory, so the check could not run');
+  await b.click({ x: covered.x, y: covered.y }, 2);
+  const form = `document.querySelector('#popover form.ev-form') && document.querySelector('#popover form.ev-form [name="title"]').value === ${JSON.stringify(covered.title)}`;
+  await b.waitFor(form, 3000).catch(async () => { throw new Error(`a double-click on “${covered.title}”, under its own card, did not open its edit form (open: ${await b.ev(`document.querySelector('#popover').className`)})`); });
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#popover').hidden`, 2000);
+  await b.setSize(1400, 900);
+}
+
+// Photo import: a group of photos on the day of a memory you already have offers "Add to" that memory
+// (chosen first); adding puts the photos into it with no duplicate, and one Ctrl+Z undoes the whole import.
+// A long period (a home over years), an ongoing memory and a span longer than 7 days are never offered.
+// The photos are tiny JPEGs drawn in the page, each with its own EXIF "taken on" date, dropped on the timeline.
+const PHOTO_DROP = (dates) => `(async () => {
+  const exif = (date) => {
+    // TIFF, little-endian: IFD0 points to the Exif IFD, which holds DateTimeOriginal (0x9003).
+    const s = date.replace(/-/g, ':') + ' 12:00:00\\0';
+    const b = new Uint8Array(44 + s.length);
+    const v = new DataView(b.buffer);
+    b.set([0x49, 0x49]); v.setUint16(2, 42, true); v.setUint32(4, 8, true);
+    v.setUint16(8, 1, true); v.setUint16(10, 0x8769, true); v.setUint16(12, 4, true); v.setUint32(14, 1, true); v.setUint32(18, 26, true); v.setUint32(22, 0, true);
+    v.setUint16(26, 1, true); v.setUint16(28, 0x9003, true); v.setUint16(30, 2, true); v.setUint32(32, s.length, true); v.setUint32(36, 44, true); v.setUint32(40, 0, true);
+    for (let i = 0; i < s.length; i++) b[44 + i] = s.charCodeAt(i);
+    return b;
+  };
+  const dt = new DataTransfer();
+  let n = 0;
+  for (const date of ${JSON.stringify(dates)}) {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 48;
+    const g = c.getContext('2d');
+    g.fillStyle = ['#f6b04a', '#7cc3e8', '#f08a7e', '#c9e07a'][n % 4]; g.fillRect(0, 0, 64, 48);
+    const jpg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8))).arrayBuffer());
+    const t = exif(date);
+    const app1 = new Uint8Array(10 + t.length);
+    const av = new DataView(app1.buffer);
+    av.setUint16(0, 0xffe1); av.setUint16(2, 8 + t.length);
+    app1.set([0x45, 0x78, 0x69, 0x66, 0, 0], 4); app1.set(t, 10);
+    const out = new Uint8Array(jpg.length + app1.length);
+    out.set(jpg.subarray(0, 2)); out.set(app1, 2); out.set(jpg.subarray(2), 2 + app1.length);
+    dt.items.add(new File([out], 'photo' + ++n + '.jpg', { type: 'image/jpeg' }));
+  }
+  const w = document.querySelector('#lanesWrap');
+  const r = w.getBoundingClientRect();
+  w.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + 40 }));
+  return n;
+})()`;
+async function photoImportFlow() {
+  const tweak = (d) => {
+    d.events.push(
+      { id: 'pi_wed', layerId: 'l_love', title: 'Our wedding', start: '2021-08-14', end: '', photos: [] },
+      { id: 'pi_home', layerId: 'l_home', title: 'House on Rua Verde', start: '2020-01-10', end: '2023-05-20', photos: [] },
+      { id: 'pi_ongo', layerId: 'l_hobby', title: 'Learning Portuguese', start: '2022-03-01', end: '', ongoing: true, photos: [] },
+      { id: 'pi_ski', layerId: 'l_travel', title: 'Ski fortnight', start: '2022-02-28', end: '2022-03-09', photos: [] },
+      { id: 'pi_gap', layerId: 'l_travel', title: 'Gap weekend', start: '2019-02-03', end: '2019-02-04', photos: [] },
+    );
+    // The wedding's layer is hidden.
+    d.layers.find((l) => l.id === 'l_love').hidden = true;
+  };
+  await withDemo('photoimport', async (b, dir) => {
+    const ROW = (i) => `.ph-import [data-g="${i}"]`;
+    const open = async () => {
+      expect((await b.ev(PHOTO_DROP(['2021-08-14', '2021-08-14', '2022-03-05', '2022-06-12']))) === 4, 'the test photos were not made');
+      await b.waitFor(`document.querySelectorAll('.ph-import .ph-group').length === 3`, 8000)
+        .catch(async () => { throw new Error(`dropping photos did not show 3 groups: ${await b.ev(`(document.querySelector('#modal') || {}).innerText || 'no dialog'`)}`); });
+    };
+    // Porto already has a photo and shows no cover on purpose (noCover needs a photo to stick).
+    await b.ev(`(async () => {
+      const c = document.createElement('canvas');
+      c.width = 32; c.height = 24;
+      c.getContext('2d').fillRect(0, 0, 32, 24);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
+      for (const f of ['piold1.jpg', 'piold1.thumb.jpg']) await fetch('api/photos/' + f, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      __lifelineUndo.change((d) => Object.assign(d.events.find((e) => e.id === 'e43'), { photos: [{ id: 'piold1', file: 'piold1.jpg', thumb: 'piold1.thumb.jpg', w: 32, h: 24 }], cover: null, noCover: true }), 'Porto with a photo, no cover');
+      return 1;
+    })()`);
+    const before = await b.ev('__lifelineUndo.data().events.length');
+    const porto = await b.ev("(__lifelineUndo.data().events.find((e) => e.id === 'e43').photos || []).length");
+    await open();
+    const rows = await b.ev(`[...document.querySelectorAll('.ph-import .ph-group')].map((r) => ({
+      add: (r.querySelector('[data-choice="add"]') || {}).textContent || '',
+      chosen: (r.querySelector('[role=radio][aria-checked=true]') || {}).dataset?.choice || '',
+      fixed: (r.querySelector('.ph-fixed') || {}).textContent || '',
+      input: !!r.querySelector('[data-title]'),
+      pencil: !!r.querySelector('[data-pencil] svg'),
+      sub: r.querySelector('.ph-sub').textContent,
+    }))`);
+    // 14 Aug 2021: the wedding, chosen, its name not editable.
+    expect(/Add to .Our wedding./.test(rows[0].add) && rows[0].chosen === 'add', `the wedding day's photos offer ${JSON.stringify(rows[0])}`);
+    expect(rows[0].fixed === 'Our wedding' && !rows[0].input && !rows[0].pencil, `while "Add to" is chosen the row shows ${JSON.stringify(rows[0])}`);
+    expect(/same day as a memory you already have/.test(rows[0].sub), `the wedding row says: ${rows[0].sub}`);
+    // 5 Mar 2022: inside a long home, an ongoing memory and a 10-day trip, so nothing is offered.
+    expect(!rows[1].add && rows[1].input && rows[1].pencil, `a day inside a long period, an ongoing memory or a long trip was offered: ${JSON.stringify(rows[1])}`);
+    // 12 Jun 2022: inside "Porto with Mum and Dad" (a 5-day trip): offered, "close to".
+    expect(/Porto with Mum and Dad/.test(rows[2].add) && /close to a memory you already have/.test(rows[2].sub), `a day in a short trip offers ${JSON.stringify(rows[2])}`);
+    const go = () => b.ev(`document.querySelector('.ph-import [data-go]').textContent.trim()`);
+    // "Put them all in one memory" makes one group over months: no one-day memory is offered for it.
+    const setGap = (v) => b.ev(`(() => { const s = document.querySelector('.ph-import [data-gap]'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    await setGap(100000);
+    expect(await b.ev(`document.querySelectorAll('.ph-import .ph-group').length === 1 && !document.querySelector('.ph-import [data-choice]')`), 'a group running over months was offered a one-day memory');
+    await setGap(3);
+    expect(await b.ev(`document.querySelectorAll('.ph-import .ph-group').length === 3 && document.querySelector('${ROW(0)} [data-choice="add"]').getAttribute('aria-checked') === 'true'`), 'going back to 3 days did not offer the wedding again');
+    expect((await go()) === 'Add 1 memory, 3 photos to 2 memories', `the button says "${await go()}"`);
+    // The pencil puts the cursor in the name.
+    await b.click(`${ROW(1)} [data-pencil]`);
+    expect(await b.ev(`document.activeElement === document.querySelector('${ROW(1)} [data-title]')`), 'the pencil did not put the cursor in the name');
+    // Keyboard: an arrow picks "New memory" (the name can then be edited), another picks "Add to" again.
+    await b.ev(`(document.querySelector('${ROW(2)} [data-choice="add"]').focus(), 1)`);
+    await b.key('ArrowRight');
+    expect(await b.ev(`document.querySelector('${ROW(2)} [data-choice="new"]').getAttribute('aria-checked') === 'true' && document.activeElement === document.querySelector('${ROW(2)} [data-choice="new"]') && !!document.querySelector('${ROW(2)} [data-title]')`), 'the right arrow did not pick "New memory"');
+    expect((await go()) === 'Add 2 memories, 2 photos to Our wedding', `with one "Add to" the button says "${await go()}"`);
+    await b.key('ArrowLeft');
+    expect(await b.ev(`document.querySelector('${ROW(2)} [data-choice="add"]').getAttribute('aria-checked') === 'true'`), 'the left arrow did not pick "Add to" again');
+    // A new grouping that gives a row exactly the same photos keeps its choice and its name.
+    await b.ev(`(document.querySelector('${ROW(0)} [data-choice="new"]').click(), 1)`);
+    await b.ev(`(() => { const i = document.querySelector('${ROW(0)} [data-title]'); i.value = 'Wedding photos'; i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    await setGap(0);
+    expect(await b.ev(`document.querySelector('${ROW(0)} [data-choice="new"]').getAttribute('aria-checked') === 'true' && document.querySelector('${ROW(0)} [data-title]').value === 'Wedding photos'`), 'a new grouping with the same photos lost the row\'s "New memory" choice or its name');
+    await setGap(3);
+    await b.ev(`(document.querySelector('${ROW(0)} [data-choice="add"]').click(), 1)`);
+    // Leave out the middle row and add.
+    await b.click(`${ROW(1)} [data-inc]`);
+    expect((await go()) === 'Add 3 photos to 2 memories', `with only "Add to" rows the button says "${await go()}"`);
+    const steps = (await b.ev('__lifelineUndo.steps()')).past;
+    await b.click('.ph-import [data-go]');
+    let d = await waitSavedFile(dir, (x) => (evIn(x, 'pi_wed').photos || []).length === 2 && (evIn(x, 'e43').photos || []).length === porto + 1, 'the photos in the wedding and the Porto trip');
+    const wed = evIn(d, 'pi_wed');
+    expect(wed.title === 'Our wedding' && wed.start === '2021-08-14' && wed.layerId === 'l_love' && wed.cover === wed.photos[0].id, `the wedding after adding: ${JSON.stringify({ title: wed.title, start: wed.start, layer: wed.layerId, cover: wed.cover })}`);
+    expect(d.events.length === before, `adding to memories you already have changed the count from ${before} to ${d.events.length}`);
+    const porto2 = evIn(d, 'e43');
+    expect(porto2.noCover === true && !porto2.cover, `Porto (no cover) got a cover: ${JSON.stringify({ noCover: porto2.noCover, cover: porto2.cover })}`);
+    expect(!d.layers.find((l) => l.id === 'l_love').hidden, 'the hidden layer of the wedding was not shown');
+    expect(!d.events.some((e) => /^Photos from/.test(e.title)), 'a duplicate memory was made');
+    expect((await b.ev('__lifelineUndo.steps()')).past === steps + 1, 'the import was not one undo step');
+    expect(/^Added 3 photos to 2 memories/.test(await toastText(b)), `the message says: ${await toastText(b)}`);
+    // One Ctrl+Z undoes it all.
+    await b.ev(`(document.activeElement && document.activeElement.blur(), 1)`);
+    await b.key('Escape');
+    await b.key('z', { ctrl: true });
+    d = await waitSavedFile(dir, (x) => !(evIn(x, 'pi_wed').photos || []).length && (evIn(x, 'e43').photos || []).length === porto && x.events.length === before && !(evIn(x, 'pi_wed').cover), 'one Ctrl+Z taking the photos out again');
+    expect(d.layers.find((l) => l.id === 'l_love').hidden === true, 'one Ctrl+Z did not hide the wedding layer again');
+    // Redo, then add 2 more photos to the wedding: it keeps the cover it has.
+    await b.ev('(__lifelineUndo.redo(), 1)');
+    d = await waitSavedFile(dir, (x) => (evIn(x, 'pi_wed').photos || []).length === 2, 'the wedding photos back after redo');
+    const cover = evIn(d, 'pi_wed').cover;
+    await open();
+    await b.click(`${ROW(1)} [data-inc]`);
+    await b.click(`${ROW(2)} [data-inc]`);
+    expect((await go()) === 'Add 2 photos to Our wedding', `with one "Add to" row the button says "${await go()}"`);
+    await b.click('.ph-import [data-go]');
+    d = await waitSavedFile(dir, (x) => (evIn(x, 'pi_wed').photos || []).length === 4, 'two more photos in the wedding');
+    expect(evIn(d, 'pi_wed').cover === cover, 'adding photos changed the cover the wedding already had');
+    // Again, now choosing "New memory" for the wedding day.
+    await open();
+    await b.click(`${ROW(0)} [data-choice="new"]`);
+    await b.click(`${ROW(1)} [data-inc]`);
+    await b.click(`${ROW(2)} [data-inc]`);
+    expect((await go()) === 'Add 1 memory', `with "New memory" the button says "${await go()}"`);
+    await b.click('.ph-import [data-go]');
+    d = await waitSavedFile(dir, (x) => x.events.length === before + 1, 'a new memory from the wedding photos');
+    const made = d.events.find((e) => e.start === '2021-08-14' && e.id !== 'pi_wed');
+    expect(made && made.photos.length === 2, 'choosing "New memory" did not make a memory with the 2 photos');
+    expect((evIn(d, 'pi_wed').photos || []).length === 4, '"New memory" still added the photos to the wedding');
+    // The wedding is deleted (as from another window) while the photos upload: they make a new memory.
+    await open();
+    await b.click(`${ROW(1)} [data-inc]`);
+    await b.click(`${ROW(2)} [data-inc]`);
+    await b.ev(`(() => {
+      const orig = window.createImageBitmap;
+      window.createImageBitmap = (...a) => {
+        window.createImageBitmap = orig;
+        __lifelineUndo.change((x) => x.events.splice(x.events.findIndex((e) => e.id === 'pi_wed'), 1), 'Delete the wedding');
+        return orig(...a);
+      };
+      return 1;
+    })()`);
+    await b.click('.ph-import [data-go]');
+    d = await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'pi_wed') && x.events.filter((e) => e.start === '2021-08-14').length === 2, 'a new memory after the wedding was deleted during the upload');
+    expect(d.events.filter((e) => e.start === '2021-08-14').every((e) => e.photos.length === 2), 'the fallback memory does not hold the 2 photos');
+    expect(/^Added 1 memory with 2 photos/.test(await toastText(b)), `after the fallback the message says: ${await toastText(b)}`);
+    // Photos the day before and the day after a short memory, none on its own days: not offered.
+    expect((await b.ev(PHOTO_DROP(['2019-02-02', '2019-02-05']))) === 2, 'the test photos were not made');
+    await b.waitFor(`document.querySelectorAll('.ph-import .ph-group').length === 1`, 8000);
+    const around = await b.ev(`(document.querySelector('.ph-import [data-choice="add"]') || {}).textContent || ''`);
+    expect(!/Gap weekend/.test(around), `photos only around a memory's days were offered it: ${around}`);
+    await b.click('.ph-import [data-close]');
+  }, { tweak });
 }
 
 // The server goes away: a change shows "Not saved", then a bar across the window, leaving the page warns,
@@ -971,6 +1655,35 @@ async function unsavedFlow() {
       .catch(() => { throw new Error('the save pill or the warning bar did not clear after saving'); });
     expect(!(await b.ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`)), 'the page still warns after everything was saved');
   }, { allowErrors: true }); // a fetch to a stopped server is expected to fail
+}
+
+// Browser version: Start over with its backup ticked hands the file over, erases, says where it
+// went with Undo in one toast, and Settings then shows when the last backup was made.
+async function startOverFlow() {
+  await withDemo('startover', async (b, dir) => {
+    // Note each download instead of letting it land in a Downloads folder.
+    await b.ev(`(window.__downloads = [], document.addEventListener('click', (e) => { const a = e.target.closest && e.target.closest('a[download]'); if (a) { e.preventDefault(); window.__downloads.push(a.download); } }, true), 1)`);
+    expect(!(await b.ev(`localStorage.getItem('lifeline.lastBackup')`)), 'a last backup time was there before any backup');
+    await b.ev(`(document.querySelector('#menu [data-act="settings"]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal [data-erase]')`, 3000).catch(() => { throw new Error('Settings has no Start over'); });
+    await b.ev(`(document.querySelector('#modal [data-erase]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal [data-yes]') && document.querySelector('#modal [data-backup]').checked`, 3000).catch(() => { throw new Error('Start over did not offer a ticked backup'); });
+    await b.ev(`(document.querySelector('#modal [data-yes]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal').hidden && !document.querySelector('#toast').hidden`, 8000).catch(() => { throw new Error('Start over did not finish'); });
+    const toastText = await b.ev(`document.querySelector('#toast').innerText`);
+    expect(/^Backup sent to your browser’s downloads · Your timeline is empty again\s*Undo$/.test(toastText), `the toast after Start over says: ${toastText}`);
+    const downloads = await b.ev(`window.__downloads`);
+    expect(downloads.length === 1 && /^LifeLine backup \d{4}-\d\d-\d\d \d\d\.\d\d\.zip$/.test(downloads[0]), `downloads: ${JSON.stringify(downloads)}`);
+    await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'e1'), 'the erased timeline');
+    const at = Number(await b.ev(`localStorage.getItem('lifeline.lastBackup')`));
+    expect(at > Date.now() - 60000, 'Start over did not record when the backup was made');
+    const pill = await b.ev(`document.querySelector('#savePill').title`);
+    expect(/Last backup: today at/.test(pill), `the Saved chip's tooltip after Start over's backup: "${pill}"`);
+    await b.ev(`(document.querySelector('#menu [data-act="settings"]').click(), 1)`);
+    await b.waitFor(`document.querySelector('#modal [data-backup-row]')`, 3000);
+    const row = await b.ev(`document.querySelector('#modal [data-backup-row]').innerText`);
+    expect(/Last backup: today at/.test(row), `Settings after Start over says: ${row}`);
+  });
 }
 
 // The app without a mouse: shortcuts, Tab to a memory, Enter, the menu key, Esc.
@@ -1031,6 +1744,80 @@ async function keyboardFlow() {
     expect(await b.ev(`document.querySelector('#ctxMenu').contains(document.activeElement)`), 'the arrow keys do not move into the memory menu');
     await b.key('Escape');
     await b.waitFor(`document.querySelector('#ctxMenu').hidden`, 3000).catch(() => { throw new Error('Esc did not close the memory menu'); });
+    await playEscape(b);
+  });
+}
+
+// Esc leaves Play, also after using the "Your whole life" list (and with that list focused).
+async function playEscape(b) {
+  // Closing Play goes back to the view from before it, with no card open.
+  await new Promise((r) => setTimeout(r, 600));
+  const v0 = await b.ev(`JSON.parse(localStorage.getItem('lifeline.view.v1'))`);
+  await b.click('#playBtn');
+  await b.waitFor(`!document.querySelector('#player').hidden && document.querySelector('#player .pl-scope')`, 3000).catch(() => { throw new Error('Play did not start'); });
+  const changed = await b.ev(`(() => {
+    const s = document.querySelector('#player .pl-scope');
+    if (s.options.length < 2) return false;
+    s.focus();
+    s.value = '1';
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  expect(changed, 'the "What to play" list has only one choice');
+  expect(await b.ev(`document.activeElement === document.querySelector('#player .pl-scope')`), 'focus left the "What to play" list after choosing');
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play after choosing what to play'); });
+  await new Promise((r) => setTimeout(r, 1000));
+  const v1 = await b.ev(`JSON.parse(localStorage.getItem('lifeline.view.v1'))`);
+  const near = (a, c) => Math.abs(a - c) < 86400000 * 2;
+  expect(v0 && v1 && near(v0.start, v1.start) && near(v0.end, v1.end), `after Play the view moved from ${JSON.stringify(v0)} to ${JSON.stringify(v1)}`);
+  expect(await b.ev(`document.querySelector('#popover').hidden`), 'after Play a card was left open');
+  // With the list itself focused.
+  await b.click('#playBtn');
+  await b.waitFor(`!document.querySelector('#player').hidden && document.querySelector('#player .pl-scope')`, 3000);
+  await b.ev(`document.querySelector('#player .pl-scope').focus(); 1`);
+  await b.key('Escape');
+  await b.waitFor(`document.querySelector('#player').hidden`, 3000).catch(() => { throw new Error('Esc did not leave Play with the "What to play" list focused'); });
+  // The ⋯ menu offers Back up…, and Whole life keeps its word in a smaller window.
+  expect(await b.ev(`(document.querySelector('#menu [data-act="export"]') || {}).textContent === 'Back up…'`), 'the ⋯ menu has no "Back up…"');
+  await b.setSize(1100, 760);
+  await new Promise((r) => setTimeout(r, 300));
+  const words = await b.ev(`[...document.querySelectorAll('.actions .btn .lbl')].filter((l) => l.offsetParent !== null).map((l) => l.textContent.trim())`);
+  expect(words.includes('Whole life') && !words.includes('Snapshot') && !words.includes('Play'), `at 1100 px the buttons show: ${words.join(', ')}`);
+}
+
+// The mouse wheel stops a little after today (or the last memory), not in 2200; an end year in Settings still wins.
+async function viewCheck() {
+  await withDemo('view', async (b) => {
+    const wheelToEnd = async () => {
+      await b.ev(`(() => {
+        const tl = document.querySelector('#timeline');
+        const r = document.querySelector('#lanesWrap').getBoundingClientRect();
+        for (let i = 0; i < 400; i++) tl.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000, clientX: r.left + r.width * 0.6, clientY: r.top + 40, bubbles: true, cancelable: true }));
+        return 1;
+      })()`);
+      await new Promise((r) => setTimeout(r, 700)); // the view is saved 400 ms after it stops
+      return b.ev(`JSON.parse(localStorage.getItem('lifeline.view.v1'))`);
+    };
+    const last = await b.ev(`(() => {
+      let t = Date.now();
+      for (const e of __lifelineUndo.data().events) for (const d of [e.start, e.end]) if (d) t = Math.max(t, Date.parse(String(d).length === 4 ? d + '-12-31' : d));
+      return t;
+    })()`);
+    const v = await wheelToEnd();
+    const span = v.end - v.start;
+    const yr = (t) => new Date(t).getUTCFullYear();
+    expect(v.end >= last && v.end <= last + span * 0.06 + 400 * 86400000, `the wheel stopped at ${yr(v.end)} (today or the last memory: ${yr(last)})`);
+    // An end year in Settings: the wheel goes as far as it, and no further.
+    await b.ev(`__lifelineUndo.change((d) => { d.settings.endYear = 2060; }, 'End year'); 1`);
+    await new Promise((r) => setTimeout(r, 300));
+    const v2 = await wheelToEnd();
+    expect(Math.abs(v2.end - Date.UTC(2061, 0, 1)) < 86400000, `with the end year 2060 the wheel stopped at ${new Date(v2.end).toISOString().slice(0, 10)}`);
+    // A start year after today with no end year: the view must not turn inside out.
+    await b.ev(`__lifelineUndo.change((d) => { d.settings.endYear = null; d.settings.startYear = 2040; }, 'Start year'); 1`);
+    await new Promise((r) => setTimeout(r, 300));
+    const v3 = await wheelToEnd();
+    expect(v3.end > v3.start && v3.start >= Date.UTC(2040, 0, 1) - 86400000, `with the start year 2040 the view went from ${new Date(v3.start).toISOString().slice(0, 10)} to ${new Date(v3.end).toISOString().slice(0, 10)}`);
   });
 }
 
@@ -1061,6 +1848,73 @@ async function focusFlow() {
       await b.key('Escape');
       await b.waitFor(`document.querySelector('#modal').hidden`, 3000).catch(() => { throw new Error(`${name}: Esc did not close the dialog`); });
     }
+  });
+}
+
+// Searching fades the rest of the timeline: a bar says so and gives a way out; Esc, the × in the box and the × in the bar all clear it.
+async function searchFlow() {
+  await withDemo('search', async (b) => {
+    const faded = () => b.ev(`document.querySelectorAll('#lanes [data-ev][opacity]').length`);
+    const barText = () => b.ev(`(() => { const f = document.querySelector('#filterBar'); return f.hidden ? '' : f.innerText; })()`);
+    const boxX = `(() => { const x = document.querySelector('#searchClear'); return !!x && x.offsetParent !== null; })()`;
+    expect(!(await b.ev(boxX)), 'the × in the search box shows while the box is empty');
+    // Search a word, open the memory it finds, close its card: the bar still says what is going on.
+    await b.click('#search');
+    await b.type('japan');
+    await b.waitFor(`!document.querySelector('#searchResults').hidden && document.querySelector('#searchResults button[data-id]')`, 3000).catch(() => { throw new Error('searching "japan" showed no results'); });
+    expect(await b.ev(boxX), 'the × in the search box does not show while there is text');
+    await b.click('#searchResults button[data-id]');
+    await b.waitFor(`document.querySelector('#popover .ev-card')`, 4000).catch(() => { throw new Error('opening a search result did not open its card'); });
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#popover').hidden`, 3000).catch(() => { throw new Error('Esc did not close the card'); });
+    const t = await barText();
+    expect(/Search: japan/.test(t) && /\d+ memor(y matches|ies match) · the rest are faded/.test(t) && /Show them all/.test(t), `with a search on, the bar says: "${t}"`);
+    expect(!/Play these/.test(t), 'the search bar offers "Play these"');
+    expect((await faded()) > 3, 'the search did not fade the other memories');
+    // "Show them all" fits the timeline to the memories the search found.
+    await b.click('#filterBar [data-fb="fit"]');
+    await new Promise((r) => setTimeout(r, 700));
+    const seen = await b.ev(`(() => { const w = document.querySelector('#lanesWrap').getBoundingClientRect(); const d = __lifelineUndo.data(); return d.events.filter((e) => e.start && JSON.stringify(e).toLowerCase().includes('japan')).every((e) => { const el = document.querySelector('#lanes [data-ev="' + CSS.escape(e.id) + '"] .shape'); if (!el) return false; const r = el.getBoundingClientRect(); return r.right > w.left && r.left < w.right; }); })()`);
+    expect(seen, '"Show them all" did not bring every match into view');
+    // The × in the bar brings everything back.
+    await b.click('#filterBar [data-fb="clear"]');
+    await b.waitFor(`document.querySelector('#filterBar').hidden`, 3000).catch(() => { throw new Error('the × in the bar did not close it'); });
+    expect((await faded()) === 0 && (await b.ev(`document.querySelector('#search').value`)) === '', 'the × in the bar did not clear the search');
+    // Esc clears a search even when the box is not focused and its list is closed.
+    await b.click('#search');
+    await b.type('japan');
+    await b.ev(`(document.activeElement.blur(), document.querySelector('#searchResults').hidden = true, 1)`);
+    await b.waitFor(`!document.querySelector('#filterBar').hidden`, 2000).catch(() => { throw new Error('the bar did not show for a search'); });
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#filterBar').hidden && document.querySelector('#search').value === ''`, 2000).catch(() => { throw new Error('Esc with the search box unfocused did not clear the search'); });
+    expect((await faded()) === 0, 'memories stay faded after Esc cleared the search');
+    // The × in the box clears it too, and leaves the cursor there.
+    await b.click('#search');
+    await b.type('japan');
+    await b.click('#searchClear');
+    expect((await b.ev(`document.querySelector('#search').value === '' && document.activeElement === document.querySelector('#search') && document.querySelector('#filterBar').hidden`)), 'the × in the search box did not clear the search');
+    // A bare number keeps its word matches and also offers its age.
+    await b.type('32');
+    await b.waitFor(`!document.querySelector('#searchResults').hidden`, 2000);
+    const go = await b.ev(`(() => { const g = document.querySelector('#searchResults [data-go="age"]'); return g ? g.innerText : ''; })()`);
+    expect(/Go to age 32/.test(go), `typing "32" did not offer "Go to age 32" (list: ${await b.ev(`document.querySelector('#searchResults').innerText`)})`);
+    await b.click('#searchResults [data-go="age"]');
+    await b.waitFor(`document.querySelector('#searchResults').hidden`, 2000).catch(() => { throw new Error('"Go to age 32" did not go'); });
+    // It does what typing "age 32" does: the search becomes that age, so those memories are not faded.
+    const ageBar = await barText();
+    expect((await b.ev(`document.querySelector('#search').value`)) === 'age 32', '"Go to age 32" did not turn the search into "age 32"');
+    expect(/Search: age 32/.test(ageBar) && !/No memories match/.test(ageBar), `after "Go to age 32" the bar says: "${ageBar}"`);
+    expect((await b.ev(`document.querySelectorAll('#lanes [data-ev]:not([opacity])').length`)) > 0, 'after "Go to age 32" every memory is still faded');
+    // A long search with no spaces is shortened, so the bar's way out stays on screen.
+    await b.ev(`(() => { const s = document.querySelector('#search'); s.value = 'https://example.com/' + 'x'.repeat(300); s.dispatchEvent(new Event('input')); return 1; })()`);
+    const fits = await b.ev(`(() => { const bar = document.querySelector('#filterBar').getBoundingClientRect(); const x = document.querySelector('#filterBar [data-fb="clear"]').getBoundingClientRect(); return x.width > 0 && x.right <= bar.right + 1 && x.right <= innerWidth; })()`);
+    expect(fits, 'a long search pushed the bar\'s × off screen');
+    // Words that hold an age point to the way that searches for it.
+    await b.ev(`(document.querySelector('#search').value = '', document.querySelector('#search').focus(), 1)`);
+    await b.type('zzqq 45');
+    const none = await b.ev(`document.querySelector('#searchResults').innerText`);
+    expect(/No memories match/.test(none) && /For an age, type “age 45”/.test(none), `a search with an age in it says: "${none}"`);
+    await b.key('Escape');
   });
 }
 
@@ -1145,12 +1999,12 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, focus: focusFlow, backup: backupCheck,
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, card: cardCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck,
     // The Facebook import: reader, video serving and the engine. Each module also runs alone.
     reader: () => require('./import-reader.cjs').check(), media: () => require('./server-media.cjs').check(), import: () => require('./import-flow.cjs').check(),
     // The day sheet for imported days, and the platform logos (Twitter → X on 24 July 2023).
     daysheet: () => require('./day-sheet.cjs').check(),
-    desktop };
+    desktop, dblclick: dblclickFlow, photoimport: photoImportFlow };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

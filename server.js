@@ -19,6 +19,7 @@ const fsp = fs.promises;
 const path = require('path');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
+const crypto = require('crypto');
 const { exec } = require('child_process');
 
 let PORT = Number(process.env.LIFELINE_PORT) || 4747;
@@ -512,9 +513,11 @@ async function handleBackup(req, res, query) {
   if (!fits) return send(res, 413, 'Too many photos and videos for one backup file — copy the data folder instead.');
 
   const day = localDay();
+  const now = new Date();
+  const time = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}`; // a dot: Windows file names can't hold a colon
   res.writeHead(200, {
     'Content-Type': 'application/zip',
-    'Content-Disposition': `attachment; filename="LifeLine backup ${day}.zip"`,
+    'Content-Disposition': `attachment; filename="LifeLine backup ${day} ${time}.zip"`, // with the time: a second backup that day gets its own name
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
   });
@@ -874,6 +877,41 @@ async function handleImportSource(req, res, pathname, query) {
   return sendFile(req, res, f, 200, { ...IMPORT_HEADERS, 'Content-Type': 'application/octet-stream' });
 }
 
+// A backup file the user picked in the desktop app's Open window (Restore from backup…). The page
+// reads it once from GET /api/restore/<token>, streamed from disk, so a big backup full of photos
+// never has to pass through the app's message channel. Only a file offered here can be read, the
+// token is random and works once, and it expires after a minute.
+const offered = new Map(); // token -> { file, until }
+function offerFile(file) {
+  const token = crypto.randomBytes(24).toString('hex');
+  offered.set(token, { file, until: Date.now() + 60000 });
+  setTimeout(() => offered.delete(token), 61000).unref();
+  return token;
+}
+function handleRestoreFile(req, res, token) {
+  if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
+  if (req.method !== 'GET') return send(res, 405, 'Method not allowed');
+  const o = offered.get(token);
+  offered.delete(token);
+  if (!o || o.until < Date.now()) return send(res, 404, 'Not found');
+  return new Promise((resolve) => {
+    const rs = fs.createReadStream(o.file);
+    rs.once('error', () => {
+      if (!res.headersSent) send(res, 404, 'Not found');
+      else res.destroy();
+      resolve();
+    });
+    rs.once('open', () => {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      rs.pipe(res);
+    });
+    res.once('close', () => {
+      rs.destroy();
+      resolve();
+    });
+  });
+}
+
 let active = 0; // requests still being answered (the desktop app waits for these before quitting)
 const server = http.createServer(async (req, res) => {
   // Photo and video requests only read, and a paused video keeps its request open for as long as
@@ -888,6 +926,7 @@ const server = http.createServer(async (req, res) => {
     else if (pathname === '/api/whats-new') await handleWhatsNew(req, res, searchParams);
     else if (pathname === '/api/history') await handleHistory(req, res);
     else if (pathname === '/api/backup.zip') await handleBackup(req, res, searchParams);
+    else if (pathname.startsWith('/api/restore/')) await handleRestoreFile(req, res, pathname.slice(13));
     else if (pathname.startsWith('/api/photos/')) await handlePhotoUpload(req, res, pathname.slice(12));
     else if (pathname.startsWith('/api/videos/')) await handleVideoUpload(req, res, pathname.slice(12));
     else if (importRoot && (pathname === '/api/import-src/list' || pathname === '/api/import-src/file')) await handleImportSource(req, res, pathname, searchParams);
@@ -937,7 +976,7 @@ async function whenIdle(ms = 5000) {
   }
 }
 
-module.exports = { start, whenIdle, freeze, saveBackup, DATA_DIR };
+module.exports = { start, whenIdle, freeze, saveBackup, offerFile, DATA_DIR };
 
 if (require.main === module) runFromCommandLine();
 

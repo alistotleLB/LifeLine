@@ -2,6 +2,18 @@
 
 Version numbers follow MAJOR.MINOR.PATCH. A fix-only release raises the last number, new features raise the middle one, and a big change, such as a new saved-file layout that older versions can't open, raises the first. 1.0.0 is the first Windows app published on GitHub.
 
+## 1.8.0 (10 December 2026)
+
+- Steadier new memories: Add memory always starts on Events as a moment, the form stays still while you type, and the message says which layer your memory went to.
+- See when a search is on: a bar says your timeline is faded by a search, with one click to clear it. Type an age like 32 to jump there.
+- Undo that waits for you: the Undo button stays while your mouse is over it, and other messages no longer push it away.
+- Safer Start over: your timeline is erased only once its backup is really saved.
+- General performance and stability improvements.
+
+## 1.7.1 (10 December 2026)
+
+- General performance and stability improvements.
+
 ## 1.7.0 (9 December 2026)
 
 - Update available: a button next to ⋯ shows when a new version is out, with everything that changed since yours, and Update now or Update later.

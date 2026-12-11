@@ -28,6 +28,7 @@
       <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13.2 13.2 3.3 3.3" /></svg>
       <input id="search" type="search" placeholder="Search memories, a year or an age" autocomplete="off" spellcheck="false" aria-label="Search memories">
       <kbd>/</kbd>
+      <button type="button" class="x small search-clear" id="searchClear" title="Clear search (Esc)" aria-label="Clear search">×</button>
       <div class="search-results" id="searchResults" hidden></div>
     </div>
 
@@ -61,6 +62,7 @@
         </button>
         <div class="menu" id="menu" role="menu" hidden>
           <button type="button" role="menuitem" data-act="photos">Add photos to the timeline…</button>
+          <button type="button" role="menuitem" data-act="export">Back up…</button>
           <button type="button" role="menuitem" data-act="map">Your map</button>
           <button type="button" role="menuitem" data-act="stats">Your life in numbers</button>
           <hr>
@@ -140,7 +142,7 @@
     </figure>
     <button class="lb-btn lb-next" type="button" data-lb="next" aria-label="Next photo">›</button>
   </div>
-  <input type="file" id="importFile" accept=".zip,.json,application/zip,application/json" hidden>
+  <input type="file" id="importFile" accept=".zip,.json" hidden>
   <input type="file" id="photoImportFile" accept="image/*" multiple hidden>
 
   <script src="flags.js"></script>

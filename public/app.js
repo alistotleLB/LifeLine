@@ -287,6 +287,12 @@
     const d = new Date();
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   }
+  // A backup's file name carries the time too, so a second backup on the same day gets its own name:
+  // "2026-12-10 18.29" (a dot, since Windows file names can't hold a colon).
+  function backupFileStamp() {
+    const d = new Date();
+    return `${todayFileStamp()} ${pad2(d.getHours())}.${pad2(d.getMinutes())}`;
+  }
   // A stored date LifeLine can draw: a real year (1800 to 2200), month and day, or '' when it isn't one.
   function cleanD(v) {
     const p = parseD(v);
@@ -428,6 +434,7 @@
     evDrag: null, // { id, orig, row } while a memory is being dragged
     multi: new Set(), // memories picked with Shift + click (or a Shift + drag box)
     tq: null, // the time you searched for ("2011", "age 15"), as { a, b, label }
+    ageTq: null, // a bare number ("32") also offers "Go to age 32"
     filter: null, // { type: 'person' | 'tag', id } — highlights only those memories
     keepEv: null, // a memory being brought into view: always drawn, even far down a long timeline
     importing: 0, // photos are being uploaded and turned into memories: a count, one per running import
@@ -780,10 +787,17 @@
     return { start, end, first: lo != null ? lo : a, last: hi != null ? hi : b, limitedEnd: hi != null };
   }
 
+  // How far the view can go. With no end year in Settings, it stops a little after today or the
+  // last memory's end, whichever is later: pad is how much of the visible span it may go past hi.
   function viewBounds() {
     const { lo, hi } = limits();
-    return { lo: lo != null ? lo : T_MIN, hi: hi != null ? hi : T_MAX };
+    const start = lo != null ? lo : T_MIN;
+    if (hi != null) return { lo: start, hi, pad: 0 };
+    // At least two years wide, so a start year after today can't turn the view inside out.
+    return { lo: start, hi: Math.min(T_MAX, Math.max(lifeRange(true).last, start + 2 * YEAR)), pad: 0.05 };
   }
+  // The widest view that still fits between those bounds.
+  const viewMaxSpan = (b) => Math.min(MAX_SPAN, (b.hi - b.lo) / (1 - b.pad));
 
   function matches(ev, q) {
     if (!q) return true;
@@ -885,6 +899,17 @@
     };
     const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
     return L > 0.3 ? '#1b1d21' : '#ffffff';
+  }
+  // Text for a layer's own color (never changed): white where it reads at 4.5:1, else near-black, else black.
+  function inkOn(hex) {
+    const lin = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const n = parseInt(hex.slice(1), 16);
+    const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+    if (1.05 / (L + 0.05) >= 4.5) return '#ffffff';
+    return (L + 0.05) / 0.0621 >= 4.5 ? '#1b1d21' : '#000000';
   }
 
   let themeCache = null;
@@ -1110,6 +1135,15 @@
       }
     }
   }
+  // The "Saved" chip's tooltip (and its click message) also says when the last backup was made.
+  let lastSaveTime = '';
+  function savedTitle() {
+    const saved =
+      Store.mode === 'server'
+        ? `All changes saved (last save ${lastSaveTime}).`
+        : 'Saved in this browser only. Start LifeLine with “Start LifeLine.cmd” to save to a file.';
+    return `${saved} ${backupStatusText()}`;
+  }
   function setSaveStatus(state, detail) {
     const el = $('#savePill');
     el.className = `save-pill ${state}`;
@@ -1119,12 +1153,9 @@
       el.innerHTML = '<span class="spin"></span><span class="lbl">Saving…</span>';
       el.title = 'Saving your changes…';
     } else if (state === 'saved') {
-      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      lastSaveTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       el.innerHTML = `<span class="ok">✓</span><span class="lbl">${Store.mode === 'server' ? 'Saved' : 'Saved in browser'}</span>`;
-      el.title =
-        Store.mode === 'server'
-          ? `All changes saved (last save ${time})`
-          : 'Saved in this browser only. Start LifeLine with “Start LifeLine.cmd” to save to a file.';
+      el.title = savedTitle();
     } else {
       el.innerHTML = '<span class="bad">!</span><span class="lbl">Not saved</span>';
       el.title = `Not saved: ${detail || 'unknown problem'}.${Store.blocked ? '' : ' Retrying…'}`;
@@ -1147,7 +1178,8 @@
   // and color code is a record, kept as JSON text, and a step holds those records before and after.
   const HIST_MAX = 100;
   const LISTS = ['layers', 'colors', 'chapters', 'people', 'events'];
-  const Hist = { past: [], future: [], cur: null, group: null };
+  // seq goes up with every new step or reset, so an Undo button on an older message can tell it's stale.
+  const Hist = { past: [], future: [], cur: null, group: null, seq: 0 };
 
   // The timeline cut into records: { top, settings, lists: { events: { ids, rec: Map(id → JSON) }, … } }.
   function snap(d) {
@@ -1253,6 +1285,7 @@
   }
 
   function histReset() {
+    Hist.seq++;
     Hist.past = [];
     Hist.future = [];
     Hist.cur = S.data ? snap(S.data) : null;
@@ -1289,6 +1322,11 @@
     Hist.cur = now;
     Hist.future = [];
     Hist.group = group;
+    if (!whole) {
+      // A new step: an Undo or Redo still on screen would now act on something else, so take it away.
+      Hist.seq++;
+      if (toastHasUndo && !toastEl.hidden) hideToast();
+    }
     HistFile.changed();
   }
   const histBreak = () => (Hist.group = null); // the next change starts a new step
@@ -1984,7 +2022,7 @@
       // No room on the right before the edge of the screen: the label goes on the left.
       q.push(labelMarkup(it, x0 - 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1, true));
     } else {
-      q.push(labelMarkup(it, x1 + 8, cy, LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
+      q.push(labelMarkup(it, x1 + 8, cy, it.cutW ?? LABEL_MAX, M, M.fT, 600, t.text, t.muted, 1));
     }
     // The color code sits on the bar's top-right corner.
     if (it.code) q.push(badgeMarkup(Math.max(x1 - 3, x0 + 3), top + 1, clamp(M.barH * 0.2, 3.5, 5.5), it.code, t));
@@ -2008,10 +2046,11 @@
   }
 
   // Labels that would run off the right edge of the screen flip to the left of their memory,
-  // when nothing else is in the way there. This doesn't change how memories are stacked, so
-  // layers keep their height while you scroll.
+  // when nothing else is in the way there; otherwise they're shortened with "…" (it.cutW) so the
+  // edge doesn't cut them. This doesn't change how memories are stacked, so layers keep their
+  // height while you scroll.
   function markFlips(ln, g, W) {
-    for (const it of ln.items) it.flip = false;
+    for (const it of ln.items) (it.flip = false), (it.cutW = LABEL_MAX);
     if (ln.folded) return;
     const rows = new Map();
     for (const it of ln.items) {
@@ -2030,7 +2069,7 @@
         if (left >= Math.max(g + 2, prevEnd + 6)) {
           it.flip = true;
           it.f0 = left;
-        }
+        } else it.cutW = Math.max(0, W - 4 - (it.period ? it.x1v + 8 : it.x + it.half + 7));
       });
     }
   }
@@ -2076,7 +2115,7 @@
     }
     if (sfx !== 'S' && isLocked(ev)) q.push(lockMarkup(x + it.half - (it.code ? 9 : 0) - 2, cy - it.half - 1, t));
     if (it.flip) q.push(labelMarkup(it, x - it.half - 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1, true));
-    else q.push(labelMarkup(it, x + it.half + 7, cy, LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1));
+    else q.push(labelMarkup(it, x + it.half + 7, cy, it.cutW ?? LABEL_MAX, M, M.fP, 500, t.text, t.muted, 1));
     return q.join('');
   }
 
@@ -2644,9 +2683,9 @@
   // ═══════════════════════════════════════════════════════════ view (pan / zoom)
   function setView(start, end) {
     const b = viewBounds();
-    const maxSpan = Math.min(MAX_SPAN, b.hi - b.lo);
+    const maxSpan = viewMaxSpan(b);
     const span = clamp(end - start, Math.min(MIN_SPAN, maxSpan), maxSpan);
-    const c = clamp((start + end) / 2, b.lo + span / 2, b.hi - span / 2);
+    const c = clamp((start + end) / 2, b.lo + span / 2, b.hi + span * b.pad - span / 2);
     S.view = { start: c - span / 2, end: c + span / 2 };
     requestRender();
     saveViewSoon();
@@ -2654,7 +2693,7 @@
   function zoomAt(factor, t) {
     const span = S.view.end - S.view.start;
     const b = viewBounds();
-    const ns = clamp(span * factor, MIN_SPAN, Math.min(MAX_SPAN, b.hi - b.lo));
+    const ns = clamp(span * factor, MIN_SPAN, viewMaxSpan(b));
     const f = (t - S.view.start) / span;
     setView(t - f * ns, t + (1 - f) * ns);
   }
@@ -2738,6 +2777,8 @@
     if (!pop.hidden) closePopover();
     hideTooltip();
     pop.className = `popover ${cls}`;
+    pop.style.maxHeight = '';
+    delete pop.dataset.fitTop;
     pop.innerHTML = html;
     pop.hidden = false;
     popDim.hidden = !/\bpop-card\b/.test(cls); // an open memory card dims and blurs what's behind it
@@ -2749,12 +2790,16 @@
   function positionPopover() {
     if (pop.hidden) return;
     const a = S.popAnchor;
-    const r = pop.getBoundingClientRect();
+    // The memory form is measured without its opening animation's slight shrink, so the top it keeps fits.
+    const r = pop.classList.contains('pop-ev') ? { width: pop.offsetWidth, height: pop.offsetHeight } : pop.getBoundingClientRect();
     const vw = innerWidth;
     const vh = innerHeight;
     const m = 12;
     let x;
     let y;
+    // The memory form keeps the top edge it opened with and grows (then scrolls) downward, so it never
+    // jumps and its Discard / Done row always stays inside the window.
+    const holdTop = pop.classList.contains('pop-ev') && pop.dataset.fitTop != null;
     if (!a) {
       x = (vw - r.width) / 2;
       y = Math.max(m, vh * 0.1);
@@ -2768,6 +2813,14 @@
       if (y + r.height > vh - m) y = vh - r.height - m;
     }
     pop.style.left = `${clamp(x, m, Math.max(m, vw - r.width - m))}px`;
+    if (pop.classList.contains('pop-ev')) {
+      // A window made much smaller moves it up just enough to leave room for a few fields.
+      const top = holdTop ? clamp(Number(pop.dataset.fitTop), m, Math.max(m, vh - 300 - m)) : clamp(y, m, Math.max(m, vh - r.height - m));
+      pop.dataset.fitTop = String(top);
+      pop.style.top = `${top}px`;
+      pop.style.maxHeight = `${Math.max(0, vh - top - m)}px`;
+      return;
+    }
     pop.style.top = `${clamp(y, m, Math.max(m, vh - r.height - m))}px`;
   }
   function closePopover() {
@@ -2804,24 +2857,91 @@
     tip.dataset.id = '';
   }
 
+  // Messages. One with a button (Undo, Redo, Show…) stays about 10 seconds, and waits while the
+  // mouse is over it or its button has keyboard focus. A plain message never replaces an Undo or
+  // Redo message: it waits (a few at most), the Undo message then goes after about 4 more seconds,
+  // and the waiting ones show in turn. Clicking Undo/Redo, or a newer Undo/Redo message, drops the
+  // waiting ones: they were about what came before.
   let toastTimer = 0;
+  let toastLeft = 0; // how long the message still stays, while its timer isn't running
+  let toastStarted = 0;
+  let toastHasUndo = false;
+  let toastQueued = []; // plain messages waiting for an Undo/Redo message to go
+  const toastHeld = { hover: false, focus: false };
+  const isUndoAction = (a) => !!a && (a.fn === undo || a.fn === redo || /^(Undo|Redo)$/.test(a.label));
   function toast(msg, action) {
+    if (!action && toastHasUndo && !toastEl.hidden) {
+      if (!toastQueued.includes(msg)) toastQueued = [...toastQueued, msg].slice(-3);
+      // Let the Undo message go a little sooner, so this one isn't kept waiting long.
+      const left = toastTimer ? toastLeft - (performance.now() - toastStarted) : toastLeft;
+      toastLeft = Math.min(left, 4000);
+      runToastTimer();
+      return;
+    }
+    if (isUndoAction(action)) toastQueued = [];
     toastEl.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
     toastEl.hidden = false;
     toastEl.classList.remove('show');
     void toastEl.offsetWidth;
     toastEl.classList.add('show');
+    toastHasUndo = isUndoAction(action);
+    toastHeld.focus = false; // the old button (if it had focus) is gone
+    toastHeld.hover = toastEl.matches(':hover'); // a new message under a mouse that hasn't moved
     if (action) {
+      const seq = Hist.seq;
       toastEl.querySelector('button').onclick = () => {
-        hideToast();
+        if (isUndoAction(action) && seq !== Hist.seq) {
+          // Something else changed since this message: its Undo would take back the wrong step.
+          toastQueued = [];
+          hideToast(true);
+          return toast('That isn’t the last change any more. Press Ctrl+Z to undo step by step.');
+        }
+        if (isUndoAction(action)) toastQueued = [];
+        hideToast(true);
         action.fn();
+        if (toastEl.hidden) showQueuedToast();
       };
     }
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, action ? 7000 : 3600);
+    toastLeft = action ? 10000 : 3600;
+    runToastTimer();
   }
-  function hideToast() {
+  function runToastTimer() {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
+    if (toastEl.hidden || toastHeld.hover || toastHeld.focus) return;
+    toastStarted = performance.now();
+    toastTimer = setTimeout(() => hideToast(), toastLeft);
+  }
+  function holdToast(kind, on) {
+    const was = toastHeld.hover || toastHeld.focus;
+    toastHeld[kind] = on;
+    const held = toastHeld.hover || toastHeld.focus;
+    if (held && !was && toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = 0;
+      toastLeft -= performance.now() - toastStarted;
+    } else if (!held && was && !toastEl.hidden) {
+      toastLeft = Math.max(toastLeft, 2500); // a moment to read it once the mouse leaves
+      runToastTimer();
+    }
+  }
+  toastEl.addEventListener('mouseenter', () => holdToast('hover', true));
+  toastEl.addEventListener('mouseleave', () => holdToast('hover', false));
+  toastEl.addEventListener('focusin', () => holdToast('focus', true));
+  toastEl.addEventListener('focusout', (e) => {
+    if (!toastEl.contains(e.relatedTarget)) holdToast('focus', false);
+  });
+  function hideToast(keepQueued) {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
     toastEl.hidden = true;
+    toastHasUndo = false;
+    toastHeld.hover = toastHeld.focus = false;
+    if (!keepQueued) showQueuedToast();
+  }
+  function showQueuedToast() {
+    const msg = toastQueued.shift();
+    if (msg) toast(msg);
   }
 
   // ---- Updates (desktop app only) ----
@@ -2845,6 +2965,7 @@
       case 'latest':
         return `<span class="update-msg">✓ You have the latest version</span>${btn('Check for updates', 'check')}`;
       case 'available':
+        if (u.downloadFailed) return `<span class="update-msg">The download of LifeLine ${esc(u.version || '')} didn’t finish. Are you online?</span>${btn('See what’s new', 'notes')}${btn('Try again', 'now', true)}`;
         return `<span class="update-msg">LifeLine ${esc(u.version || '')} is available</span>${btn('See what’s new', 'notes')}${btn('Update now', 'now', true)}`;
       case 'downloading':
         return `<span class="update-msg">Downloading LifeLine ${esc(u.version || '')}… ${u.percent || 0}%</span><span class="update-bar"><i style="width:${u.percent || 0}%"></i></span>`;
@@ -2924,8 +3045,14 @@
     if (u.status === 'downloading') {
       const pct = u.percent || 0;
       prog.innerHTML = `<div class="update-row update-row-left"><span class="update-msg">${u.installWhenReady ? 'Downloading… LifeLine restarts when it’s done.' : 'Downloading in the background…'} ${pct}%</span><span class="update-bar"><i style="width:${pct}%"></i></span></div>`;
+      // A disabled button can't keep keyboard focus: hand it to "Update later" next to it.
+      if (u.installWhenReady && document.activeElement === now) $('.modal-actions [data-close]', dlg).focus();
       now.disabled = !!u.installWhenReady;
       now.textContent = u.installWhenReady ? 'Updating…' : 'Update now';
+    } else if (u.status === 'available' && u.downloadFailed) {
+      if (!prog.querySelector('.form-err')) prog.innerHTML = '<p class="form-err" role="alert">The download didn’t finish. Check that you’re online, then try again.</p>';
+      now.disabled = false;
+      now.textContent = 'Try again';
     } else {
       prog.innerHTML = `<p class="update-note">${u.status === 'ready' ? 'LifeLine saves your timeline and restarts.' : 'LifeLine downloads it, saves your timeline and restarts.'}</p>`;
       now.disabled = false;
@@ -3879,7 +4006,60 @@
     let gap = 3;
     let groups = [];
     const titles = new Map();
+    // A group of photos taken on the day of a memory you already have can go into that memory.
+    // Only a memory on one exact day, or a short span (7 days at most) with exact days, is offered:
+    // never a long period (a home), an ongoing one, an undated one, a year/month-only date or a country.
+    // A locked memory is offered too: a lock only stops dragging.
+    const offerable = (ev) => {
+      const s = parseD(ev.start);
+      if (!s || !s.d || ev.ongoing) return false;
+      const l = layerById(ev.layerId);
+      if (!l || isCountryLayer(l)) return false;
+      if (!ev.end) return true;
+      const e = parseD(ev.end);
+      return !!e && !!e.d && dEnd(ev.end) - dStart(ev.start) <= 7 * DAY;
+    };
+    const findMatch = (g) => {
+      if (g.undated) return null;
+      const days = [...new Set(g.items.map((i) => dStart(i.meta.date)))];
+      const ga = dStart(g.first);
+      const gb = dEnd(g.last);
+      const gMid = (ga + gb) / 2;
+      let best = null;
+      let bestKey = null;
+      for (const ev of S.data.events) {
+        if (!offerable(ev)) continue;
+        const a = dStart(ev.start);
+        const b = dEnd(ev.end || ev.start);
+        // A moment must be on the day of one of the photos; a short span must overlap the group's days.
+        if (ev.end ? !(a < gb && b > ga) : !days.includes(a)) continue;
+        // And every photo must fall inside the memory's days, give or take a day: a group that runs
+        // for weeks (or "all in one memory") is never poured into a one-day memory.
+        if (days.some((d) => d < a - DAY || d >= b + DAY)) continue;
+        if (!days.some((d) => d >= a && d < b)) continue; // at least one photo on the memory's own days
+        const near = Math.min(...days.map((d) => (d < a ? a - d : d >= b ? d - b + DAY : 0)));
+        const key = [ev.layerId === layer.id ? 0 : 1, near, Math.abs((a + b) / 2 - gMid)];
+        const better = !bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])));
+        if (better) {
+          best = ev;
+          bestKey = key;
+        }
+      }
+      return best;
+    };
+    // Finds each group's memory again (after the grouping or the layer changed). A group keeps its
+    // choice while its memory stays the same; a new match starts on "Add to".
+    const rematch = () => {
+      for (const g of groups) {
+        const m = findMatch(g);
+        if (!m || !g.match || m.id !== g.match.id) g.add = !!m;
+        g.match = m;
+      }
+    };
     const regroup = () => {
+      // A group made of exactly the same photos as before keeps its tick, its choice and its name.
+      const was = new Map(groups.map((g, i) => [g.items.map((it) => it.url).join('|'), { inc: g.inc, add: g.add, match: g.match, title: titles.get(i) }]));
+      titles.clear();
       const dated = items.filter((i) => i.meta.date).sort((a, b) => dStart(a.meta.date) - dStart(b.meta.date));
       groups = [];
       for (const it of dated) {
@@ -3899,54 +4079,116 @@
         const when = g.undated ? '' : g.first.slice(0, 7) === g.last.slice(0, 7) ? fmtD(g.first.slice(0, 7)) : `${fmtD(g.first.slice(0, 7))} – ${fmtD(g.last.slice(0, 7))}`;
         g.title = g.undated ? 'Photos without a date' : g.place ? `${g.place.name}, ${when}` : `Photos from ${g.first === g.last ? fmtD(g.first) : when}`;
       }
+      groups.forEach((g, i) => {
+        const w = was.get(g.items.map((it) => it.url).join('|'));
+        if (!w) return;
+        g.inc = w.inc;
+        g.match = w.match;
+        g.add = w.add;
+        if (w.title != null) titles.set(i, w.title);
+      });
+      rematch();
     };
-    const draw = () => {
+    const adding = (g) => g.inc && g.add && g.match;
+    // The main button: "Add 4 memories, 1 photo to Our wedding", "Add 2 photos to Our wedding", "Add 3 memories".
+    const goLabel = () => {
+      const inc = groups.filter((g) => g.inc);
+      const fresh = inc.filter((g) => !adding(g)).length;
+      const into = inc.filter(adding);
+      const targets = new Set(into.map((g) => g.match.id));
+      const photos = into.reduce((n, g) => n + g.items.length, 0);
+      const parts = [];
+      if (fresh || !into.length) parts.push(plural(fresh, 'memory', 'memories'));
+      if (into.length) parts.push(`${plural(photos, 'photo', 'photos')} to ${targets.size === 1 ? shortName(into[0].match.title || 'Untitled') : `${targets.size} memories`}`);
+      return `Add ${parts.join(', ')}`;
+    };
+    const draw = (focusSel) => {
       const rows = groups
         .map((g, i) => {
           const thumbs = g.items.slice(0, 6).map((it) => `<img src="${it.url}" alt="" loading="lazy" decoding="async">`).join('');
           const more = g.items.length > 6 ? `<span class="more">+${g.items.length - 6}</span>` : '';
           const when = g.undated ? 'They’ll wait in Unplaced until you give them a date' : dayRangeText(g.first, g.last);
-          const sub = [when, plural(g.items.length, 'photo', 'photos'), g.place ? g.place.name : ''].filter(Boolean).join(' · ');
+          const same = g.match && !g.match.end ? 'same day as a memory you already have' : g.match ? 'close to a memory you already have' : '';
+          const sub = [when, plural(g.items.length, 'photo', 'photos'), g.place ? g.place.name : '', same].filter(Boolean).join(' · ');
+          const into = g.match && g.add;
+          const name = into
+            ? `<b class="ph-fixed" title="These photos go into this memory">${esc(g.match.title || 'Untitled')}</b>`
+            : `<input type="text" data-title maxlength="200" value="${esc(titles.get(i) ?? g.title)}" aria-label="Name of the new memory"><button type="button" class="ph-pencil" data-pencil title="Rename" aria-label="Rename">${ICON.pencil}</button>`;
+          const choice = g.match
+            ? `<div class="seg ph-choice" role="radiogroup" aria-label="${esc(`Where the ${plural(g.items.length, 'photo', 'photos')} from ${dayRangeText(g.first, g.last)} go`)}">
+                <button type="button" role="radio" data-choice="add" aria-checked="${into}" tabindex="${into ? 0 : -1}" class="${into ? 'on' : ''}" title="${esc(g.match.title || 'Untitled')}">Add to “${esc(shortName(g.match.title || 'Untitled'))}”</button><button type="button" role="radio" data-choice="new" aria-checked="${!into}" tabindex="${into ? -1 : 0}" class="${into ? '' : 'on'}">New memory</button>
+              </div>`
+            : '';
           return `<div class="ph-group${g.inc ? '' : ' off'}" data-g="${i}">
             <label class="check" title="Add this one"><input type="checkbox" data-inc${g.inc ? ' checked' : ''}></label>
             <div class="ph-thumbs">${thumbs}${more}</div>
-            <div class="ph-info"><input type="text" data-title maxlength="200" value="${esc(titles.get(i) ?? g.title)}" aria-label="Memory title"><span>${esc(sub)}</span></div>
+            <div class="ph-info"><div class="ph-name">${name}</div><span class="ph-sub">${esc(sub)}</span></div>
+            ${choice}
           </div>`;
         })
         .join('');
       const n = groups.filter((g) => g.inc).length;
       card.innerHTML = `<div class="snap-head"><h2>Add photos to your timeline</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
-        <p class="hint">LifeLine read the day each photo was taken${items.some((i) => i.place) ? ' and where' : ''}. Photos taken close together become one memory — rename them now, or later.</p>
+        <p class="hint">LifeLine read the day each photo was taken${items.some((i) => i.place) ? ' and where' : ''}. Photos taken close together become one memory — rename them now, or later.${groups.some((g) => g.match) ? ' Photos from a day you already wrote about can go into that memory.' : ''}</p>
         <div class="row2">
           <label class="field grow"><span>Put them on</span><select data-layer>${S.data.layers.map((l) => `<option value="${l.id}"${l === layer ? ' selected' : ''}>${esc(l.icon ? `${l.icon}  ${l.name}` : l.name)}</option>`).join('')}</select></label>
           <label class="field grow"><span>Photos belong together when taken within</span><select data-gap>${[[0, 'the same day'], [3, '3 days of each other'], [10, '10 days of each other'], [100000, '— put them all in one memory']].map(([v, t]) => `<option value="${v}"${v === gap ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
         </div>
         <div class="ph-groups">${rows}</div>
-        <div class="modal-actions"><span class="hint" data-status></span><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" data-go${n ? '' : ' disabled'}>Add ${plural(n, 'memory', 'memories')}</button></div>`;
+        <div class="modal-actions"><span class="hint" data-status></span><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" data-go${n ? '' : ' disabled'}>${esc(goLabel())}</button></div>`;
       $$('[data-close]', card).forEach((b) => b.addEventListener('click', () => closeModal()));
+      const f = focusSel && $(focusSel, card);
+      if (f) f.focus();
     };
     regroup();
     draw();
     modalOnClose = () => items.forEach((i) => URL.revokeObjectURL(i.url));
+    const choose = (b) => {
+      const i = Number(b.closest('[data-g]').dataset.g);
+      groups[i].add = b.dataset.choice === 'add';
+      draw(`[data-g="${i}"] [data-choice="${b.dataset.choice}"]`);
+    };
     card.addEventListener('change', (e) => {
-      if (e.target.matches('[data-layer]')) layer = layerById(e.target.value) || layer;
-      else if (e.target.matches('[data-gap]')) {
+      if (e.target.matches('[data-layer]')) {
+        layer = layerById(e.target.value) || layer;
+        rematch();
+        draw('[data-layer]');
+      } else if (e.target.matches('[data-gap]')) {
         gap = Number(e.target.value);
-        titles.clear();
         regroup();
-        draw();
+        draw('[data-gap]');
       } else if (e.target.matches('[data-inc]')) {
-        const g = groups[Number(e.target.closest('[data-g]').dataset.g)];
-        g.inc = e.target.checked;
-        draw();
+        const i = Number(e.target.closest('[data-g]').dataset.g);
+        groups[i].inc = e.target.checked;
+        draw(`[data-g="${i}"] [data-inc]`);
       }
     });
     card.addEventListener('input', (e) => {
       if (e.target.matches('[data-title]')) titles.set(Number(e.target.closest('[data-g]').dataset.g), e.target.value);
     });
+    // The two-button choice is one radio group: arrows move and pick.
+    card.addEventListener('keydown', (e) => {
+      const b = e.target.closest && e.target.closest('[data-choice]');
+      if (!b || e.ctrlKey || e.metaKey || e.altKey || !/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const other = $(`[data-choice="${b.dataset.choice === 'add' ? 'new' : 'add'}"]`, b.parentElement);
+      if (other) choose(other);
+    });
     card.addEventListener('click', async (e) => {
+      const pen = e.target.closest('[data-pencil]');
+      if (pen) {
+        const inp = $('[data-title]', pen.parentElement);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+        return;
+      }
+      const ch = e.target.closest('[data-choice]');
+      if (ch) return choose(ch);
       if (!e.target.closest('[data-go]')) return;
-      const todo = groups.map((g, i) => ({ g, title: (titles.get(i) ?? g.title).trim() || g.title })).filter((x) => x.g.inc);
+      const todo = groups.map((g, i) => ({ g, into: adding(g) ? g.match.id : null, title: (titles.get(i) ?? g.title).trim() || g.title })).filter((x) => x.g.inc);
       const total = todo.reduce((n, x) => n + x.g.items.length, 0);
       $$('button, input, select', card).forEach((el) => (el.disabled = true));
       modal.dataset.locked = '1'; // Esc and the backdrop can't close it halfway through
@@ -3955,8 +4197,9 @@
       let done = 0;
       let failed = 0;
       const made = [];
+      const added = []; // { into, photos, g, title }: photos for a memory you already have
       try {
-        for (const { g, title } of todo) {
+        for (const { g, into, title } of todo) {
           const photos = [];
           for (const it of g.items) {
             status.textContent = `Adding photo ${++done} of ${total}…`;
@@ -3967,42 +4210,48 @@
             }
           }
           if (!photos.length) continue;
-          const span = !g.undated && g.first !== g.last;
-          made.push({
-            id: uid(),
-            layerId: layer.id,
-            title,
-            start: g.undated ? '' : g.first,
-            end: span ? g.last : '',
-            ongoing: false,
-            approx: false,
-            colorId: null,
-            hex: null,
-            notes: '',
-            photos,
-            cover: photos[0].id,
-            links: [],
-            people: [],
-            tags: [],
-            related: [],
-            place: g.place ? { ...g.place } : null,
-            createdAt: nowIso(),
-            updatedAt: nowIso(),
-          });
+          if (into) {
+            added.push({ into, photos, g, title });
+            continue;
+          }
+          made.push(newFromGroup(g, title, photos));
         }
       } finally {
         S.importing--; // only this import's hold: a Facebook import may be running too
       }
       if (card.isConnected) closeModal();
-      if (!made.length) return toast('No photos could be added.');
+      if (!made.length && !added.length) return toast('No photos could be added.');
       // The layer may have been deleted (in another window) while the photos were uploading.
       const target = layerById(layer.id) || S.data.layers[0];
+      // A memory chosen for "Add to" may have been deleted (in another window) too: then the photos make a new one.
+      const grew = new Map(); // memory → photos added to it
+      for (const a of added) {
+        const ev = S.data.events.find((x) => x.id === a.into);
+        if (!ev) {
+          made.push(newFromGroup(a.g, a.title, a.photos));
+          continue;
+        }
+        ev.photos = [...(Array.isArray(ev.photos) ? ev.photos : []), ...a.photos];
+        if (!ev.noCover && !(ev.cover && ev.photos.some((p) => p.id === ev.cover))) ev.cover = ev.photos[0].id;
+        ev.updatedAt = nowIso();
+        grew.set(ev, (grew.get(ev) || 0) + a.photos.length);
+      }
       for (const m of made) m.layerId = target.id;
       S.data.events.push(...made);
-      target.hidden = false;
-      commit(`Add ${plural(made.length, 'memory', 'memories')} from photos`);
-      const msg = `Added ${plural(made.length, 'memory', 'memories')} with ${plural(total - failed, 'photo', 'photos')}${failed ? ` (${failed} couldn’t be read)` : ''}`;
-      const placed = made.filter((m) => m.start);
+      if (made.length) target.hidden = false;
+      // A memory that got photos is shown too, here, so the whole import stays one undo step.
+      for (const ev of grew.keys()) {
+        const l = layerById(ev.layerId);
+        if (l) l.hidden = false;
+      }
+      const intoN = [...grew.values()].reduce((n, x) => n + x, 0);
+      const newN = made.reduce((n, m) => n + m.photos.length, 0);
+      const parts = [];
+      if (made.length) parts.push(`${plural(made.length, 'memory', 'memories')} with ${plural(newN, 'photo', 'photos')}`);
+      if (grew.size) parts.push(`${plural(intoN, 'photo', 'photos')} to ${grew.size === 1 ? `“${shortName([...grew.keys()][0].title || 'Untitled')}”` : `${grew.size} memories`}`);
+      commit(made.length && !grew.size ? `Add ${plural(made.length, 'memory', 'memories')} from photos` : `Add ${parts.join(', ')}`);
+      const msg = `Added ${parts.join(' and ')}${failed ? ` (${failed} couldn’t be read)` : ''}`;
+      const placed = [...made.filter((m) => m.start), ...grew.keys()];
       toast(msg, placed.length ? { label: 'Show me', fn: () => (placed.length === 1 ? focusEvent(placed[0].id) : setMulti(placed.map((m) => m.id))) } : null);
       if (placed.length > 1) {
         const a = Math.min(...placed.map((m) => extent(m).a));
@@ -4011,6 +4260,30 @@
         animateTo({ start: a - pad, end: b + pad });
       } else if (placed.length === 1) focusEvent(placed[0].id);
     });
+    function newFromGroup(g, title, photos) {
+      const span = !g.undated && g.first !== g.last;
+      return {
+        id: uid(),
+        layerId: layer.id,
+        title,
+        start: g.undated ? '' : g.first,
+        end: span ? g.last : '',
+        ongoing: false,
+        approx: false,
+        colorId: null,
+        hex: null,
+        notes: '',
+        photos,
+        cover: photos[0].id,
+        links: [],
+        people: [],
+        tags: [],
+        related: [],
+        place: g.place ? { ...g.place } : null,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+    }
   }
   // Drop photos straight onto the timeline.
   lanesWrap.addEventListener('dragover', (e) => {
@@ -4185,7 +4458,9 @@
         if (!anchor) anchor = tourAnchor();
       }
     }
-    let layerId = (ev && ev.layerId) || preset.layerId || S.lastLayerId;
+    // Add memory always starts on the same layer (Events, else the first visible layer that isn't Country),
+    // so the Layer box never holds a surprise; a click on a layer row presets that row instead.
+    let layerId = (ev && ev.layerId) || preset.layerId || (isNew ? (tourLayer() || {}).id : S.lastLayerId);
     if (!layerById(layerId)) layerId = (visibleLayers()[0] || S.data.layers[0]).id;
     // Countries are added by clicking the Country layer itself, not with Add memory.
     const otherLayers = S.data.layers.filter((l) => !isCountryLayer(l));
@@ -4194,7 +4469,8 @@
     const countryMode = !detailsOnly && isCountryLayer(layer);
     const start = ev ? parseD(ev.start) : preset.t != null ? parseD(msToD(preset.t, clickPrecision())) : null;
     const end = ev && ev.end ? parseD(ev.end) : null;
-    const period = ev ? isPeriod(ev) : preset.kind ? preset.kind === 'period' : layer.kind === 'period';
+    // Add memory (no preset layer) always starts as a moment; a layer row starts as that layer's kind.
+    const period = ev ? isPeriod(ev) : preset.kind ? preset.kind === 'period' : preset.layerId ? layer.kind === 'period' : false;
     // A post isn't drawn on the timeline by itself, so it takes a color code but no fill color.
     const sel = src && src.hex && !dp ? `x:${src.hex}` : src && src.colorId && colorById(src.colorId) ? `c:${src.colorId}` : 'layer';
     const customHex = src && src.hex && !dp ? src.hex : '#7d8796';
@@ -4232,10 +4508,10 @@
         ? `<input type="hidden" name="title" value="${esc(ev ? ev.title : '')}"><input type="hidden" name="layer" value="${layerId}">
       <div class="field country-field"><span>Country</span><div class="place-field" data-country-field></div></div>`
         : `<input class="title-in" name="title" type="text" maxlength="200" placeholder="What do you remember?" value="${esc(ev ? ev.title : '')}" aria-label="Title">
-      <label class="field"><span>Layer</span><select name="layer">${S.data.layers
+      <div class="field"><span>Layer</span><input type="hidden" name="layer" value="${layerId}"><div class="layer-pick" role="radiogroup" aria-label="Layer">${S.data.layers
         .filter((l) => l.id === layerId || !isCountryLayer(l))
-        .map((l) => `<option value="${l.id}"${l.id === layerId ? ' selected' : ''}>${esc(l.icon ? `${l.icon}  ${l.name}` : l.name)}</option>`)
-        .join('')}</select></label>`}
+        .map((l) => `<button type="button" role="radio" data-layer-pick="${l.id}" aria-checked="${l.id === layerId}" tabindex="${l.id === layerId ? 0 : -1}" title="${esc(l.name)}" style="--lp-fill:${l.color};--lp-ink:${inkOn(l.color)}">${layerMark(l, 'lmark sm')}<span>${esc(l.name)}</span></button>`)
+        .join('')}</div></div>`}
       <div class="seg" role="radiogroup" aria-label="Kind of memory">
         <button type="button" data-kind="moment" class="${period ? '' : 'on'}">A moment</button>
         <button type="button" data-kind="period" class="${period ? 'on' : ''}">A period of time</button>
@@ -4243,7 +4519,7 @@
       <div class="field"><span data-from-label>${period ? 'From' : 'When'}</span><div class="date-row">${dateInputs('s', start)}</div></div>
       <p class="form-note offer" data-offer hidden></p>
       <div class="field" data-until${period ? '' : ' hidden'}><span>Until</span><div class="date-row">${dateInputs('e', end)}</div>
-        <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still ongoing</label></div>
+        <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still going on</label></div>
       <p class="form-note" data-note hidden></p>
       <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="${countryMode ? 'Where you lived, what life was like there…' : 'Who was there, where it was, how it felt…'}">${esc(ev ? ev.notes : '')}</textarea></label>`}
       <div class="field"><span>${detailsOnly ? 'Photos and videos' : 'Photos'}</span><div class="photo-grid" data-photos></div><p class="photo-hint" data-photo-hint hidden>★ marks the thumbnail shown on your timeline. Click a photo to see it large.</p>
@@ -4273,7 +4549,7 @@
         <button type="submit" class="btn primary">Done</button>
       </div>
     </form>`;
-    openPopover(html, anchor, 'pop-form', () => finalize('close'));
+    openPopover(html, anchor, 'pop-form pop-ev', () => finalize('close'));
     const form = $('form', pop);
     const field = (n) => $(`[name="${n}"]`, form);
     if (target) {
@@ -4282,6 +4558,7 @@
     }
     form.dataset.kind = period ? 'period' : 'moment';
     let kindTouched = !!preset.kind;
+    let untilTouched = false; // she has been to the Until row and left it (or pressed Done)
     if (!detailsOnly) {
       wireDateRow(form, 's');
       wireDateRow(form, 'e');
@@ -4391,8 +4668,9 @@
             if (dEnd(en.s) <= dStart(s.s)) return { err: 'The end date is before the start date.', hasContent };
             endS = en.s;
           } else {
-            // Don't lose it: keep it as a moment until you know when it ended.
-            note = 'Saved as a moment for now — add when it ended (or tick “Still ongoing”) to show it as a period.';
+            // Don't lose it: keep it as a moment until you know when it ended. Said only once
+            // she has left the Until row empty, never while she is still on her way to it.
+            if (untilTouched) note = 'Saved as a moment for now — add when it ended (or tick “Still going on”) to show it as a period.';
           }
         }
       }
@@ -4496,7 +4774,8 @@
         else {
           const ex = extent(added);
           const inView = ex.b > S.view.start && ex.a < S.view.end;
-          toast(`Added “${added.title}”`, inView ? null : { label: 'Show me', fn: () => focusEvent(added.id) });
+          const lay = layerById(added.layerId);
+          toast(lay ? `Added “${added.title}” to ${lay.name}` : `Added “${added.title}”`, inView ? { label: 'Undo', fn: undo } : { label: 'Show me', fn: () => focusEvent(added.id) });
         }
       }
     }
@@ -4540,12 +4819,85 @@
       syncOngoing();
     }
 
-    field('layer').addEventListener('change', () => {
-      const l = layerById(field('layer').value);
+    // The Layer buttons are one radio group: one tab stop, arrows (or a first letter) move and pick.
+    // Picking sets the hidden "layer" input and fires its 'change', so everything below runs as it did for the list.
+    const layerIn = field('layer');
+    const pickBtns = $$('[data-layer-pick]', form);
+    const markLayer = (id) =>
+      pickBtns.forEach((b) => {
+        const on = b.dataset.layerPick === id;
+        b.setAttribute('aria-checked', String(on));
+        b.tabIndex = on ? 0 : -1;
+      });
+    const pickLayer = (b) => {
+      b.focus();
+      if (layerIn.value === b.dataset.layerPick) return;
+      layerIn.value = b.dataset.layerPick;
+      layerIn.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const pickRow = $('.layer-pick', form);
+    if (pickRow) {
+      pickRow.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-layer-pick]');
+        if (b) pickLayer(b);
+      });
+      pickRow.addEventListener('keydown', (e) => {
+        const i = pickBtns.indexOf(document.activeElement);
+        const n = pickBtns.length;
+        if (i < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+        let j = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % n;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + n) % n;
+        else if (e.key === 'Home') j = 0;
+        else if (e.key === 'End') j = n - 1;
+        else if (e.key.length === 1 && e.key !== ' ') {
+          // A first letter picks the next layer whose name starts with it (and never reaches the app's shortcuts).
+          const k = e.key.toLowerCase();
+          for (let s = 1; s <= n && j < 0; s++) {
+            const b = pickBtns[(i + s) % n];
+            if (b.title.toLowerCase().startsWith(k)) j = (i + s) % n;
+          }
+          e.stopPropagation();
+          if (j < 0) return;
+        } else return;
+        e.preventDefault();
+        e.stopPropagation();
+        pickLayer(pickBtns[j]);
+      });
+    }
+
+    layerIn.addEventListener('change', () => {
+      const l = layerById(layerIn.value);
       if (!l) return;
+      markLayer(l.id);
       $('[data-layer-dot]', form).style.background = l.color;
-      if (isNew && !target && !kindTouched) setKind(l.kind === 'period' ? 'period' : 'moment');
+      // A new memory takes the new layer's usual kind until she picks one herself.
+      if (isNew && !kindTouched) {
+        setKind(l.kind === 'period' ? 'period' : 'moment');
+        apply();
+      }
     });
+    // Leaving the Until row (to anywhere outside it) is when the "Saved as a moment for now" note may show.
+    // (A details-only form has no date rows.)
+    const untilRow = $('[data-until]', form);
+    if (untilRow) {
+      untilRow.addEventListener('focusout', (e) => {
+        if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return;
+        untilTouched = true;
+        apply();
+      });
+    }
+    // Opening More details or anything else that makes the form taller keeps it inside the window.
+    $('.more-details', form).addEventListener('toggle', () => {
+      if (!pop.hidden && pop.contains(form)) positionPopover();
+    });
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (!pop.hidden && pop.contains(form)) positionPopover();
+        else if (!form.isConnected) ro.disconnect();
+      });
+      ro.observe(form);
+    }
 
     const colorIn = field('color');
     const markChip = (el) => $$('.chip', form).forEach((c) => c.classList.toggle('on', c === el));
@@ -4800,6 +5152,7 @@
         if (el) el.focus();
         return;
       }
+      untilTouched = true;
       const ok = apply();
       if (!ok && lastErr) return;
       closePopover();
@@ -4945,15 +5298,28 @@
     }
     renderPhotos();
     renderLinks();
+    // Place the form once more now that its photos and links are drawn; later fits keep this top edge.
+    if (!pop.hidden && pop.contains(form)) {
+      delete pop.dataset.fitTop;
+      pop.style.maxHeight = '';
+      positionPopover();
+    }
     if (detailsOnly) {
       // The first thing to pick: the color code that's on (or None).
       const first = $('.details-only .chip.on', form) || $('.details-only button', form);
       if (first) first.focus();
       return;
     }
-    const ti = countryInput || (countryMode ? null : field('title'));
+    // A memory that has no date yet (from Unplaced) opens with the cursor in its Year box.
+    const ti = !isNew && !target.start ? field('sy') : countryInput || (countryMode ? null : field('title'));
     if (ti) ti.focus();
-    if (!isNew) ti.setSelectionRange(ti.value.length, ti.value.length);
+    if (!isNew && ti && ti.setSelectionRange) {
+      try {
+        ti.setSelectionRange(ti.value.length, ti.value.length);
+      } catch {
+        /* number boxes have no text selection; a chosen country has no box */
+      }
+    }
     if (isNew && !countryMode) tourFormOpened(form, () => target);
   }
 
@@ -5391,6 +5757,75 @@
     });
   }
 
+  // Fits the card's peek (note and photos under the date) into the title card. When space is short it
+  // first tries the peek in the title's column, beside the facts (so the facts don't climb into the round
+  // buttons, which are three tall on a photo card); then drops, in turn: the thumbnails (with a note, the
+  // photo count and "More ›" then end the note's last line, so the card still says it has photos), the
+  // note's second line, then the whole peek (the card then looks as it does without one). The title,
+  // date, facts, peek and the round buttons never overlap, and no peek line runs out of its room.
+  // "More ›" shows only when the details hold something the peek doesn't show in full.
+  function fitPeek(peekEl, body, nOthers, showArrow) {
+    const card = peekEl.closest('.ev-card');
+    const stage = $('.card-stage', card);
+    const hero = $('.card-hero', card);
+    const heroText = $('.hero-text', card);
+    const heroMain = $('.hero-main', card);
+    const note = $('.peek-note', peekEl);
+    const moreBtn = $('[data-peek-more]', peekEl);
+    const count = $('.peek-count', peekEl);
+    const focused = peekEl.contains(document.activeElement) ? document.activeElement : null;
+    // Each step keeps what the one before it dropped, first under the whole title block, then 'beside'
+    // the facts. With a note, 'no-pics' hides the photo row and its count moves up to the end of the
+    // note's last line, so dropping the thumbnails costs no height.
+    const drops = [''];
+    if (nOthers) drops.push(note ? 'no-pics' : 'no-thumbs');
+    if (note) drops.push(nOthers ? 'no-pics note-1' : 'note-1');
+    const steps = [...drops.flatMap((d) => [d, `${d} beside`.trim()]), 'off'];
+    const pad = 4;
+    const hit = (a, b) => a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
+    const textRects = (el) => { const r = document.createRange(); r.selectNodeContents(el); return [...r.getClientRects()]; };
+    const shown = (el) => el.offsetParent !== null;
+    const fits = () => {
+      if (hero.offsetHeight > stage.clientHeight + 1) return false;
+      if ($$('.peek-row, .peek-count', peekEl).some((el) => shown(el) && el.scrollWidth > el.clientWidth + 1)) return false;
+      const tools = $$('.card-x, .hero-tools .hero-btn', card).map((b) => b.getBoundingClientRect());
+      const words = [
+        ...$$('.card-layer, h3, .card-when', heroText).flatMap(textRects),
+        ...$$('.card-facts li', heroText).map((li) => li.getBoundingClientRect()),
+        ...$$('.peek-thumb, .peek-count, .peek-more', peekEl).filter(shown).map((el) => el.getBoundingClientRect()),
+        ...(note ? textRects(note) : []),
+      ];
+      return !words.some((w) => tools.some((t) => hit(w, t)));
+    };
+    moreBtn.hidden = false; // measured at its widest, so a note that fits beside it fits without it too
+    let step = 'off';
+    for (const s of steps) {
+      peekEl.hidden = s === 'off';
+      peekEl.className = `card-peek ${s}`.trim();
+      // Under the title block, or in the title's column. (Moved only when out of place.)
+      const beside = /beside/.test(s);
+      if (beside ? peekEl.parentNode !== heroMain : peekEl.previousElementSibling !== heroText) {
+        if (beside) heroMain.append(peekEl);
+        else heroText.after(peekEl);
+      }
+      // The photo count, then "More ›", end the last line that shows.
+      const row = note && (!nOthers || /no-pics/.test(s)) ? $('.peek-text', peekEl) : $('.peek-pics', peekEl);
+      const tail = count ? [count, moreBtn] : [moreBtn];
+      if (row && [...row.children].slice(-tail.length).some((el, i) => el !== tail[i])) row.append(...tail);
+      if (s === 'off' || fits()) { step = s; break; }
+    }
+    // Moving a focused thumbnail or "More ›" loses the focus: give it back.
+    if (focused && document.activeElement !== focused && shown(focused)) focused.focus({ preventScroll: true });
+    const on = step !== 'off';
+    card.classList.toggle('has-peek', on);
+    showArrow(!on);
+    if (!on) { card.style.removeProperty('--fs'); return; }
+    // The header's fade moves up with the text, so the words always sit on its dark part.
+    card.style.setProperty('--fs', `${Math.min(0, (heroText.offsetTop / hero.offsetHeight) * 100 - 62).toFixed(1)}%`);
+    const noteCut = note && note.scrollHeight > note.clientHeight + 1;
+    const extra = [...body.children].some((c) => !c.matches('.notes, .card-photos'));
+    moreBtn.hidden = !(extra || noteCut || nOthers > 3 || /no-pics|no-thumbs/.test(step));
+  }
   function openEventCard(id, anchor, opts = {}) {
     const ev = eventById(id);
     if (!ev) return;
@@ -5431,13 +5866,22 @@
       lock: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="2"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></svg>',
     };
     const canPhoto = Store.mode === 'server';
+    // The peek: the note's first lines and the other photos, under the date, so the card shows what's
+    // inside. "More ›" sits at the end of its last line. With no note and no other photos there's no peek.
+    const note = String(ev.notes || '').replace(/\n\s*\n/g, '\n').trim().slice(0, 600);
+    const peekThumbs = others.slice(0, 3).map((p, i) => `<button type="button" class="peek-thumb" data-photo="${p.id}" aria-label="See photo ${i + 1} large" title="See it large"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')
+      + (others.length > 3 ? `<button type="button" class="peek-thumb peek-plus" data-photo="${others[3].id}" aria-label="See ${others.length - 3} more photos" title="See them large">+${others.length - 3}</button>` : '');
+    const peekMore = '<button type="button" class="peek-more" data-peek-more hidden>More<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>';
+    const peek = !note && !others.length ? ''
+      : `<div class="card-peek" data-peek>${note ? `<div class="peek-row peek-text"><p class="peek-note">${esc(note)}</p>${others.length ? '' : peekMore}</div>` : ''}${others.length
+        ? `<div class="peek-row peek-pics"><div class="peek-thumbs">${peekThumbs}</div><span class="peek-count">${others.length} ${cov ? 'more ' : ''}photo${others.length === 1 ? '' : 's'}</span>${peekMore}</div>` : ''}</div>`;
     const html = `<div class="ev-card hero-${hero}" style="--ev:${color}">
+      <button type="button" class="hero-btn card-x" data-close aria-label="Close" title="Close">${IC.close}</button>
       <div class="card-stage"><div class="card-hero">
         <div class="card-media" aria-hidden="true">${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : poster ? `<img src="${photoUrl(poster)}" alt="">` : flag ? `<svg viewBox="0 0 600 340" preserveAspectRatio="xMidYMin slice">${LLFlags.svg(flag, 600, 340)}</svg>` : ''}</div>
         <div class="hero-tools">
           <div class="hero-row">
             ${locked ? `<button type="button" class="hero-btn lock" data-unlock aria-label="Locked in place. Click to unlock." title="Locked in place. Click to unlock.">${IC.lock}</button>` : ''}
-            <button type="button" class="hero-btn" data-close aria-label="Close" title="Close">${IC.close}</button>
           </div>
           ${cov ? `<button type="button" class="hero-btn sq" data-photo="${cov.id}" aria-label="See the photo large" title="See the photo large">${IC.open}</button>` : ''}
           ${canPhoto ? `<button type="button" class="hero-btn sq" data-cover-pick aria-haspopup="dialog" aria-label="${cov ? 'Change the photo' : 'Add a photo'}" title="${cov ? 'Change the photo' : 'Add a photo'}">${IC.photo}</button>` : ''}
@@ -5452,6 +5896,7 @@
           </div>
           ${facts ? `<ul class="card-facts">${facts}</ul>` : ''}
         </div>
+        ${peek}
         <button type="button" class="card-more" data-card-more hidden aria-label="Show the details" title="Notes, people and more"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 8 4.5 4.5L14.5 8"/></svg></button></div>
         <div class="card-body">
           ${code ? `<div class="tags"><span class="tag"><i style="background:${code.hex}"></i>${esc(code.name)}</span></div>` : ''}
@@ -5497,11 +5942,21 @@
     const stage = $('.card-stage', pop);
     const body = $('.card-body', pop);
     const more = $('[data-card-more]', pop);
+    const toDetails = () => stage.scrollTo({ top: body.offsetTop - 8, behavior: 'smooth' });
     if (body.children.length) {
-      more.hidden = false;
-      more.addEventListener('click', () => stage.scrollTo({ top: body.offsetTop - 8, behavior: 'smooth' }));
+      more.addEventListener('click', toDetails);
       stage.addEventListener('scroll', () => more.classList.toggle('gone', stage.scrollTop > 20), { passive: true });
     }
+    // The ⌄ button shows only on a card without a peek (its "More ›" link does the same job).
+    const showArrow = (on) => { more.hidden = !on || !body.children.length; };
+    const peekEl = $('[data-peek]', pop);
+    if (peekEl) {
+      $('[data-peek-more]', peekEl).addEventListener('click', toDetails);
+      const fit = () => fitPeek(peekEl, body, others.length, showArrow);
+      fit();
+      const ro = new ResizeObserver(() => (peekEl.isConnected ? fit() : ro.disconnect()));
+      ro.observe(stage);
+    } else showArrow(true);
     const unlockBtn = $('[data-unlock]', pop);
     if (unlockBtn) {
       unlockBtn.addEventListener('click', () => {
@@ -5526,7 +5981,7 @@
     function drawPanel() {
       panel.innerHTML = `<p class="cover-pick-h">${cov ? 'Change the photo' : 'Add a photo'}</p>
         ${ev.photos.length ? `<div class="cover-pick-grid">${ev.photos.map((p) => `<button type="button" data-cover="${p.id}" class="${cov && cov.id === p.id ? 'on' : ''}" aria-label="Use this photo" title="Use this photo"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : '<p class="cover-pick-note">This memory has no photos yet.</p>'}
-        <button type="button" class="btn small" data-cover-upload>${IC.photo}Upload a photo…</button>
+        <button type="button" class="btn small" data-cover-upload>${IC.photo}Choose a photo…</button>
         ${cov ? `<button type="button" class="link-btn small" data-cover-none>${flag ? 'Show the flag instead' : 'No photo on the card'}</button>` : ''}`;
     }
     const pickBtn = $('[data-cover-pick]', pop);
@@ -5562,7 +6017,7 @@
         const up = $('[data-cover-upload]', panel);
         if (up) {
           up.disabled = true;
-          up.textContent = 'Uploading…';
+          up.textContent = 'Adding…';
         }
         try {
           const photo = await uploadPhoto(f);
@@ -5572,7 +6027,7 @@
           toast(`Couldn’t add “${f.name}”: ${err.message}`);
           if (up) {
             up.disabled = false;
-            up.textContent = 'Upload a photo…';
+            up.textContent = 'Choose a photo…';
           }
         }
       });
@@ -5759,7 +6214,17 @@
       else html = `<span class="fb-who"><i class="fb-dot" style="background:${c.hex}"></i>${esc(c.name)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')}</span>`;
     }
     if (!S.filter) {
-      filterBar.hidden = true;
+      // A search fades the rest of the timeline: say so, with a way to see the matches and a way out.
+      const q = S.search.trim();
+      if (!q) {
+        filterBar.hidden = true;
+        return;
+      }
+      const hits = S.data.events.filter((ev) => !isDimmed(ev));
+      const n = hits.length;
+      const placed = hits.some((ev) => ev.start); // Show them all can only fit memories that have a date
+      filterBar.innerHTML = `<span class="fb-who fb-query" title="${esc(q)}">Search: ${esc(q)}</span><span class="fb-sub">${n ? `${plural(n, 'memory matches', 'memories match')} · the rest are faded` : 'No memories match · everything is faded'}</span><span class="sp"></span>${placed ? '<button type="button" class="btn small" data-fb="fit">Show them all</button>' : ''}<button type="button" class="x" data-fb="clear" title="Clear search (Esc)" aria-label="Clear search">×</button>`;
+      filterBar.hidden = false;
       return;
     }
     filterBar.innerHTML = `${html}<span class="sp"></span>${typeof playLife === 'function' ? '<button type="button" class="btn small" data-fb="play">▶ Play these</button>' : ''}<button type="button" class="btn small" data-fb="fit">Show them all</button><button type="button" class="x" data-fb="clear" title="Show everything (Esc)" aria-label="Show everything">×</button>`;
@@ -5768,10 +6233,11 @@
   filterBar.addEventListener('click', (e) => {
     const b = e.target.closest('[data-fb]');
     if (!b) return;
-    if (b.dataset.fb === 'clear') setFilter(null);
+    if (b.dataset.fb === 'clear') S.filter ? setFilter(null) : clearSearch();
     else if (b.dataset.fb === 'play') playLife({ filter: S.filter });
     else if (b.dataset.fb === 'fit') {
-      const evs = S.data.events.filter((ev) => ev.start && filterHit(ev));
+      // A filter fits to its memories; a search alone fits to the ones it leaves unfaded.
+      const evs = S.data.events.filter((ev) => ev.start && (S.filter ? filterHit(ev) : !isDimmed(ev)));
       if (!evs.length) return;
       const a = Math.min(...evs.map((ev) => extent(ev).a));
       const z = Math.max(...evs.map((ev) => extent(ev).b));
@@ -6121,7 +6587,9 @@
     closePopover();
     hideCtx();
     if (!modal.hidden) closeModal();
-    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0 };
+    // Where the timeline was before Play, so closing it goes back there (kept when the scope changes).
+    const back = !playerEl.hidden && PL.back ? PL.back : { ...S.view };
+    PL = { sc, list, i: 0, photo: 0, playing: true, speed: PL.speed || 1, timer: 0, back };
     playerEl.hidden = false;
     document.body.classList.add('playing');
     drawPlayerFrame();
@@ -6133,12 +6601,10 @@
     playerEl.hidden = true;
     playerEl.innerHTML = '';
     document.body.classList.remove('playing');
-    const ev = PL.list[PL.i];
+    const back = PL.back;
     PL = { speed: PL.speed };
-    if (ev) {
-      S.sel = ev.id;
-      focusEvent(ev.id); // leave the timeline where you stopped
-    }
+    // Back to the view you had before Play, with nothing opened on it.
+    if (back && Number.isFinite(back.start) && Number.isFinite(back.end)) animateTo(back);
   }
   function drawPlayerFrame() {
     const scopes = [{ label: 'Your whole life', sc: {} }]
@@ -6334,6 +6800,8 @@
     Object.assign(PL, { sc: s.sc, list, playing: true });
     drawPlayerFrame();
     showSlide(0);
+    const scopeEl = playerEl.querySelector('.pl-scope'); // the list was redrawn: keep keyboard focus on the new one (Esc still leaves Play)
+    if (scopeEl) scopeEl.focus();
   });
   // The controls fade away while you watch, and come back when you move the mouse.
   let plIdle = 0;
@@ -7284,15 +7752,34 @@
     }
     return `<p class="set-line">Last backup: ${stampText(last.at)}</p>${where}${acts('Back up now')}`;
   }
+  // For the "Saved" chip's tooltip and its click message.
+  function backupStatusText() {
+    const last = lastBackup();
+    return last ? `Last backup: ${stampText(last.at)}` : 'No backup yet';
+  }
   function refreshBackupRow() {
     const row = $('[data-backup-row]', modalCard);
     if (row) row.innerHTML = backupRowHtml();
+    const pill = $('#savePill');
+    if (pill.classList.contains('saved')) pill.title = savedTitle(); // it says when the last backup was
   }
+  // Start over waits here for its backup download to end (saved, cancelled or failed): it says so
+  // itself, so the usual "Backup saved" toast doesn't replace its Undo. { url: its blob: address, resolve }
+  let backupWaiter = null;
   if (Desk && Desk.backup) {
     Desk.backup.get().then((s) => { if (s) (backupState = s), refreshBackupRow(); }).catch(() => {});
     Desk.backup.onState((s) => {
       const before = backupState.last && backupState.last.at;
       backupState = s || { last: null, failed: null };
+      const done = s && s.done;
+      if (done && backupWaiter && done.url && done.url === backupWaiter.url) {
+        const w = backupWaiter;
+        backupWaiter = null;
+        if (done.outcome === 'completed') backupError = '';
+        refreshBackupRow();
+        return w.resolve(done);
+      }
+      if (done && done.outcome === 'cancelled') return refreshBackupRow(); // the person chose that: nothing to say
       if (backupState.last && backupState.last.at !== before) {
         backupError = '';
         toast(`Backup saved in ${shortPath(backupState.last.folder, 46)}`, { label: 'Show', fn: () => Desk.backup.show() });
@@ -7317,6 +7804,7 @@
       case 'latest':
         return line(`LifeLine ${esc(cur)} is up to date`) + (u.checkedAt ? note(`Checked ${agoText(u.checkedAt)}`) : '') + check(false);
       case 'available':
+        if (u.downloadFailed) return line(`LifeLine ${v} is available`) + `<p class="set-err"><span aria-hidden="true">⚠</span><span>The download didn’t finish. Are you online?</span></p>` + `<div class="set-acts">${btn('Try again', 'now')}${notes}</div>`;
         return line(`LifeLine ${v} is available`) + note(`You have ${esc(cur)}.`) + `<div class="set-acts">${btn('Update now', 'now')}${notes}</div>`;
       case 'downloading':
         return line(`Downloading LifeLine ${v}… ${u.percent || 0}%`) + `<span class="update-bar set-bar"><i style="width:${u.percent || 0}%"></i></span>` + note('You can keep using LifeLine while it downloads.');
@@ -7330,9 +7818,19 @@
         return line(`LifeLine ${esc(cur)}`) + note('Updates work in the installed app.');
     }
   }
+  // Redrawn every minute and on every change: keyboard focus stays on the same control (by what it
+  // does), or the nearest one left, instead of falling out of the window.
   function refreshSettingsUpdate() {
     const el = $('[data-set-update]', modalCard);
-    if (el) el.innerHTML = settingsUpdateHtml();
+    if (!el) return;
+    const html = settingsUpdateHtml();
+    if (el.shownHtml === html) return;
+    const had = el.contains(document.activeElement) ? document.activeElement.dataset.updateAct || '' : null;
+    el.innerHTML = html;
+    el.shownHtml = html;
+    if (had === null) return;
+    const to = $(`[data-update-act="${had}"]:not(:disabled)`, el) || $('button:not(:disabled), a[href]', el) || el.closest('.set-row').querySelector('[data-update-auto]');
+    if (to) to.focus();
   }
   if (Desk) setInterval(refreshSettingsUpdate, 60000); // keeps "Checked 5 minutes ago" true
 
@@ -7487,8 +7985,7 @@
     form.addEventListener('click', async (e) => {
       if (e.target.closest('[data-backup]')) {
         apply();
-        const ok = await exportData();
-        if (ok && !(Desk && Desk.backup)) lsSet(LS_LAST_BACKUP, String(Date.now()));
+        await exportData();
         refreshBackupRow();
       } else if (e.target.closest('[data-backup-show]')) {
         const shown = await Desk.backup.show();
@@ -7496,7 +7993,7 @@
       } else if (e.target.closest('[data-restore]')) {
         if (!apply()) return;
         closeModal(true);
-        $('#importFile').click();
+        pickRestoreFile();
       } else if (e.target.closest('[data-about]')) {
         apply();
         openAbout();
@@ -7510,7 +8007,8 @@
       syncBornEvent('');
       commit('Start over');
       fitLife(false);
-      toast('Your timeline is empty again', { label: 'Undo', fn: undo });
+      // One toast slot: where the backup went and Undo share it.
+      toast(`${ok.backup ? `${ok.backup} · ` : ''}Your timeline is empty again`, { label: 'Undo', fn: undo });
     });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -7518,39 +8016,59 @@
     });
   }
 
-  // Start over: a clear warning, with a backup saved first (ticked by default). Resolves true once it's safe to erase.
+  // Start over: a clear warning, with a backup saved first (ticked by default). Resolves
+  // { backup: 'in <folder>' | '' } once it's safe to erase, or null. On the desktop it waits until
+  // the backup file is really written; a cancelled or failed save erases nothing and says why.
   function confirmErase() {
     const n = S.data.events.length;
     const extra = S.data.chapters.length ? ', your chapters' : '';
-    return new Promise((resolve) => {
+    return new Promise((r) => {
+      let settled = false;
+      const resolve = (v) => {
+        if (!settled) (settled = true), r(v);
+      };
       openModal(
         `<h2>Start over with an empty timeline?</h2>
         <p class="erase-warn"><b>Everything on your timeline will be deleted:</b> ${n ? `all ${plural(n, 'memory', 'memories')}` : 'your layers'}${extra}, and your layers and color codes go back to the starting set. Only your name, birthday and timeline years are kept.</p>
         ${n ? `<label class="check erase-backup"><input type="checkbox" data-backup checked><span>Save a backup file first <em>(recommended)</em><small>You can bring everything back later with Settings → Restore from backup.</small></span></label>` : ''}
+        <p class="form-err erase-msg" data-erase-msg role="alert" hidden></p>
         <div class="modal-actions"><span class="sp"></span>
           <button type="button" class="btn" data-no>Cancel</button>
           <button type="button" class="btn danger" data-yes>${n ? 'Back up and erase' : 'Erase everything'}</button>
         </div>`,
-        { onClose: () => resolve(false) }
+        { onClose: () => resolve(null) }
       );
       const box = $('[data-backup]', modalCard);
       const yes = $('[data-yes]', modalCard);
-      if (box) box.addEventListener('change', () => (yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything'));
+      const msg = $('[data-erase-msg]', modalCard);
+      if (box)
+        box.addEventListener('change', () => {
+          yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything';
+          msg.hidden = true;
+        });
       $('[data-no]', modalCard).addEventListener('click', () => closeModal());
       yes.addEventListener('click', async () => {
+        let backup = '';
         if (box && box.checked) {
           yes.disabled = true;
+          box.disabled = true;
           yes.textContent = 'Saving backup…';
-          const saved = await exportData({ wait: true });
-          if (!saved) {
-            // No backup, no erase: the person decides again.
+          msg.hidden = true;
+          const saved = await exportData({ wait: true, stillWanted: () => !settled && yes.isConnected });
+          if (settled || !yes.isConnected) return; // this window was closed meanwhile: erase nothing
+          if (!saved.ok) {
+            // No backup, no erase: the window stays open, says why, and the person decides again.
             yes.disabled = false;
-            yes.textContent = 'Back up and erase';
+            box.disabled = false;
+            yes.textContent = box.checked ? 'Back up and erase' : 'Erase everything';
+            msg.textContent = saved.msg || 'The backup wasn’t saved, so nothing was erased.';
+            msg.hidden = false;
             return;
           }
+          backup = saved.where ? `Backup saved ${saved.where}` : saved.handed ? 'Backup sent to your browser’s downloads' : '';
         }
         closeModal(true);
-        resolve(true);
+        resolve({ backup });
       });
       $('[data-no]', modalCard).focus();
     });
@@ -7679,6 +8197,14 @@
 
   // ═══════════════════════════════════════════════════════════ snapshot (whole-life picture)
   let snapUrl = null;
+  // Desktop: "Save picture…" opens a Save window; main.cjs says where the picture went (once, here).
+  if (Desk && Desk.snapshot) {
+    Desk.snapshot.onState((s) => {
+      if (!s) return;
+      if (s.outcome === 'completed') toast(`Picture saved in ${shortPath(s.folder || '', 46)}`, { label: 'Show', fn: () => Desk.snapshot.show() });
+      else if (s.outcome === 'failed') toast('The picture wasn’t saved. Try again, or pick another folder.');
+    });
+  }
   async function buildSnapshot() {
     const W = 1800;
     const SCALE = 2;
@@ -7751,7 +8277,7 @@
       <div class="modal-actions">
         <span class="hint">Every visible layer, with photo thumbnails.</span><span class="sp"></span>
         <button type="button" class="btn" data-copy disabled>Copy image</button>
-        <button type="button" class="btn primary" data-dl disabled>Download PNG</button>
+        <button type="button" class="btn primary" data-dl disabled>Save picture…</button>
       </div>`,
       {
         wide: true,
@@ -7778,7 +8304,7 @@
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
           toast('Snapshot copied — paste it anywhere');
         } catch {
-          toast('Copying isn’t available here — use Download instead');
+          toast('Copying isn’t available here — use Save picture instead');
         }
       });
     } catch (err) {
@@ -7788,25 +8314,51 @@
   }
 
   // ═══════════════════════════════════════════════════════════ export / import
-  function download(blob, name) {
+  // Returns the blob: address, which main.cjs echoes back for a backup (so Start over knows its own).
+  // keep: the caller revokes it (once the Save window is answered).
+  function download(blob, name, keep) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    if (!keep) setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return a.href;
   }
   // One file with everything: the timeline and every photo (made by the server as a .zip).
-  // opts.wait: download the whole backup before returning (Start over erases right after).
-  // Returns true when the backup file was handed to the browser.
+  // opts.wait (Start over, which erases right after): download the whole backup before returning
+  // and say nothing on success, since Start over's own toast says where it went. On the desktop it
+  // also waits for the Save window and the file write: main.cjs reports how the download ended.
+  // Returns { ok, where: 'in <folder>' | '', msg: why not, for Start over's window }.
+  // The browser version can't see where the file went, so it notes the time it was handed over.
   async function exportData(opts = {}) {
+    const deskBackup = !!(Desk && Desk.backup);
+    const handedOver = () => {
+      if (deskBackup) return;
+      lsSet(LS_LAST_BACKUP, String(Date.now()));
+      refreshBackupRow();
+    };
+    const fail = (msg) => {
+      if (!opts.wait) toast(msg);
+      return { ok: false, where: '', msg: `${msg} Nothing was erased.` };
+    };
     if (Store.mode !== 'server') {
-      download(new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' }), `LifeLine backup ${todayFileStamp()}.json`);
-      toast('Backup downloaded');
-      return true;
+      const jsonBlob = new Blob([JSON.stringify(S.data, null, 2)], { type: 'application/json' });
+      if (opts.wait && deskBackup) return waitForSave(jsonBlob, `LifeLine backup ${backupFileStamp()}.json`);
+      download(jsonBlob, `LifeLine backup ${backupFileStamp()}.json`);
+      handedOver();
+      if (!opts.wait) toast('Backup downloaded');
+      return { ok: true, where: '', handed: true, msg: '' };
     }
+    // The backup is made from the saved file, so wait until the latest changes are in it.
     await Store.flush();
+    for (let i = 0; i < 50 && (Store.saving || Store.dirty) && !Store.blocked; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      if (!Store.saving && Store.dirty) await Store.flush();
+    }
+    if (Store.saving || Store.dirty) return fail('Your latest changes aren’t saved yet, so a backup would miss them. Try again in a moment.');
+    const unreachable = (err) => (err.message === 'Failed to fetch' ? (Desk ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message);
     let info;
     try {
       const r = await fetch('api/backup.zip?check=1', { cache: 'no-store' });
@@ -7814,43 +8366,71 @@
       if (!r.ok) throw new Error(`the server answered ${r.status}`);
       info = await r.json();
     } catch (err) {
-      backupError = err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message;
-      toast(`Couldn’t make a backup: ${backupError}`);
-      return false;
+      backupError = unreachable(err);
+      return fail(`Couldn’t make a backup: ${backupError}.`);
     }
-    if (!info.ok && opts.wait) {
-      toast('Your photos are too big for one backup file. Copy the LifeLine\\data folder to another drive first, then untick the backup to start over.');
-      return false;
-    }
+    if (!info.ok && opts.wait) return fail('Your photos are too big for one backup file. Copy the LifeLine\\data folder to another drive first, then untick the backup to start over.');
     if (!info.ok) {
       openModal(`<h2>Too big for one file</h2><p>Your photos add up to more than one backup file can hold. To back up everything, copy the whole <code>LifeLine\\data</code> folder to another drive instead.</p><div class="modal-actions"><span class="sp"></span><button type="button" class="btn primary" data-close>OK</button></div>`);
-      return false;
+      return { ok: false, where: '', msg: '' };
     }
     backupError = '';
     const mb = info.bytes / 1048576;
     const files = [info.photos ? plural(info.photos, 'photo', 'photos') : '', info.videos ? plural(info.videos, 'video', 'videos') : ''].filter(Boolean).join(' and ');
     const what = `your timeline${files ? ` and ${files}` : ''}`;
+    const name = `LifeLine backup ${backupFileStamp()}.zip`;
     if (opts.wait) {
+      let blob;
       try {
         const r = await fetch(`api/backup.zip?t=${Date.now()}`, { cache: 'no-store' });
         if (!r.ok) throw new Error(`the server answered ${r.status}`);
-        download(await r.blob(), `LifeLine backup ${todayFileStamp()}.zip`);
+        blob = await r.blob();
       } catch (err) {
-        backupError = err.message === 'Failed to fetch' ? (window.lifelineDesktop ? 'LifeLine can’t reach its save folder' : 'LifeLine’s black window seems to be closed') : err.message;
-      toast(`Couldn’t make a backup: ${backupError}`);
-        return false;
+        backupError = unreachable(err);
+        return fail(`Couldn’t make a backup: ${backupError}.`);
       }
-      toast(`Backup saved: ${what} in one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB), in your Downloads folder`);
-      return true;
+      // Start over was closed while the backup was being made: don't open a Save window for it.
+      if (opts.stillWanted && !opts.stillWanted()) return { ok: false, where: '', msg: '' };
+      if (!deskBackup) {
+        download(blob, name);
+        handedOver();
+        return { ok: true, where: '', handed: true, msg: '' };
+      }
+      return waitForSave(blob, name);
     }
     const a = document.createElement('a');
     a.href = `api/backup.zip?t=${Date.now()}`;
-    a.download = `LifeLine backup ${todayFileStamp()}.zip`;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
+    handedOver();
     toast(`Backing up ${what} into one file (${mb < 1 ? 'under 1' : Math.round(mb)} MB)`);
-    return true;
+    return { ok: true, where: '', msg: '' };
+
+    // Desktop: Windows' Save window asks where; erase only once this file (matched by its blob:
+    // address, since a Back up now may still be writing) is really written.
+    async function waitForSave(blob, name) {
+      if (backupWaiter) backupWaiter.resolve({ outcome: 'cancelled', folder: '' }); // never two waiting at once
+      const waiter = { url: '', resolve: null };
+      const ended = new Promise((res) => (waiter.resolve = res));
+      backupWaiter = waiter;
+      waiter.url = download(blob, name, true);
+      const d = await ended;
+      setTimeout(() => URL.revokeObjectURL(waiter.url), 1000);
+      // Start over was closed while its Save window was open: nothing is erased, but say where the file went.
+      if (opts.stillWanted && !opts.stillWanted()) {
+        if (d.outcome === 'completed') toast(`Backup saved in ${shortPath(d.folder || '', 46)} · Nothing was erased`, { label: 'Show', fn: () => Desk.backup.show() });
+        return { ok: false, where: '', msg: '' };
+      }
+      if (d.outcome === 'completed') return { ok: true, where: d.folder ? `in ${shortPath(d.folder, 40)}` : '', msg: '' };
+      if (d.outcome === 'cancelled') return { ok: false, where: '', msg: 'No backup was saved, because the Save window was closed. Nothing was erased.' };
+      return {
+        ok: false,
+        where: '',
+        msg: `The backup couldn’t be saved${d.folder ? ` to ${shortPath(d.folder, 46)}` : ''}, so nothing was erased. Plug the drive in, or pick another place, then try again.`,
+      };
+    }
   }
 
   // Reading a backup .zip in the browser, one piece at a time (no need to load it all).
@@ -7895,11 +8475,65 @@
   }
   const MIME_OF = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp' };
 
-  $('#importFile').addEventListener('change', async (e) => {
+  // Restore from backup…: the desktop app asks with its own Open window, which starts in the folder
+  // of the last backup; the browser version uses the hidden file input. Both end in restoreFile().
+  let restorePicking = false;
+  async function pickRestoreFile() {
+    if (!(Desk && Desk.backup && Desk.backup.pickRestore)) return $('#importFile').click();
+    if (restorePicking) return; // one restore at a time
+    restorePicking = true;
+    try {
+      await pickAndRestore();
+    } finally {
+      restorePicking = false;
+    }
+  }
+  async function pickAndRestore() {
+    let picked;
+    try {
+      picked = await Desk.backup.pickRestore();
+    } catch {
+      picked = null;
+    }
+    if (!picked || picked.canceled) return;
+    if (picked.error) return toast(picked.error);
+    // The whole file is copied to the page before the confirm, so a big backup on a slow drive
+    // can take a while: after a short pause a locked "Reading your backup…" dialog says so.
+    let blob;
+    let busy = false;
+    const slow = setTimeout(() => {
+      if (!modal.hidden) return; // another dialog is open: don't cover it
+      busy = true;
+      openModal('<div data-restore-busy><h2>Restoring your backup</h2><p>Reading your backup…</p></div>', { locked: true });
+    }, 300);
+    try {
+      const r = await fetch(`api/restore/${encodeURIComponent(picked.token)}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error();
+      blob = await r.blob();
+    } catch {
+      return toast('That file couldn’t be restored: LifeLine couldn’t read it');
+    } finally {
+      clearTimeout(slow);
+      if (busy && $('[data-restore-busy]', modalCard)) closeModal(true);
+    }
+    await restoreFile(new File([blob], picked.name, { lastModified: picked.modified }));
+  }
+  $('#importFile').addEventListener('change', (e) => {
     const input = e.target;
     const file = input.files && input.files[0];
     input.value = '';
-    if (!file) return;
+    if (file) restoreFile(file);
+  });
+  // "LifeLine backup 2026-12-03.zip" -> "Saved 3 December 2026. ", or '' for any other name.
+  function backupSavedText(name) {
+    const m = /^LifeLine backup (\d{4})-(\d{2})-(\d{2})/i.exec(name || '');
+    if (!m) return '';
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (isNaN(d) || d.getMonth() !== +m[2] - 1) return '';
+    return `Saved ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}. `;
+  }
+
+  async function restoreFile(file) {
     let data;
     let zip = null;
     let photoEntries = [];
@@ -7924,7 +8558,7 @@
     const files = [nPhotos ? plural(nPhotos, 'photo', 'photos') : '', nVideos ? plural(nVideos, 'video', 'videos') : ''].filter(Boolean).join(' and ');
     const ok = await confirmBox(
       'Replace your timeline with this backup?',
-      `Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${files ? ` and ${files}` : ''}. You can undo right after.`,
+      `${backupSavedText(file.name)}Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${files ? ` and ${files}` : ''}. You can undo right after.`,
       'Replace',
       false
     );
@@ -7963,6 +8597,7 @@
     S.multi = new Set();
     S.search = '';
     S.tq = null;
+    S.ageTq = null;
     searchIn.value = '';
     searchResults.hidden = true;
     renderSelBar();
@@ -7974,9 +8609,9 @@
     applyTheme();
     commit('Restore a backup');
     fitLife(false);
-    // One message, so a failure is never hidden behind "restored" (a second toast replaces the first).
+    // One message, so a failure is never hidden behind "restored" (a second message replaces the first).
     toast(failed ? `Backup restored, but ${plural(failed, 'file', 'files')} couldn’t be put back` : `Backup restored${files ? ` with ${files}` : ''}`, { label: 'Undo', fn: undo });
-  });
+  }
 
   // ═══════════════════════════════════════════════════════════ search
   function renderSearchResults() {
@@ -7990,14 +8625,17 @@
       .filter((ev) => searchHit(ev, q))
       .sort((a, b) => (a.start ? dStart(a.start) : Infinity) - (b.start ? dStart(b.start) : Infinity));
     const res = all.slice(0, 40);
-    let head = '';
-    if (tq && tq.needBirth) {
-      head = `<div class="none">Add your birthday in <b>Settings</b> to search by age.</div>`;
-    } else if (tq) {
+    const goRow = (tq, which) => {
+      if (tq.needBirth) return `<div class="none">Add your birthday in <b>Settings</b> to search by age.</div>`;
       const ages = ageAt(tq.a) != null && ageAt(tq.a) >= 0 && !/^age/.test(tq.label) ? ageRange(tq.a, tq.b) : '';
-      const sub = [plural(all.filter((ev) => overlaps(ev, tq)).length, 'memory', 'memories'), ages, /^age/.test(tq.label) ? yearRangeText(tq.a, tq.b) : ''].filter(Boolean).join(' · ');
-      head = `<button type="button" class="go" data-go><span class="go-ico">↦</span><span class="t">Go to ${esc(tq.label)}</span><span class="w">${esc(sub)}</span></button>`;
-    }
+      const sub = [plural(S.data.events.filter((ev) => overlaps(ev, tq)).length, 'memory', 'memories'), ages, /^age/.test(tq.label) ? yearRangeText(tq.a, tq.b) : ''].filter(Boolean).join(' · ');
+      return `<button type="button" class="go" data-go="${which}"><span class="go-ico">↦</span><span class="t">Go to ${esc(tq.label)}</span><span class="w">${esc(sub)}</span></button>`;
+    };
+    // A bare number ("32") keeps its word matches and also offers its age.
+    const head = (tq ? goRow(tq, 'time') : '') + (S.ageTq ? goRow(S.ageTq, 'age') : '');
+    // Words that hold an age ("when I was 32") point to the way that searches for it.
+    const n = /\b(\d{1,3})\b/.exec(q);
+    const ageTip = !tq && n && +n[1] >= 1 && +n[1] <= 120 ? ` For an age, type “age ${+n[1]}”.` : '';
     searchResults.innerHTML =
       head +
       (res.length
@@ -8008,7 +8646,7 @@
               return `<button type="button" data-id="${ev.id}">${mark}<span class="t">${esc(ev.title)}</span><span class="w">${esc(whenText(ev))}</span></button>`;
             })
             .join('')
-        : tq ? '' : `<div class="none">No memories match “${esc(S.search.trim())}”.</div>`);
+        : head ? '' : `<div class="none">No memories match “${esc(S.search.trim())}”.${ageTip}</div>`);
     searchResults.hidden = false;
   }
   function ageRange(a, b) {
@@ -8029,6 +8667,19 @@
     const pad = (tq.b - tq.a) * 0.12 + 10 * DAY;
     animateTo({ start: tq.a - pad, end: tq.b + pad });
   }
+  // "Go to age 32" from a bare number does what typing "age 32" does: the search becomes that age, so the
+  // memories then are unfaded and its band is shaded, then the view moves there.
+  function goToAge() {
+    const tq = S.ageTq;
+    if (!tq || tq.a == null) return;
+    searchIn.value = `age ${+S.search.trim()}`;
+    S.search = searchIn.value;
+    S.tq = tq;
+    S.ageTq = null;
+    renderFilterBar();
+    requestRender();
+    goToTime(tq);
+  }
   // Typing a chapter's name searches its time, too.
   function chapterQuery(q) {
     if (q.length < 2) return null;
@@ -8041,8 +8692,25 @@
     S.search = searchIn.value;
     const q = S.search.trim().toLowerCase();
     S.tq = timeQuery(q) || chapterQuery(q);
+    S.ageTq = /^\d{1,3}$/.test(q) && +q >= 1 && +q <= 120 ? timeQuery(`age ${+q}`) : null;
     renderSearchResults();
+    renderFilterBar();
     requestRender();
+  });
+  // One way out of a search, for Esc, the × in the box and the × in the bar: the whole timeline comes back.
+  function clearSearch() {
+    searchIn.value = '';
+    S.search = '';
+    S.tq = null;
+    S.ageTq = null;
+    searchResults.hidden = true;
+    if (document.activeElement === searchIn) searchIn.blur();
+    renderFilterBar();
+    requestRender();
+  }
+  $('#searchClear').addEventListener('click', () => {
+    clearSearch();
+    searchIn.focus(); // ready to search again
   });
   searchIn.addEventListener('focus', () => {
     if (S.search.trim()) renderSearchResults();
@@ -8052,6 +8720,7 @@
       if (S.tq && S.tq.a != null) return goToTime(S.tq);
       const first = $('button[data-id]', searchResults);
       if (first) focusEvent(first.dataset.id);
+      else if (S.ageTq && S.ageTq.a != null) goToAge();
     } else if (e.key === 'ArrowDown') {
       const first = $('button[data-id], button[data-go]', searchResults);
       if (first) {
@@ -8061,7 +8730,8 @@
     }
   });
   searchResults.addEventListener('click', (e) => {
-    if (e.target.closest('[data-go]')) return goToTime(S.tq);
+    const go = e.target.closest('[data-go]');
+    if (go) return go.dataset.go === 'age' ? goToAge() : goToTime(S.tq);
     const b = e.target.closest('[data-id]');
     if (b) focusEvent(b.dataset.id);
   });
@@ -8259,14 +8929,14 @@
         const s = stepD(o.end, n, u, 'end');
         return inYears(s) && dEnd(s) > startMs;
       }), u, 'end');
-      // Something that had ended, dragged up to today, becomes "still ongoing".
+      // Something that had ended, dragged up to today, becomes "still going on".
       // (A period that already ends in the future keeps its planned end.)
       const now = Date.now();
       const toNow = dEnd(o.end) <= now && dEnd(end) > now;
       ev.ongoing = toNow;
       ev.end = toNow ? '' : end;
     } else {
-      // "Still ongoing": drag the end back into the past to say when it ended.
+      // "Still going on": drag the end back into the past to say when it ended.
       const B = nearestBoundary(d.b0 + dt, u);
       if (B > Date.now()) {
         ev.ongoing = true;
@@ -8530,7 +9200,7 @@
         if (ev) openEventForm(ev, {}, at);
         return;
       }
-      lastEvClick = { id, t: now };
+      lastEvClick = { id, t: now, x: e.clientX, y: e.clientY };
       openEventCard(id, at);
       return;
     }
@@ -8561,6 +9231,29 @@
       requestRender();
     }
   }
+  // Double-clicking a memory edits it. The first click opens its card, which dims the timeline, so
+  // the second press lands on the dimmed backdrop, or on the card itself when the card had to sit
+  // over the memory (narrow windows). When Windows counts it as a double-click at the same spot,
+  // edit the memory that was just clicked.
+  function editOnSecondPress(e) {
+    const last = lastEvClick;
+    if (e.button !== 0 || !last.id) return;
+    if (e.detail < 2 || performance.now() - last.t > 1500 || Math.hypot(e.clientX - last.x, e.clientY - last.y) > 10) {
+      if (e.currentTarget === pop) lastEvClick = {}; // a fresh click on the card: the user is using the card
+      return;
+    }
+    const ev = eventById(last.id);
+    lastEvClick = {};
+    if (!ev) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closePopover();
+    openEventForm(ev, {}, { x: e.clientX, y: e.clientY });
+  }
+  popDim.addEventListener('mousedown', editOnSecondPress);
+  pop.addEventListener('mousedown', (e) => {
+    if (pop.classList.contains('pop-card')) editOnSecondPress(e);
+  }, true);
 
   lanesWrap.addEventListener('pointermove', (e) => {
     if (drag || ovDrag || resize || e.pointerType === 'touch') return;
@@ -8625,8 +9318,9 @@
 
   document.addEventListener('keydown', (e) => {
     if (!playerEl.hidden) {
-      if (e.target.matches && e.target.matches('select')) return;
       const k = e.key;
+      // Escape always leaves Play, even with the "Your whole life" list focused.
+      if (k !== 'Escape' && e.target.matches && e.target.matches('select')) return;
       if (k === 'Escape') closePlayer();
       else if (k === ' ' || k === 'k') togglePlay();
       else if (k === 'ArrowRight') showSlide(PL.i + 1);
@@ -8674,13 +9368,9 @@
         menu.hidden = true;
         return;
       }
-      if (document.activeElement === searchIn || !searchResults.hidden) {
-        searchIn.value = '';
-        S.search = '';
-        S.tq = null;
-        searchResults.hidden = true;
-        searchIn.blur();
-        requestRender();
+      // A search goes first (even with the box closed and unfocused), then the picked memories, then a filter.
+      if (document.activeElement === searchIn || !searchResults.hidden || S.search.trim()) {
+        clearSearch();
         return;
       }
       if (S.multi.size) {
@@ -8799,8 +9489,8 @@
     closeHelpSub();
     const act = b.dataset.act;
     if (act === 'settings') openSettings();
-    else if (act === 'export') exportData();
-    else if (act === 'import') $('#importFile').click();
+    else if (act === 'export') exportData(); // "Back up…": the same backup as Settings → Back up now
+    else if (act === 'import') pickRestoreFile();
     else if (act === 'help') openHelp();
     else if (act === 'tour') tourStart();
     else if (act === 'about') openAbout();
@@ -8924,7 +9614,7 @@
       case 'memory':
         return T.unplaced
           ? { title: 'Kept safe for later', body: `“${name}” is waiting in Unplaced. You can give it a year whenever you remember.`, next: 'Next' }
-          : { title: 'There it is', body: `“${name}” is now on your timeline. Later, you can click it to read it or change it.`, next: 'Next' };
+          : { title: 'There it is', body: `“${name}” is now on your timeline. Later, you can click it to read it or change it. Next time, click straight on a layer at the year you want.`, next: 'Next' };
       case 'whole':
         return { title: 'Never get lost', body: 'Whole life always brings you back to your full timeline. Click Whole life now.' };
       default:
@@ -9254,7 +9944,7 @@
   }
   ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu'].forEach((t) => window.addEventListener(t, tourGuard, true));
   window.addEventListener('wheel', tourGuard, { capture: true, passive: false });
-  // Esc ends the coaching at once and leaves an open form alone.
+  // Esc ends the coaching at once; in the memory form it closes just the form and goes back a step.
   window.addEventListener(
     'keydown',
     (e) => {
@@ -9266,6 +9956,12 @@
       }
       e.preventDefault();
       e.stopPropagation();
+      if (TOUR_FORM_STEPS.includes(T.step) && T.form && !pop.hidden && pop.contains(T.form)) {
+        // Esc in her memory form closes only the form, just like a click outside: the tour's form watcher then goes
+        // on to her saved memory, or back to "Click Add memory" if nothing was saved.
+        closePopover();
+        return;
+      }
       tourEnd('skip');
     },
     true

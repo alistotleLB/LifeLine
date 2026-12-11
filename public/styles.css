@@ -223,6 +223,8 @@ kbd {
 .search-icon { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; fill: none; stroke: var(--faint); stroke-width: 1.8; stroke-linecap: round; pointer-events: none; }
 .search kbd { position: absolute; right: 9px; top: 8px; pointer-events: none; }
 .search input:focus ~ kbd, .search input:not(:placeholder-shown) ~ kbd { display: none; }
+.search-clear { position: absolute; right: 6px; top: 6px; }
+.search input:placeholder-shown ~ .search-clear { display: none; }
 .search-results {
   position: absolute;
   top: 40px;
@@ -785,6 +787,46 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
 
+/* ───── Memory form: the Layer buttons ─────
+   A radio group, 3 equal buttons per row. Each shows the layer's line icon in its color and its name,
+   with the same faint outline as the title and date fields. The chosen one is filled with the layer's own
+   color (--lp-fill, never changed) and its icon and name take --lp-ink from app.js (white, or dark on a light
+   color), so they read at 4.5:1. In the light theme the chosen one's edge is a darker shade of its color,
+   so even a pale layer color stands out 3:1 from the white form. */
+.layer-pick {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .layer-pick button { --lp-edge: var(--lp-fill); }
+}
+:root[data-theme="dark"] .layer-pick button { --lp-edge: var(--lp-fill); }
+.layer-pick button {
+  --lp-edge: color-mix(in srgb, var(--lp-fill) 62%, #000);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.layer-pick button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-pick button:hover { background: linear-gradient(var(--hover), var(--hover)), var(--input); }
+.layer-pick button[aria-checked="true"] { background: var(--lp-fill); border-color: var(--lp-edge); color: var(--lp-ink); }
+.layer-pick button[aria-checked="true"] .lmark { color: var(--lp-ink) !important; } /* the icon's own color is inline */
+.layer-pick button[aria-checked="true"] .lmark.ldot { background: var(--lp-ink) !important; }
+.layer-pick button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   display: inline-flex;
@@ -912,7 +954,9 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
     rgba(23, 26, 31, 0.96) 72%, #171a1f 100%);
 }
 .hero-tools { position: absolute; top: 14px; right: 14px; z-index: 4; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
-.hero-row { display: flex; gap: 8px; }
+.hero-row { display: flex; gap: 8px; min-height: 40px; padding-right: 48px; } /* the × sits at its end */
+/* The ×: on the card itself, not in the scrolling part, so it stays in view while the details scroll. */
+.card-x { position: absolute; top: 14px; right: 14px; z-index: 6; }
 .hero-btn {
   width: 40px;
   height: 40px;
@@ -994,6 +1038,90 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .cover-pick-grid button { aspect-ratio: 1; padding: 0; border: 2px solid transparent; border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--panel-2); }
 .cover-pick-grid button.on { border-color: var(--accent); }
 .cover-pick-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* ───── The card's peek: the note's first two lines and the other photos, under the date ─────
+   (openEventCard builds it; fitPeek drops the thumbnails (the count joins the note's line), then the note's
+   second line, when room is short.)
+   "More ›" ends its last line and scrolls to the details, like the ⌄ button on a card without a peek. */
+.card-peek { position: relative; z-index: 1; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.card-peek[hidden] { display: none; }
+.peek-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.peek-row > .peek-note { flex: 1; min-width: 0; }
+.peek-note ~ .peek-more { align-self: flex-end; }
+.peek-note {
+  margin: 0;
+  max-width: 400px;
+  font-size: 15px;
+  line-height: 1.35;
+  color: rgba(241, 238, 233, 0.9);
+  white-space: pre-line;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.card-peek.note-1 .peek-note { -webkit-line-clamp: 1; line-clamp: 1; }
+.card-peek.no-pics .peek-pics, .card-peek.no-thumbs .peek-thumbs { display: none; }
+.pop-dark .peek-note, .pop-dark .peek-count { text-shadow: 0 1px 8px rgba(0, 0, 0, 0.5); }
+.peek-thumbs { flex: none; display: flex; gap: 8px; }
+.peek-thumb {
+  flex: none;
+  width: 72px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  overflow: hidden;
+  cursor: zoom-in;
+  background: var(--panel-2);
+  color: var(--text);
+}
+.peek-thumb:hover { border-color: rgba(255, 255, 255, 0.45); }
+.peek-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.peek-plus { display: grid; place-items: center; font-size: 15px; font-weight: 650; }
+.peek-count { margin-left: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--muted); }
+.card-peek.no-thumbs .peek-count { margin-left: 0; }
+/* Thumbnails dropped for room: the count ends the note's last line, just before "More ›". */
+.peek-note ~ .peek-count { flex: none; margin-left: auto; align-self: flex-end; padding: 3px 0; }
+.peek-note ~ .peek-count ~ .peek-more { margin-left: 4px; }
+.peek-more {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 2px 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.peek-more[hidden] { display: none; }
+.peek-more:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.peek-more svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.peek-thumb:focus-visible, .peek-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* With a peek the text starts higher, so the fade starts higher too (--fs, set by fitPeek, is ≤ 0):
+   the same gradients as above, moved up so the words stay on the dark part. */
+.has-peek .card-media::after {
+  background: linear-gradient(to bottom,
+    rgba(23, 26, 31, 0) calc(0% + var(--fs, 0%)), rgba(23, 26, 31, 0) calc(28% + var(--fs, 0%)), rgba(23, 26, 31, 0.35) calc(42% + var(--fs, 0%)),
+    rgba(23, 26, 31, 0.68) calc(56% + var(--fs, 0%)), rgba(23, 26, 31, 0.86) calc(70% + var(--fs, 0%)), rgba(23, 26, 31, 0.96) calc(85% + var(--fs, 0%)), #171a1f calc(100% + var(--fs, 0%)));
+}
+.has-peek.hero-color .card-media::after {
+  background: linear-gradient(to bottom,
+    rgba(23, 26, 31, 0) calc(0% + var(--fs, 0%)), rgba(23, 26, 31, 0.15) calc(35% + var(--fs, 0%)), rgba(23, 26, 31, 0.6) calc(62% + var(--fs, 0%)),
+    rgba(23, 26, 31, 0.9) calc(85% + var(--fs, 0%)), #171a1f calc(100% + var(--fs, 0%)));
+}
+.has-peek.hero-flag .card-media::after {
+  background: linear-gradient(to bottom,
+    rgba(23, 26, 31, 0) calc(0% + var(--fs, 0%)), rgba(23, 26, 31, 0.1) calc(22% + var(--fs, 0%)), rgba(23, 26, 31, 0.55) calc(40% + var(--fs, 0%)),
+    rgba(23, 26, 31, 0.85) calc(56% + var(--fs, 0%)), rgba(23, 26, 31, 0.96) calc(72% + var(--fs, 0%)), #171a1f calc(100% + var(--fs, 0%)));
+}
 @media (max-width: 500px) {
   .hero-text { flex-direction: column; align-items: stretch; gap: 12px; }
   .card-facts { flex-direction: row; flex-wrap: wrap; border-left: 0; padding-left: 0; }
@@ -1297,8 +1425,9 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 
 /* ───── Narrow screens ───── */
 @media (max-width: 1199px) {
-  .actions .btn:not(.primary) .lbl { display: none; }
-  .actions .btn:not(.icon):not(.primary) { padding: 0 9px; }
+  /* Whole life keeps its word: its arrows are the least clear icon of the row. */
+  .actions .btn:not(.primary):not(#fitBtn) .lbl { display: none; }
+  .actions .btn:not(.icon):not(.primary):not(#fitBtn) { padding: 0 9px; }
 }
 @media (max-width: 1099px) {
   .brand-sub { display: none; }
@@ -1501,6 +1630,8 @@ button.tag:hover { border-color: var(--accent); }
   font-size: 14px;
 }
 .filter-bar .fb-who { font-weight: 700; display: inline-flex; align-items: center; gap: 7px; }
+/* A search is free text of any length: shorten it so the bar's buttons stay on screen. */
+.filter-bar .fb-query { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .filter-bar .fb-sub { color: var(--muted); }
 
@@ -1514,9 +1645,22 @@ button.tag:hover { border-color: var(--accent); }
 .ph-thumbs img:first-child { margin-left: 0; }
 .ph-thumbs .more { margin-left: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
 .ph-info { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
-.ph-info input { font-weight: 600; font-size: 14px; border: 1px solid transparent; border-radius: 7px; background: transparent; padding: 3px 6px; margin-left: -6px; }
-.ph-info input:hover, .ph-info input:focus { border-color: var(--border); background: var(--input); outline: none; }
-.ph-info span { font-size: 12px; color: var(--muted); }
+.ph-name { display: flex; align-items: center; gap: 2px; min-width: 0; }
+/* An editable name: a faint field outline on hover, a clear one on focus, and a pencil beside it. */
+.ph-info input { font-weight: 600; font-size: 14px; border: 1px solid transparent; border-radius: 7px; background: transparent; padding: 3px 6px; margin-left: -6px; field-sizing: content; min-width: 6ch; max-width: calc(100% - 28px); text-overflow: ellipsis; }
+.ph-info input:hover { border-color: var(--border); background: var(--input); }
+.ph-info input:focus { border-color: var(--accent); background: var(--input); outline: none; }
+.ph-pencil { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.ph-pencil:hover { color: var(--text); background: var(--input); }
+.ph-pencil:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ph-pencil svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* The name of a memory you already have: plain text, it isn't renamed from here. */
+.ph-fixed { font-weight: 600; font-size: 14px; padding: 4px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-sub { font-size: 12px; color: var(--muted); }
+.ph-choice { flex: none; margin: 0; max-width: 46%; }
+.ph-choice button { font-size: 13px; padding: 5px 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-choice button[data-choice="add"] { max-width: 260px; }
+.ph-choice button.on { background: var(--accent); color: var(--accent-ink); }
 .lanes-wrap.drop-photos { outline: 3px dashed var(--accent); outline-offset: -6px; }
 .lanes-wrap.drop-photos::after {
   content: 'Drop your photos — each one lands on the day it was taken';
@@ -1732,6 +1876,7 @@ button.tag:hover { border-color: var(--accent); }
 .erase-backup input { margin-top: 2px; }
 .erase-backup em { font-style: normal; color: var(--muted); }
 .erase-backup small { display: block; margin-top: 2px; font-size: 12px; color: var(--faint); }
+.erase-msg { margin: 14px 0 0; line-height: 1.45; }
 
 /* ───── First-run tour ─────
    #tour itself is not positioned, so its pieces stack on their own: the dim sits just under the
