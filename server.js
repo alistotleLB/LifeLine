@@ -474,6 +474,71 @@ function mediaInUse(json) {
   return used;
 }
 
+// Photos and videos no memory uses any more: copied by an import that was cancelled or undone, or
+// chosen in a form that was never saved. Removed when LifeLine starts, before any page can upload or
+// reuse a file, so nothing is half-way. A file goes only when it is over a week old (an import tried
+// again within the week reuses it) and neither the timeline, the Undo history nor any daily copy of
+// the timeline names it, so Redo and restoring a daily copy always find their pictures. Anything
+// unsure (a file that can't be read or isn't whole) leaves every file where it is.
+const TIDY_AGE = 7 * 24 * 3600 * 1000;
+async function tidyPhotos(now = Date.now()) {
+  const out = { removed: 0, bytes: 0 };
+  let names;
+  try {
+    names = await fsp.readdir(PHOTO_DIR);
+  } catch {
+    return out; // no photos folder yet
+  }
+  let old = [];
+  for (const n of names) {
+    if (!PHOTO_NAME.test(n) && !VIDEO_NAME.test(n)) continue;
+    try {
+      const st = await fsp.stat(path.join(PHOTO_DIR, n));
+      // A picture and its thumbnail, or a video and its still, share the part before the first dot.
+      if (st.isFile() && now - st.mtimeMs > TIDY_AGE) old.push({ n, id: n.split('.')[0], size: st.size });
+    } catch {}
+  }
+  if (!old.length) return out;
+  // Which of them a file names. Any file that can't be read, or isn't a whole JSON file, stops it all.
+  const drop = (text) => {
+    old = old.filter((f) => !text.includes(f.id));
+  };
+  const whole = (text) => {
+    JSON.parse(text); // throws: not whole
+    return text;
+  };
+  drop(whole(await fsp.readFile(DATA_FILE, 'utf8')));
+  let history = '';
+  try {
+    history = await fsp.readFile(HISTORY_FILE, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  if (history) drop(whole(history));
+  if (!old.length) return out;
+  let copies = [];
+  try {
+    copies = (await fsp.readdir(BACKUP_DIR)).filter((n) => /\.json$/i.test(n));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  // One at a time: 30 daily copies of a large timeline can be a few hundred MB together.
+  for (const n of copies) {
+    if (!old.length) return out;
+    drop(whole(await fsp.readFile(path.join(BACKUP_DIR, n), 'utf8')));
+  }
+  for (const f of old) {
+    try {
+      await fsp.rm(path.join(PHOTO_DIR, f.n));
+      out.removed++;
+      out.bytes += f.size;
+    } catch {}
+  }
+  return out;
+}
+// Never stops LifeLine from starting: a clean-up that fails just leaves the files.
+const tidyAtStart = () => tidyPhotos().catch(() => ({ removed: 0, bytes: 0 }));
+
 async function backupContents() {
   const json = await fsp.readFile(DATA_FILE);
   const used = mediaInUse(json);
@@ -945,7 +1010,8 @@ const server = http.createServer(async (req, res) => {
  * Used by the desktop app (electron/main.cjs): start on the first free port from
  * `port` upwards and resolve with the port actually used.
  */
-function start(port = PORT, tries = 10) {
+async function start(port = PORT, tries = 10) {
+  await tidyAtStart();
   return new Promise((resolve, reject) => {
     const attempt = (p, left) => {
       setPort(p);
@@ -1009,9 +1075,10 @@ function runFromCommandLine() {
     }
   });
 
-  server.listen(PORT, HOST, () => {
+  tidyAtStart().then((tidy) => server.listen(PORT, HOST, () => {
     console.log('');
     console.log('  LifeLine is running');
+    if (tidy.removed) console.log(`  Removed ${tidy.removed} unused photos and videos (${Math.round(tidy.bytes / 1048576)} MB)`);
     console.log(`  Open:   http://localhost:${PORT}/`);
     console.log(`  Saving: ${DATA_FILE}`);
     console.log(`  Photos: ${PHOTO_DIR}`);
@@ -1020,7 +1087,7 @@ function runFromCommandLine() {
     console.log('  Keep this window open while you use LifeLine. Close it to stop.');
     console.log('');
     if (OPEN_BROWSER) openBrowser();
-  });
+  }));
 
   function shutdown() {
     queue.finally(() => process.exit(0));

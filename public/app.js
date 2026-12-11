@@ -11080,7 +11080,7 @@
         foot: `${FBI_NOTE}<span class="sp"></span><button type="button" class="btn" data-fbi="stop" id="fbiStop">Cancel</button>`,
       };
     }
-    const err = FB.state === 'stopped' ? ['Stopped. Nothing was added to your timeline.', 'The files already copied are kept, so importing again is quicker.'] : FBI_RUN_ERRORS[FB.state] || FBI_RUN_ERRORS.failed;
+    const err = FB.state === 'stopped' ? ['Stopped. Nothing was added to your timeline.', 'The files already copied are kept for a week, so importing again soon is quicker.'] : FBI_RUN_ERRORS[FB.state] || FBI_RUN_ERRORS.failed;
     const kept = FB.state === 'not-saved';
     return {
       main: `<div class="fbi-pane one"><div role="alert"><p class="fbi-msg${FB.state === 'stopped' ? '' : ' bad'}">${err[0]}</p><p class="fbi-text">${err[1]}</p></div></div>`,

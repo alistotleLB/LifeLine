@@ -3,7 +3,7 @@
  * LifeLine checks. Nothing opens on screen and your real data is never touched.
  *
  *   npm test                         every check
- *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
+ *   npm test -- --only server        one check (syntax, server, tidy, storage, missing, safety, undo, tour, flags,
  *                                    add, dates, drag, undokeys, unsaved, keyboard, view, focus, search, startover, backup,
  *                                    reader, media, import, daysheet, daylayer, importscreen, desktop, dblclick, card, photoimport)
  *   node tests/import-reader.cjs     the Facebook reader, the media server and the import also run alone
@@ -71,6 +71,75 @@ function request(port, method, url, { body, headers = {} } = {}) {
     req.end();
   });
 }
+// The start-up clean-up: photos and videos nothing names, over a week old, are removed; anything named
+// by the timeline, the Undo history or a daily copy, anything newer, and anything else in the folder stays.
+// When a file it needs can't be read whole, nothing at all is removed.
+async function tidyCheck() {
+  const port = 4797;
+  const run = async (dir) => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env: { ...process.env, LIFELINE_PORT: String(port), LIFELINE_DATA_DIR: dir }, stdio: 'pipe', windowsHide: true });
+    let out = '';
+    try {
+      await new Promise((resolve, reject) => {
+        child.stdout.on('data', (d) => {
+          out += String(d);
+          if (out.includes('LifeLine is running')) resolve();
+        });
+        child.on('exit', () => reject(new Error('server stopped')));
+        setTimeout(() => reject(new Error('server did not start')), 8000);
+      });
+      await new Promise((r) => setTimeout(r, 200)); // the rest of the start-up lines
+    } finally {
+      child.kill();
+    }
+    return out;
+  };
+  const make = (dir, { timeline, history, copy }) => {
+    const photos = path.join(dir, 'photos');
+    fs.mkdirSync(photos, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'backups'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'lifeline.json'), timeline);
+    if (history != null) fs.writeFileSync(path.join(dir, 'undo-history.json'), history);
+    if (copy != null) fs.writeFileSync(path.join(dir, 'backups', 'lifeline-2026-12-01.json'), copy);
+    const old = (Date.now() - 8 * 24 * 3600 * 1000) / 1000;
+    const files = {
+      'fbaaaaaaaaaaaaaaaaaaaaaa.jpg': old, 'fbaaaaaaaaaaaaaaaaaaaaaa.thumb.jpg': old, // named by the timeline (its thumbnail by the same id)
+      'fbbbbbbbbbbbbbbbbbbbbbbb.mp4': old, 'fbbbbbbbbbbbbbbbbbbbbbbb.thumb.jpg': old, // named only by the Undo history (Redo)
+      'fbcccccccccccccccccccccc.png': old, // named only by a daily copy
+      'fbdddddddddddddddddddddd.jpg': old, 'fbdddddddddddddddddddddd.thumb.jpg': old, // named by nothing: goes
+      'fbeeeeeeeeeeeeeeeeeeeeee.mp4': old, // named by nothing: goes
+      'fbffffffffffffffffffffff.jpg': Date.now() / 1000, // named by nothing but new: stays a week
+      'notes.txt': old, // not a photo or video: never touched
+    };
+    for (const [n, at] of Object.entries(files)) {
+      fs.writeFileSync(path.join(photos, n), 'x'.repeat(1000));
+      fs.utimesSync(path.join(photos, n), at, at);
+    }
+    return photos;
+  };
+  const timeline = JSON.stringify({ updatedAt: 'a', layers: [], events: [{ id: 'e1', photos: [{ id: 'p1', file: 'fbaaaaaaaaaaaaaaaaaaaaaa.jpg', thumb: 'fbaaaaaaaaaaaaaaaaaaaaaa.thumb.jpg' }] }] });
+  const history = JSON.stringify({ version: 1, past: [], future: [{ label: 'Import 1 day from Facebook', diff: { videos: [{ file: 'fbbbbbbbbbbbbbbbbbbbbbbb.mp4', poster: 'fbbbbbbbbbbbbbbbbbbbbbbb.thumb.jpg' }] } }] });
+  const copy = JSON.stringify({ updatedAt: 'z', layers: [], events: [{ id: 'e9', photos: [{ file: 'fbcccccccccccccccccccccc.png' }] }] });
+
+  const dir = tmpDir('tidy');
+  const photos = make(dir, { timeline, history, copy });
+  const out = await run(dir);
+  const left = new Set(fs.readdirSync(photos));
+  for (const n of ['fbaaaaaaaaaaaaaaaaaaaaaa.jpg', 'fbaaaaaaaaaaaaaaaaaaaaaa.thumb.jpg', 'fbbbbbbbbbbbbbbbbbbbbbbb.mp4', 'fbbbbbbbbbbbbbbbbbbbbbbb.thumb.jpg', 'fbcccccccccccccccccccccc.png', 'fbffffffffffffffffffffff.jpg', 'notes.txt']) {
+    expect(left.has(n), `the clean-up removed ${n}, which it must keep`);
+  }
+  for (const n of ['fbdddddddddddddddddddddd.jpg', 'fbdddddddddddddddddddddd.thumb.jpg', 'fbeeeeeeeeeeeeeeeeeeeeee.mp4']) expect(!left.has(n), `the clean-up kept ${n}, which nothing uses`);
+  expect(/Removed 3 unused photos and videos/.test(out), `the start-up lines don't say what was removed: ${out}`);
+
+  // A daily copy cut short (or an unreadable timeline): nothing at all is removed.
+  for (const [what, files] of [['a daily copy cut short', { timeline, history, copy: copy.slice(0, -5) }], ['a timeline that isn’t whole', { timeline: timeline.slice(0, -5), history, copy }], ['an Undo history cut short', { timeline, history: history.slice(0, -5), copy }]]) {
+    const d = tmpDir('tidy');
+    const ph = make(d, files);
+    await run(d);
+    expect(fs.readdirSync(ph).length === 10, `with ${what}, the clean-up should leave every file: ${fs.readdirSync(ph).join(', ')}`);
+  }
+}
+
 async function server() {
   const port = 4791;
   const dir = tmpDir('server');
@@ -1999,7 +2068,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, card: cardCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck,
+  const checks = { syntax, server, tidy: tidyCheck, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, card: cardCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck,
     // The Facebook import: reader, video serving and the engine. Each module also runs alone.
     reader: () => require('./import-reader.cjs').check(), media: () => require('./server-media.cjs').check(), import: () => require('./import-flow.cjs').check(),
     // The day sheet for imported days, and the platform logos (Twitter → X on 24 July 2023).
