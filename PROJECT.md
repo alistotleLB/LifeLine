@@ -4,6 +4,7 @@
 
 ## Now
 
+- **Version 1.8.0 RELEASED 11 Dec 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.8.0)**: the Facebook import (import screen, diary-page day sheet, crowded day layer, start-up clean-up) and the UX audit's Groups A–C.** Released before the planned Codex review of the import screen (Ali's choice; Codex back 15 Dec): run that review on main afterwards.
 - **Facebook import, groundwork (on main since 11 Dec 2026, with the import screen; pushed up to 6ec2fb0, the import screen and its fixes not pushed yet; not released).** Plan: `docs/plans/facebook-import.md`. Build spec: `docs/plans/facebook-import-spec.md`. How it works: the ARCHITECTURE section "Importing from Facebook".
   - Built: the reader (HTML; JSON unverified), video support in the server, saved format version 3, the import engine, and `window.__lifelineImport`. 19/19 tests pass.
   - Reviewed 10-11 Dec by 4 Fable reviewers and Codex: 30 findings, 28 confirmed (10 medium, 18 low, none high), all fixed with tests; 2 rejected.
@@ -123,6 +124,7 @@
 
 ## Log
 
+- 11 Dec 2026: 1.8.0 released from main (commit e262b5d). Tests 30/30. Installer 129 MB, portable 113 MB. README: a Facebook import line and all 6 screenshots retaken; `docs/ux-audit/` now in .gitignore. The first upload lost its network connection (DNS) and left a draft with only the blockmap and latest.yml; it was deleted and the five built files uploaded again with `gh release create` (no rebuild). The published latest.yml says 1.8.0 and its sha512 matches the installer; the README button downloads the new installer. Not checked: an installed 1.7.1 offering the update.
 - 10 Dec 2026: 1.7.1 released from the clean worktree ../LifeLine-release (commit 2b0fc2b). Tests 17/17 (new: dates), desktop check also on the built app. Installer 129 MB, portable 113 MB. GitHub answered HTTP 500 while creating the release and left an empty draft; the five files were uploaded to it with `gh release upload` and it was published with `gh release edit --draft=false --latest`. The published latest.yml says 1.7.1 and its sha512 matches the installer; the README button downloads the 1.7.1 installer. Not checked: an installed 1.7.0 offering the update. README screenshots not retaken (nothing on screen changed apart from the dates).
 
 - 10 Dec 2026: 1.7.0 released from the clean worktree ../LifeLine-release (commit c4b48f2) with `npm run publish`. Tests 16/16. Installer 129 MB, portable 113 MB. The published latest.yml says 1.7.0 and its sha512 matches the installer; the README button downloads the 1.7.0 installer. Not checked: an installed 1.6.0 offering the update. README screenshots not retaken (the button only shows when an update is waiting).
