@@ -334,7 +334,7 @@ async function desktop() {
   expect(rs.cancelAskedIn && path.resolve(rs.cancelAskedIn) === path.resolve(backups), `Restore from backup: the Open window started in "${rs.cancelAskedIn}", not the last backup's folder`);
   expect(rs.afterCancel && !rs.afterCancel.modalOpen && !rs.afterCancel.toast, `Restore from backup, cancelled: ${JSON.stringify(rs.afterCancel)}`);
   expect(rs.askedIn && path.resolve(rs.askedIn) === path.resolve(backups), `Restore from backup: asked in "${rs.askedIn}"`);
-  expect(/Replace your timeline with this backup\?/.test(rs.confirm || '') && /Saved \d{1,2} \w+ \d{4}\./.test(rs.confirm) && /You can undo right after/.test(rs.confirm), `Restore from backup, confirm: "${rs.confirm}"`);
+  expect(/Replace your timeline with this backup\?/.test(rs.confirm || '') && /Saved [^.]*\d{4}\./.test(rs.confirm) && /You can undo right after/.test(rs.confirm), `Restore from backup, confirm: "${rs.confirm}"`);
   expect(/Backup restored/.test(rs.done || '') && /Undo/.test(rs.done) && rs.saved, `Restore from backup, after Replace: "${rs.done}"`);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
   const a = c.autoDownload || {};

@@ -7104,13 +7104,23 @@
     }
     if (!picked || picked.canceled) return;
     if (picked.error) return toast(picked.error);
+    // The whole file is copied to the page before the confirm, so a big backup on a slow drive
+    // can take a while: after a short pause a locked "Reading your backup…" dialog says so.
     let blob;
+    let busy = false;
+    const slow = setTimeout(() => {
+      busy = true;
+      openModal('<h2>Restoring your backup</h2><p>Reading your backup…</p>', { locked: true });
+    }, 300);
     try {
       const r = await fetch(`api/restore/${encodeURIComponent(picked.token)}`, { cache: 'no-store' });
       if (!r.ok) throw new Error();
       blob = await r.blob();
     } catch {
       return toast('That file couldn’t be restored: LifeLine couldn’t read it');
+    } finally {
+      clearTimeout(slow);
+      if (busy) closeModal(true);
     }
     await restoreFile(new File([blob], picked.name, { lastModified: picked.modified }));
   }
