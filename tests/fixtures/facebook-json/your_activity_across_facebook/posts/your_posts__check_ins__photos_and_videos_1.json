@@ -1,0 +1,354 @@
+[
+  {
+    "timestamp": 1551518100,
+    "data": [
+      {
+        "post": "First proper day off in weeks. Coffee on the balcony and nothing planned."
+      }
+    ]
+  },
+  {
+    "timestamp": 1551534010,
+    "attachments": [
+      {
+        "data": [
+          {
+            "external_context": {
+              "url": "https://recipes.example.org/party-jollof-for-twelve"
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "Saving this for the next time someone asks how to make party jollof."
+      }
+    ],
+    "title": "Maya Okafor shared a link."
+  },
+  {
+    "timestamp": 1551560730,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/Lagosweekend_k3J9aQ/53400011_10150000000000101.jpg",
+              "creation_timestamp": 1551560730,
+              "title": "Lagos weekend",
+              "description": "Sunset from the ferry back to the island.",
+              "media_metadata": {
+                "photo_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "Sunset from the ferry back to the island."
+      }
+    ],
+    "title": "Maya Okafor added a new photo."
+  },
+  {
+    "timestamp": 1552242000,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/Mobileuploads_p7Xw2B/53400013_10150000000000102.jpg",
+              "creation_timestamp": 1552242000,
+              "title": "Mobile uploads",
+              "description": "Sunday market haul. The mangoes did not survive the walk home.",
+              "media_metadata": {
+                "photo_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/Mobileuploads_p7Xw2B/53400014_10150000000000103.jpg",
+              "creation_timestamp": 1552242000,
+              "title": "Mobile uploads",
+              "description": "The ones that made it.",
+              "media_metadata": {
+                "photo_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "Sunday market haul. The mangoes did not survive the walk home."
+      }
+    ]
+  },
+  {
+    "timestamp": 1552242000,
+    "data": [
+      {
+        "post": "Sunday market haul. The mangoes did not survive the walk home."
+      }
+    ]
+  },
+  {
+    "timestamp": 1552896765,
+    "attachments": [
+      {
+        "data": []
+      }
+    ],
+    "data": [
+      {
+        "post": "This is exactly what I was trying to say last week."
+      }
+    ],
+    "title": "Maya Okafor shared a post."
+  },
+  {
+    "timestamp": 1553182200,
+    "attachments": [
+      {
+        "data": [
+          {
+            "place": {
+              "name": "Tarkwa Bay",
+              "coordinate": {
+                "latitude": 6.4012,
+                "longitude": 3.3946
+              },
+              "address": "Tarkwa Bay Beach, Lagos",
+              "url": "https://www.facebook.com/pages/Tarkwa-Bay/100000000000001"
+            }
+          }
+        ]
+      }
+    ],
+    "title": "Maya Okafor was at Tarkwa Bay."
+  },
+  {
+    "timestamp": 1554113120,
+    "attachments": [
+      {
+        "data": [
+          {
+            "name": "Which Lagos street food are you?"
+          }
+        ]
+      }
+    ],
+    "title": "Maya Okafor posted something via QuizApp."
+  },
+  {
+    "timestamp": 1554465605,
+    "title": "Maya Okafor recommends Balogun Bakery."
+  },
+  {
+    "timestamp": 1554795900,
+    "data": [
+      {
+        "post": "Happy birthday, Tunde! Save me a slice of that cake."
+      }
+    ],
+    "title": "Maya Okafor wrote on Tunde Bello's profile."
+  },
+  {
+    "timestamp": 1555258230,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/videos/53400018_10150000000000201.mp4",
+              "creation_timestamp": 1555258230,
+              "description": "Trying out the new camera. Colour bars count as art, right?",
+              "media_metadata": {
+                "video_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "Trying out the new camera. Colour bars count as art, right?"
+      }
+    ]
+  },
+  {
+    "timestamp": 1555758671
+  },
+  {
+    "timestamp": 1556870400,
+    "attachments": [
+      {
+        "data": [
+          {
+            "external_context": {
+              "url": "javascript:alert(1)",
+              "name": "Click here for a prize"
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "<img src=x onerror=\"window.__xss=1\">"
+      }
+    ]
+  },
+  {
+    "timestamp": 1556911800,
+    "attachments": [
+      {
+        "data": [
+          {
+            "external_context": {
+              "url": "https://news.example.org/lagos-ferry-timetable-2019"
+            }
+          }
+        ]
+      }
+    ],
+    "title": "Maya Okafor shared a link."
+  },
+  {
+    "timestamp": 1557683700,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/your_posts/53400015_10150000000000104.jpg",
+              "creation_timestamp": 1557683700,
+              "media_metadata": {
+                "photo_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "Rainy season has started. View from the bus window."
+      }
+    ]
+  },
+  {
+    "timestamp": 1558387200,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/videos/53400020_10150000000000203.mp4",
+              "creation_timestamp": 1558387200,
+              "media_metadata": {
+                "video_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "Second attempt at filming the rain."
+      }
+    ]
+  },
+  {
+    "timestamp": 1558915205,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "your_activity_across_facebook/posts/media/your_posts/53400016_10150000000000105",
+              "creation_timestamp": 1558915205,
+              "media_metadata": {
+                "photo_metadata": {
+                  "exif_data": [
+                    {
+                      "upload_ip": "203.0.113.7"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "D\u00c3\u00a9j\u00c3\u00a0 vu at the caf\u00c3\u00a9: cr\u00c3\u00a8me br\u00c3\u00bbl\u00c3\u00a9e again, and nobody is surprised.\n\u00d9\u0085\u00d8\u00b1\u00d8\u00ad\u00d8\u00a8\u00d8\u00a7 \u00d8\u00a8\u00d9\u0083\u00d9\u0085 \u00d9\u0081\u00d9\u008a \u00d8\u00a7\u00d9\u0084\u00d9\u0085\u00d9\u0082\u00d9\u0087\u00d9\u0089\n\nNa\u00c3\u00afve question: is it too late for a second coffee?"
+      }
+    ]
+  },
+  {
+    "timestamp": 1559241915,
+    "attachments": [
+      {
+        "data": [
+          {
+            "media": {
+              "uri": "https://video.example.invalid/v/t42/clip-770011.mp4",
+              "creation_timestamp": 1559241915
+            }
+          }
+        ]
+      }
+    ],
+    "data": [
+      {
+        "post": "The concert clip, for everyone who asked."
+      }
+    ]
+  }
+]

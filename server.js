@@ -7,6 +7,9 @@
  *
  *   node server.js          start the server
  *   node server.js --open   start it and open LifeLine in your browser
+ *
+ * For building the Facebook import only: with LIFELINE_IMPORT_DIR set to a folder, `node server.js`
+ * also lets the page read that folder (never write it). The desktop app never offers this.
  */
 'use strict';
 
@@ -15,6 +18,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const zlib = require('zlib');
+const { pipeline } = require('stream/promises');
 const { exec } = require('child_process');
 
 let PORT = Number(process.env.LIFELINE_PORT) || 4747;
@@ -32,6 +36,8 @@ const KEEP_BACKUPS = 30; // one backup per day, last 30 days
 const MAX_JSON = 25 * 1024 * 1024;
 const MAX_PHOTO = 40 * 1024 * 1024;
 const PHOTO_NAME = /^[a-z0-9]{6,40}(?:\.thumb)?\.(?:jpe?g|png|webp|gif|avif|bmp)$/;
+const MAX_VIDEO = 2 * 1024 ** 3;
+const VIDEO_NAME = /^[a-z0-9]{6,40}\.(?:mp4|webm)$/; // the same pattern lives in app.js
 const OPEN_BROWSER = process.argv.includes('--open');
 const CSP = [
   "default-src 'self'",
@@ -39,6 +45,7 @@ const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
+  "media-src 'self' blob:", // blob: for the still picture taken from a video before it is uploaded
   "connect-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",
@@ -59,6 +66,8 @@ const MIME = {
   '.gif': 'image/gif',
   '.avif': 'image/avif',
   '.bmp': 'image/bmp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
   '.ico': 'image/x-icon',
 };
 
@@ -109,9 +118,14 @@ function readBody(req, limit) {
 // Windows sometimes refuses the swap for a moment (antivirus, OneDrive, the file being read):
 // try again for about two seconds, then fail, so the page shows the problem and saves again later.
 let tmpSeq = 0;
+const tmpName = (file) => `${file}.${process.pid}-${++tmpSeq}.tmp`; // its own, so two writes never share one
 async function writeAtomic(file, data) {
-  const tmp = `${file}.${process.pid}-${++tmpSeq}.tmp`; // its own, so two writes never share one
+  const tmp = tmpName(file);
   await fsp.writeFile(tmp, data);
+  await swapIn(tmp, file);
+}
+// Moves a finished temp file over `file`; on failure the temp file is removed.
+async function swapIn(tmp, file) {
   for (let i = 0; ; i++) {
     try {
       return await fsp.rename(tmp, file);
@@ -270,12 +284,146 @@ async function handlePhotoUpload(req, res, name) {
     return send(res, err.status || 400, err.message);
   }
   if (!body.length) return send(res, 400, 'Empty file');
-  await fsp.mkdir(PHOTO_DIR, { recursive: true });
-  await writeAtomic(path.join(PHOTO_DIR, name), body);
+  try {
+    await fsp.mkdir(PHOTO_DIR, { recursive: true });
+    await writeAtomic(path.join(PHOTO_DIR, name), body);
+  } catch (err) {
+    if (err.code === 'ENOSPC') return send(res, 507, 'The disk is full'); // stops an import, like a video's
+    throw err;
+  }
   return send(res, 200, JSON.stringify({ ok: true, file: name }), MIME['.json']);
 }
 
-// ── GET /api/backup.zip: the whole timeline and every photo, in one file.
+// PUT /api/videos/<name> stores one video in data/photos. A video can be up to 2 GB, so the body
+// goes straight to disk as it arrives and is never held in memory (readBody would hold all of it).
+async function handleVideoUpload(req, res, name) {
+  // A refusal is sent once the rest of the body has been read and thrown away: a browser that is
+  // still sending when the connection closes sees no answer at all (status 0), and the page could
+  // not tell "the disk is full" or "moving" from a crash. A body far bigger than announced, or one
+  // that takes too long, gets its connection closed instead.
+  // Settles once the answer is sent, so the request still counts as active until then.
+  const refuse = (status, msg) =>
+    new Promise((resolve) => {
+      if (res.headersSent || res.destroyed) return resolve();
+      if (req.readableEnded || req.destroyed) return resolve(send(res, status, msg));
+      const limit = Math.min(Number(req.headers['content-length']) || 0, MAX_VIDEO) + 1024 * 1024;
+      let got = 0;
+      const finish = (close) => {
+        clearTimeout(timer);
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('close', onClose);
+        if (!res.headersSent && !res.destroyed) {
+          if (close) res.setHeader('Connection', 'close');
+          send(res, status, msg);
+        }
+        resolve();
+      };
+      const onData = (c) => {
+        got += c.length;
+        if (got > limit) finish(true);
+      };
+      const onEnd = () => finish(false);
+      const onClose = () => finish(true); // the browser gave up: nobody is left to answer
+      const timer = setTimeout(() => finish(true), 15000);
+      req.on('data', onData);
+      req.on('end', onEnd);
+      req.on('close', onClose);
+      req.resume();
+    });
+  if (!fromThisMachine(req)) return refuse(403, 'Forbidden');
+  if (frozen) return refuse(503, 'LifeLine is moving your memories to another folder');
+  if (req.method !== 'PUT') return refuse(405, 'Method not allowed');
+  if (!VIDEO_NAME.test(name)) return refuse(400, 'Bad video name');
+  if (!String(req.headers['content-type'] || '').startsWith('video/')) return refuse(415, 'Expected a video');
+  const declared = req.headers['content-length'];
+  if (!/^\d+$/.test(declared || '')) return refuse(411, 'The size of the video is needed (Content-Length)');
+  const size = Number(declared);
+  if (size === 0) return refuse(400, 'Empty file');
+  if (size > MAX_VIDEO) return refuse(413, 'Too large');
+  const file = path.join(PHOTO_DIR, name);
+  const tmp = tmpName(file);
+  try {
+    await fsp.mkdir(PHOTO_DIR, { recursive: true });
+    await receiveVideo(req, tmp, size, name);
+    if (frozen) throw httpError(503, 'LifeLine is moving your memories to another folder');
+    await swapIn(tmp, file); // names are content hashes, so replacing a file of that name changes nothing
+  } catch (err) {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+    if (err.code === 'ENOSPC') return refuse(507, 'The disk is full');
+    if (err.status) return refuse(err.status, err.message);
+    console.error(err);
+    return refuse(500, 'Server error');
+  }
+  return send(res, 200, JSON.stringify({ ok: true, file: name, size }), MIME['.json']);
+}
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+// True when the first bytes are those of the kind of video the name promises.
+function startsLikeVideo(head, name) {
+  if (name.endsWith('.webm')) return head.length >= 4 && head.readUInt32BE(0) === 0x1a45dfa3; // EBML
+  return head.length >= 8 && head.toString('latin1', 4, 8) === 'ftyp'; // MP4
+}
+
+// Streams the request body into tmp, pausing the request while the disk catches up. Rejects with
+// an error carrying `status` when the body is not what was announced, or the disk's own error.
+// Settles only after the file is closed, so the caller can always remove it.
+function receiveVideo(req, tmp, size, name) {
+  const need = name.endsWith('.webm') ? 4 : 8;
+  return new Promise((resolve, reject) => {
+    // The connection may have gone while the folder was being made: its 'close' has then been
+    // missed, and waiting for 'end' would wait forever.
+    if (req.destroyed) return reject(httpError(400, 'The upload stopped early'));
+    const out = fs.createWriteStream(tmp);
+    const closed = new Promise((r) => out.once('close', r));
+    let got = 0;
+    let head = []; // the first chunks, held back until the first bytes have been checked
+    let done = false;
+    const fail = (err) => {
+      if (done) return;
+      done = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.resume(); // throw the rest away; the refusal is sent once it has all arrived
+      out.destroy();
+      closed.then(() => reject(err));
+    };
+    const onData = (chunk) => {
+      got += chunk.length;
+      if (got > size) return fail(httpError(413, 'More bytes than announced'));
+      if (frozen) return fail(httpError(503, 'LifeLine is moving your memories to another folder'));
+      if (head) {
+        head.push(chunk);
+        const start = Buffer.concat(head);
+        if (start.length < need) return;
+        head = null;
+        if (!startsLikeVideo(start, name)) return fail(httpError(415, 'Not a video'));
+        chunk = start;
+      }
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once('drain', () => req.resume());
+      }
+    };
+    const onEnd = () => {
+      if (done) return;
+      if (got !== size) return fail(httpError(400, 'The video did not arrive whole'));
+      if (head) return fail(httpError(415, 'Not a video')); // shorter than its first bytes
+      done = true;
+      out.end();
+      closed.then(() => (out.errored ? reject(out.errored) : resolve()));
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', () => fail(httpError(400, 'The upload stopped early')));
+    // 'end' always comes before 'close', so a close with no end means the body never finished.
+    req.on('close', () => fail(httpError(400, 'The upload stopped early')));
+    out.on('error', fail); // ENOSPC and the like
+  });
+}
+
+// ── GET /api/backup.zip: the whole timeline and every photo and video, in one file.
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -285,21 +433,25 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
-function crc32(buf) {
-  let c = 0xffffffff;
+// A running checksum: crc32(more, crc32(first)) is the checksum of first + more, so a big video
+// can be checked in pieces. Node's own zlib.crc32 is much faster on videos; older Node lacks it.
+function crc32Js(buf, crc = 0) {
+  let c = (crc ^ 0xffffffff) >>> 0;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
+const crc32 = typeof zlib.crc32 === 'function' ? (buf, crc = 0) => zlib.crc32(buf, crc) : crc32Js;
+const STREAM_OVER = 8 * 1024 * 1024; // bigger files go into a backup in pieces, never whole in memory
 const ZIP_LIMIT = 0xfff00000; // a plain zip file tops out at 4 GB
 const README_TXT = (day) =>
   `LifeLine backup — ${day}\r\n\r\n` +
-  'This file holds your whole timeline (lifeline.json) and all your photos (the photos folder).\r\n\r\n' +
+  'This file holds your whole timeline (lifeline.json) and all your photos and videos (the photos folder).\r\n\r\n' +
   'To restore it: in LifeLine, open ⋯ → Settings, click Restore from backup… and choose this .zip file.\r\n';
 
-// The photo files the timeline still uses, or null when the timeline can't be read (then every
-// photo goes into the backup, to be safe). Photos of deleted memories stay on disk, so Undo can
-// bring them back, but they never go into a backup.
-function photosInUse(json) {
+// The photo and video files the timeline still uses (with thumbnails and video posters), or null
+// when the timeline can't be read (then every one goes into the backup, to be safe). Files of
+// deleted memories stay on disk, so Undo can bring them back, but they never go into a backup.
+function mediaInUse(json) {
   let data;
   try {
     data = JSON.parse(json.toString('utf8'));
@@ -313,22 +465,35 @@ function photosInUse(json) {
       if (p && typeof p.file === 'string') used.add(p.file);
       if (p && typeof p.thumb === 'string') used.add(p.thumb);
     }
+    for (const v of Array.isArray(ev && ev.videos) ? ev.videos : []) {
+      if (v && typeof v.file === 'string') used.add(v.file);
+      if (v && typeof v.poster === 'string') used.add(v.poster);
+    }
   }
   return used;
 }
 
 async function backupContents() {
   const json = await fsp.readFile(DATA_FILE);
-  const used = photosInUse(json);
+  const used = mediaInUse(json);
   let names = [];
   try {
-    names = (await fsp.readdir(PHOTO_DIR)).filter((n) => PHOTO_NAME.test(n) && (!used || used.has(n))).sort();
+    names = (await fsp.readdir(PHOTO_DIR))
+      .filter((n) => (PHOTO_NAME.test(n) || VIDEO_NAME.test(n)) && (!used || used.has(n)))
+      .sort();
   } catch {
     names = [];
   }
   let bytes = json.length;
-  for (const n of names) bytes += (await fsp.stat(path.join(PHOTO_DIR, n))).size + 100;
-  return { json, names, bytes, photos: names.filter((n) => !n.includes('.thumb.')).length };
+  const sizes = new Map(); // writeZip streams the big ones with these sizes
+  for (const n of names) {
+    const size = (await fsp.stat(path.join(PHOTO_DIR, n))).size;
+    sizes.set(n, size);
+    bytes += size + 100;
+  }
+  const photos = names.filter((n) => PHOTO_NAME.test(n) && !n.includes('.thumb.')).length;
+  const videos = names.filter((n) => VIDEO_NAME.test(n)).length;
+  return { json, names, sizes, bytes, photos, videos };
 }
 
 async function handleBackup(req, res, query) {
@@ -343,8 +508,8 @@ async function handleBackup(req, res, query) {
     throw err;
   }
   const fits = c.bytes < ZIP_LIMIT && c.names.length + 2 < 65535;
-  if (query.has('check')) return send(res, 200, JSON.stringify({ ok: fits, photos: c.photos, bytes: c.bytes }), MIME['.json']);
-  if (!fits) return send(res, 413, 'Too many photos for one backup file — copy the data folder instead.');
+  if (query.has('check')) return send(res, 200, JSON.stringify({ ok: fits, photos: c.photos, videos: c.videos, bytes: c.bytes }), MIME['.json']);
+  if (!fits) return send(res, 413, 'Too many photos and videos for one backup file — copy the data folder instead.');
 
   const day = localDay();
   res.writeHead(200, {
@@ -358,11 +523,12 @@ async function handleBackup(req, res, query) {
   const write = (buf) =>
     new Promise((resolve, reject) => {
       if (closed) return reject(new Error('the download was cancelled'));
-      if (res.write(buf)) resolve();
-      else {
-        res.once('drain', resolve);
-        res.once('close', () => reject(new Error('the download was cancelled')));
-      }
+      if (res.write(buf)) return resolve();
+      // A video goes out in many pieces, so each wait removes its own listeners again (no pile-up).
+      const onDrain = () => (res.off('close', onClose), resolve());
+      const onClose = () => (res.off('drain', onDrain), reject(new Error('the download was cancelled')));
+      res.once('drain', onDrain);
+      res.once('close', onClose);
     });
   try {
     await writeZip(c, day, write);
@@ -384,10 +550,10 @@ async function writeZip(c, day, rawWrite) {
   const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
   const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
   const central = [];
-  const addFile = async (name, data, deflate) => {
-    const body = deflate ? zlib.deflateRawSync(data) : data;
+  // One entry: its local header, then writeBody() writes its bytes.
+  const addEntry = async (name, crc, csize, usize, method, writeBody) => {
     const nameBuf = Buffer.from(name, 'utf8');
-    const entry = { nameBuf, crc: crc32(data), csize: body.length, usize: data.length, method: deflate ? 8 : 0, at: offset };
+    const entry = { nameBuf, crc, csize, usize, method, at: offset };
     const h = Buffer.alloc(30);
     h.writeUInt32LE(0x04034b50, 0);
     h.writeUInt16LE(20, 4);
@@ -401,13 +567,43 @@ async function writeZip(c, day, rawWrite) {
     h.writeUInt16LE(nameBuf.length, 26);
     await write(h);
     await write(nameBuf);
-    await write(body);
+    await writeBody();
     central.push(entry);
+  };
+  const addFile = (name, data, deflate) => {
+    const body = deflate ? zlib.deflateRawSync(data) : data;
+    return addEntry(name, crc32(data), body.length, data.length, deflate ? 8 : 0, () => write(body));
+  };
+  // A big file (a video) goes in two passes so it is never whole in memory: first its checksum,
+  // which the header needs before the bytes, then the header and the bytes. Stored, not compressed.
+  const addBigFile = async (name, file, size) => {
+    const changed = () => new Error(`${path.basename(file)} changed while it was being backed up`);
+    const pieces = () => fs.createReadStream(file, { highWaterMark: 1024 * 1024 });
+    let crc = 0;
+    let seen = 0;
+    for await (const chunk of pieces()) {
+      crc = crc32(chunk, crc);
+      seen += chunk.length;
+    }
+    if (seen !== size) throw changed();
+    await addEntry(name, crc, size, size, 0, async () => {
+      let sent = 0;
+      for await (const chunk of pieces()) {
+        if ((sent += chunk.length) > size) throw changed();
+        await write(chunk);
+      }
+      if (sent !== size) throw changed();
+    });
   };
   {
     await addFile('lifeline.json', c.json, true);
     await addFile('README.txt', Buffer.from(README_TXT(day), 'utf8'), true);
-    for (const n of c.names) await addFile(`photos/${n}`, await fsp.readFile(path.join(PHOTO_DIR, n)), false); // photos are already compressed
+    // Photos and videos are already compressed, so they are stored as they are.
+    for (const n of c.names) {
+      const file = path.join(PHOTO_DIR, n);
+      if (c.sizes.get(n) > STREAM_OVER) await addBigFile(`photos/${n}`, file, c.sizes.get(n));
+      else await addFile(`photos/${n}`, await fsp.readFile(file), false);
+    }
     const cdStart = offset;
     for (const e of central) {
       const h = Buffer.alloc(46);
@@ -441,7 +637,7 @@ async function writeZip(c, day, rawWrite) {
 async function saveBackup(file) {
   await queue.catch(() => {});
   const c = await backupContents();
-  if (!(c.bytes < ZIP_LIMIT && c.names.length + 2 < 65535)) throw Object.assign(new Error('too many photos for one backup file'), { code: 'TOO_BIG' });
+  if (!(c.bytes < ZIP_LIMIT && c.names.length + 2 < 65535)) throw Object.assign(new Error('too many photos and videos for one backup file'), { code: 'TOO_BIG' });
   const part = `${file}.part`;
   const out = fs.createWriteStream(part);
   const write = (buf) => new Promise((resolve, reject) => out.write(buf, (err) => (err ? reject(err) : resolve())));
@@ -477,10 +673,71 @@ async function handleWhatsNew(req, res, query) {
   send(res, 200, JSON.stringify({ version, items }), MIME['.json']);
 }
 
+// Opens a regular file for reading: { fh, size }, or null when it is missing or not a file.
+async function openFile(file) {
+  let fh;
+  try {
+    fh = await fsp.open(file, 'r');
+    const st = await fh.stat();
+    if (st.isFile()) return { fh, size: st.size };
+  } catch {}
+  if (fh) await fh.close().catch(() => {});
+  return null;
+}
+
+// Answers with bytes start..end of a file from openFile (only the headers for HEAD), a piece at a
+// time, and closes the file in every case. A closed connection stops the reading.
+async function sendFile(req, res, f, status, headers, start = 0, end = f.size - 1) {
+  res.writeHead(status, { ...headers, 'Content-Length': end - start + 1 });
+  if (req.method === 'HEAD' || end < start) {
+    await f.fh.close().catch(() => {});
+    return res.end();
+  }
+  await pipeline(f.fh.createReadStream({ start, end }), res).catch(() => {}); // a cancelled download is normal
+}
+
+// One range from a Range header ('bytes=a-b', 'bytes=a-' or 'bytes=-n'), or null when it is
+// malformed, asks for several ranges, or starts past the end.
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  let start;
+  let end = size - 1;
+  if (!m[1]) {
+    const n = Number(m[2]); // the last n bytes
+    if (!n) return null;
+    start = Math.max(0, size - n);
+  } else {
+    start = Number(m[1]);
+    if (m[2]) end = Math.min(Number(m[2]), size - 1);
+  }
+  if (!Number.isSafeInteger(start) || start >= size || end < start) return null;
+  return { start, end };
+}
+
+// GET/HEAD /photos/<video>: in pieces (Range), so the player can seek, and never whole in memory.
+async function handleVideo(req, res, name) {
+  const f = await openFile(path.join(PHOTO_DIR, name));
+  if (!f) return send(res, 404, 'Not found');
+  const headers = {
+    'Content-Type': MIME[path.extname(name)],
+    'Cache-Control': 'private, max-age=31536000, immutable', // names never change
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
+  };
+  if (req.headers.range === undefined) return sendFile(req, res, f, 200, headers);
+  const r = parseRange(req.headers.range, f.size);
+  if (r) return sendFile(req, res, f, 206, { ...headers, 'Content-Range': `bytes ${r.start}-${r.end}/${f.size}` }, r.start, r.end);
+  await f.fh.close().catch(() => {});
+  res.writeHead(416, { 'Content-Range': `bytes */${f.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Length': 0 });
+  res.end();
+}
+
 // GET /photos/<name>
 async function handlePhoto(req, res, name) {
   if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
+  if (VIDEO_NAME.test(name)) return handleVideo(req, res, name);
   if (!PHOTO_NAME.test(name)) return send(res, 404, 'Not found');
   let body;
   try {
@@ -525,18 +782,115 @@ async function handleStatic(req, res, pathname) {
   res.end(req.method === 'HEAD' ? undefined : body);
 }
 
+// GET /api/where -> { dataDir, free }: free is the bytes free on the memories folder's disk (null
+// when it can't be read), so the page can warn before copying in a big import.
+async function handleWhere(req, res) {
+  if (!fromThisMachine(req)) return send(res, 403, 'Forbidden');
+  let free = null;
+  if (typeof fsp.statfs === 'function') {
+    // The folder may not exist yet on a fresh install: its nearest existing parent is on the same disk.
+    for (let d = DATA_DIR; ; d = path.dirname(d)) {
+      try {
+        const st = await fsp.statfs(d);
+        free = st.bavail * st.bsize;
+        break;
+      } catch {}
+      if (path.dirname(d) === d) break;
+    }
+  }
+  send(res, 200, JSON.stringify({ dataDir: DATA_DIR, free }), MIME['.json']);
+}
+
+// ── The dev import source, read-only: GET /api/import-src/list and GET|HEAD /api/import-src/file?p=.
+// Only for building the Facebook import: it exists only when this file is run directly
+// (`node server.js`) with LIFELINE_IMPORT_DIR naming a folder. The desktop app loads this file as
+// a module, so it can never offer it. Nothing here ever writes to that folder, and every path is
+// checked to stay inside it, even through links.
+let importRoot = null; // { dir, real }, set by runFromCommandLine
+const IMPORT_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+};
+// Windows paths ignore case: the same folder can be spelled with a small or capital drive letter.
+const samePathCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const inside = (file, root) => samePathCase(file).startsWith(samePathCase(root.endsWith(path.sep) ? root : root + path.sep));
+
+// Every regular file under dir, as { p: 'a/b.html', s: bytes }. Links and junctions are not followed.
+async function listImportFiles(dir, rel, out) {
+  let names;
+  try {
+    names = await fsp.readdir(dir);
+  } catch {
+    return; // a folder Windows won't let us read is left out
+  }
+  await Promise.all(
+    names.map(async (n) => {
+      let st;
+      try {
+        st = await fsp.lstat(path.join(dir, n));
+      } catch {
+        return;
+      }
+      if (st.isSymbolicLink()) return;
+      const p = rel ? `${rel}/${n}` : n;
+      if (st.isDirectory()) await listImportFiles(path.join(dir, n), p, out);
+      else if (st.isFile()) out.push({ p, s: st.size });
+    }),
+  );
+  return out;
+}
+
+async function handleImportSource(req, res, pathname, query) {
+  const refuse = (status, msg) => {
+    res.writeHead(status, { ...IMPORT_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(msg);
+  };
+  if (!fromThisMachine(req)) return refuse(403, 'Forbidden');
+  if (req.headers['sec-fetch-site'] === 'cross-site') return refuse(403, 'Forbidden');
+  const list = pathname === '/api/import-src/list';
+  if (req.method !== 'GET' && (list || req.method !== 'HEAD')) return refuse(405, 'Method not allowed');
+  if (list) {
+    const files = (await listImportFiles(importRoot.dir, '', [])) || [];
+    files.sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0));
+    res.writeHead(200, { ...IMPORT_HEADERS, 'Content-Type': MIME['.json'] });
+    return res.end(JSON.stringify(files));
+  }
+  const p = query.get('p');
+  if (!p || p.includes('\0') || path.isAbsolute(p) || path.win32.isAbsolute(p) || /^[a-zA-Z]:/.test(p) || /^[\\/]{2}/.test(p)) {
+    return refuse(400, 'Bad path');
+  }
+  const file = path.resolve(importRoot.dir, p);
+  if (!inside(file, importRoot.dir)) return refuse(404, 'Not found');
+  let real;
+  try {
+    real = await fsp.realpath(file);
+  } catch {
+    return refuse(404, 'Not found');
+  }
+  if (!inside(real, importRoot.real)) return refuse(404, 'Not found'); // a link that leads out
+  const f = await openFile(real);
+  if (!f) return refuse(404, 'Not found');
+  return sendFile(req, res, f, 200, { ...IMPORT_HEADERS, 'Content-Type': 'application/octet-stream' });
+}
+
 let active = 0; // requests still being answered (the desktop app waits for these before quitting)
 const server = http.createServer(async (req, res) => {
-  active++;
+  // Photo and video requests only read, and a paused video keeps its request open for as long as
+  // it stays paused, so they don't count: quitting and moving the folder never wait for them.
+  const counted = !((req.method === 'GET' || req.method === 'HEAD') && req.url.startsWith('/photos/'));
+  if (counted) active++;
   try {
     const { pathname, searchParams } = new URL(req.url, 'http://localhost');
     if (pathname === '/api/data') await handleData(req, res, searchParams);
     else if (pathname === '/api/version') fromThisMachine(req) ? send(res, 200, JSON.stringify({ version: VERSION }), 'application/json; charset=utf-8') : send(res, 403, 'Forbidden');
-    else if (pathname === '/api/where') fromThisMachine(req) ? send(res, 200, JSON.stringify({ dataDir: DATA_DIR }), MIME['.json']) : send(res, 403, 'Forbidden');
+    else if (pathname === '/api/where') await handleWhere(req, res);
     else if (pathname === '/api/whats-new') await handleWhatsNew(req, res, searchParams);
     else if (pathname === '/api/history') await handleHistory(req, res);
     else if (pathname === '/api/backup.zip') await handleBackup(req, res, searchParams);
     else if (pathname.startsWith('/api/photos/')) await handlePhotoUpload(req, res, pathname.slice(12));
+    else if (pathname.startsWith('/api/videos/')) await handleVideoUpload(req, res, pathname.slice(12));
+    else if (importRoot && (pathname === '/api/import-src/list' || pathname === '/api/import-src/file')) await handleImportSource(req, res, pathname, searchParams);
     else if (pathname.startsWith('/photos/')) await handlePhoto(req, res, pathname.slice(8));
     else await handleStatic(req, res, pathname);
   } catch (err) {
@@ -544,7 +898,7 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) send(res, 500, 'Server error');
     else res.end();
   } finally {
-    active--;
+    if (counted) active--;
   }
 });
 
@@ -588,6 +942,16 @@ module.exports = { start, whenIdle, freeze, saveBackup, DATA_DIR };
 if (require.main === module) runFromCommandLine();
 
 function runFromCommandLine() {
+  const importDir = process.env.LIFELINE_IMPORT_DIR;
+  if (importDir) {
+    try {
+      const dir = path.resolve(importDir);
+      // .native, like fsp.realpath for each file: both give the spelling on disk.
+      if (fs.statSync(dir).isDirectory()) importRoot = { dir, real: fs.realpathSync.native(dir) };
+    } catch {}
+    if (!importRoot) console.error(`  LIFELINE_IMPORT_DIR is not a folder, so the import source is off: ${importDir}`);
+  }
+
   function openBrowser() {
     const url = `http://localhost:${PORT}/`;
     const cmd =
@@ -612,6 +976,7 @@ function runFromCommandLine() {
     console.log(`  Open:   http://localhost:${PORT}/`);
     console.log(`  Saving: ${DATA_FILE}`);
     console.log(`  Photos: ${PHOTO_DIR}`);
+    if (importRoot) console.log(`  Import source (read-only): ${importRoot.dir}`);
     console.log('');
     console.log('  Keep this window open while you use LifeLine. Close it to stop.');
     console.log('');

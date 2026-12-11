@@ -1,0 +1,30 @@
+{
+  "other_photos_v2": [
+    {
+      "uri": "your_activity_across_facebook/posts/media/your_posts/53400016_10150000000000105",
+      "creation_timestamp": 1558915205,
+      "media_metadata": {
+        "photo_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "uri": "your_activity_across_facebook/posts/media/your_posts/53400017_10150000000000107.jpg",
+      "creation_timestamp": 1556202600,
+      "media_metadata": {
+        "photo_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

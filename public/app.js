@@ -23,8 +23,14 @@
   const SIZE_MAX = 110;
   const SIZE_PRESETS = [['Small', 24], ['Medium', 32], ['Large', 48], ['Huge', 76]];
   const PHOTO_NAME = /^[a-z0-9]{6,40}(?:\.thumb)?\.(?:jpe?g|png|webp|gif|avif|bmp)$/;
+  // Videos (from a Facebook import) live beside the photos; the same pattern is in server.js.
+  const VIDEO_NAME = /^[a-z0-9]{6,40}\.(?:mp4|webm)$/;
   const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/bmp': 'bmp' };
   const MAX_PHOTO = 40 * 1024 * 1024;
+  // The most posts and videos one memory keeps. The Facebook import (import.js) stops at the same
+  // numbers, so a memory it builds is never cut when the file is opened again.
+  const DAY_POSTS = (window.LLImport && LLImport.MAX_DAY_POSTS) || 1000;
+  const DAY_VIDEOS = (window.LLImport && LLImport.MAX_DAY_VIDEOS) || 200;
 
   const SWATCHES = [
     '#4f86e8', '#2aa9c4', '#2fae84', '#43a85a', '#8fb53a', '#e2a614', '#e8892d', '#e0663a',
@@ -305,6 +311,101 @@
     fix.ref = (raw) => (raw == null ? null : map.get(String(raw)) ?? null);
     return fix;
   }
+  // What an import adds to a memory (docs/plans/facebook-import-spec.md, section 5). Every field is
+  // optional and left out when empty, so a file with none of them is saved exactly as before.
+  const KEY_OK = /^[A-Za-z0-9:._-]{1,96}$/;
+  const TIME_OK = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/;
+  const textOf = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+  const fits = (re, v) => typeof v === 'string' && re.test(v); // re.test(undefined) would test "undefined"
+  function mediaExtras(o, m) {
+    if (fits(KEY_OK, m.key)) o.key = m.key;
+    if (fits(TIME_OK, m.time)) o.time = m.time;
+    const cap = textOf(m.cap, 2000);
+    if (cap) o.cap = cap;
+    const album = textOf(m.album, 120);
+    if (album) o.album = album;
+    if (m.story === true) o.story = true;
+    // Other Facebook keys of the same picture (it was in the backup twice), so it isn't imported again.
+    const keys = Array.isArray(m.keys) ? [...new Set(m.keys.filter((k) => fits(KEY_OK, k) && k !== o.key))].slice(0, 20) : [];
+    if (keys.length) o.keys = keys;
+    return o;
+  }
+  // What you removed from imported days, so a later import doesn't bring it back: post keys and
+  // picture keys, kept in the file's top level (left out while both are empty).
+  const REMOVED_MAX = 100000;
+  function removedImports(r) {
+    if (!r || typeof r !== 'object') return null;
+    const keys = (a) => [...new Set((Array.isArray(a) ? a : []).filter((k) => fits(KEY_OK, k)))].slice(-REMOVED_MAX);
+    const posts = keys(r.posts);
+    const media = keys(r.media); // taken off a photos-layer day
+    const postMedia = keys(r.postMedia); // taken off a posts-layer day
+    return posts.length || media.length || postMedia.length ? { posts, media, postMedia } : null;
+  }
+  // A post's own details, edited in the day sheet. Every field is optional and left out when empty.
+  function postDetails(r, p, refs) {
+    const code = refs.colorId.ref(p.colorId);
+    if (code) r.colorId = code;
+    const people = [...new Set((Array.isArray(p.people) ? p.people : []).map(refs.personId.ref).filter(Boolean))];
+    if (people.length) r.people = people;
+    const tags = cleanTags(p.tags);
+    if (tags.length) r.tags = tags;
+    // Fixed once every memory is read (see normalize).
+    const rel = (Array.isArray(p.related) ? p.related : []).filter((x) => typeof x === 'string' || typeof x === 'number').map(String);
+    if (rel.length) r.related = rel;
+  }
+  function importedParts(e, videos, photoId, videoId, refs) {
+    const out = {};
+    const src = e.source;
+    if (src && typeof src === 'object' && fits(/^[a-z]{1,20}$/, src.kind) && (src.part === 'posts' || src.part === 'media') && fits(/^\d{4}-\d\d-\d\d$/, src.day) && cleanD(src.day)) {
+      out.source = { kind: src.kind, part: src.part, day: src.day };
+    }
+    const postId = idFixer();
+    // References point at photos and videos in this same memory, through their (maybe fixed) ids.
+    const mediaRefs = (list, fix, have) => [...new Set((Array.isArray(list) ? list : []).map(fix.ref).filter((id) => id && have.has(id)))];
+    const photoIds = new Set();
+    const videoIds = new Set(videos.map((v) => v.id));
+    for (const raw of Array.isArray(e.photos) ? e.photos : []) {
+      const id = raw && photoId.ref(raw.id);
+      if (id) photoIds.add(id);
+    }
+    const posts = (Array.isArray(e.posts) ? e.posts : [])
+      .filter((p) => p && typeof p === 'object')
+      .slice(0, DAY_POSTS)
+      .map((p) => {
+        const r = {
+          id: postId(p.id),
+          key: fits(KEY_OK, p.key) ? p.key : '',
+          time: fits(TIME_OK, p.time) ? p.time : '',
+          cat: fits(/^[a-z][a-z0-9-]{0,23}$/, p.cat) ? p.cat : 'other', // a pattern: a newer build's categories survive
+          title: textOf(p.title, 200),
+          text: textOf(p.text, 70000),
+        };
+        const links = (Array.isArray(p.links) ? p.links : [])
+          .filter((l) => l && typeof l.url === 'string' && l.url.length <= 2048)
+          .map((l) => ({ url: cleanUrl(l.url), label: textOf(l.label, 300) }))
+          .filter((l) => l.url && /^https?:\/\//.test(l.url) && l.url.length <= 2048)
+          .slice(0, 10);
+        if (links.length) r.links = links;
+        // The post's own page on its platform (a newer field): https only.
+        const url = typeof p.url === 'string' && p.url.length <= 2048 ? cleanUrl(p.url) : '';
+        if (/^https:\/\//i.test(url)) r.url = url;
+        const place = cleanPlace(p.place);
+        if (place) r.place = { name: place.name, lat: place.lat, lon: place.lon, ...(place.cc ? { cc: place.cc } : {}) };
+        const item = textOf(p.item, 200);
+        if (item) r.item = item;
+        const wth = textOf(p.with, 300);
+        if (wth) r.with = wth;
+        const ph = mediaRefs(p.photos, photoId, photoIds);
+        if (ph.length) r.photos = ph;
+        const vs = mediaRefs(p.videos, videoId, videoIds);
+        if (vs.length) r.videos = vs;
+        if (refs) postDetails(r, p, refs);
+        return r;
+      });
+    if (posts.length) out.posts = posts;
+    if (videos.length) out.videos = videos;
+    return out;
+  }
   const yearOrNull = (v) => {
     const n = parseInt(v, 10);
     return n >= 1800 && n <= 2200 ? n : null;
@@ -329,27 +430,53 @@
     tq: null, // the time you searched for ("2011", "age 15"), as { a, b, label }
     filter: null, // { type: 'person' | 'tag', id } — highlights only those memories
     keepEv: null, // a memory being brought into view: always drawn, even far down a long timeline
-    importing: false, // photos are being uploaded and turned into memories
+    importing: 0, // photos are being uploaded and turned into memories: a count, one per running import
     flash: null, // memories an undo or redo just changed: they glow for a moment
   };
 
   const chapterById = (id) => S.data.chapters.find((c) => c.id === id);
   const personById = (id) => S.data.people.find((p) => p.id === id);
   const personByName = (name) => S.data.people.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
-  const peopleOf = (ev) => (ev.people || []).map(personById).filter(Boolean);
+  // An imported day's posts can each carry their own color code, people, tags, place and linked
+  // memories (edited one post at a time in the day sheet). A day counts as having them when the day
+  // itself or any of its posts does.
+  const postsOf = (ev) => (ev && Array.isArray(ev.posts) ? ev.posts : []);
+  const withPosts = (ev, k) => {
+    const own = (ev && ev[k]) || [];
+    const ps = postsOf(ev);
+    return ps.length ? [...new Set([...own, ...ps.flatMap((p) => p[k] || [])])] : own;
+  };
+  const evPeopleIds = (ev) => withPosts(ev, 'people');
+  const evTags = (ev) => withPosts(ev, 'tags');
+  const evRelatedIds = (ev) => withPosts(ev, 'related');
+  const evCodeIds = (ev) => [...new Set([ev.colorId, ...postsOf(ev).map((p) => p.colorId)].filter(Boolean))];
+  // Places with a spot on the map: the day's own, then each post's.
+  function evPlaces(ev) {
+    const out = [];
+    for (const pl of [ev.place, ...postsOf(ev).map((p) => p.place)]) {
+      if (pl && pl.lat != null && pl.lon != null && !out.some((x) => x.lat === pl.lat && x.lon === pl.lon)) out.push(pl);
+    }
+    return out;
+  }
+  const peopleOf = (ev) => evPeopleIds(ev).map(personById).filter(Boolean);
   // Links between memories go both ways: if A points to B, B shows A too.
   const relatedOf = (ev) =>
-    [...new Set([...(ev.related || []), ...S.data.events.filter((x) => x !== ev && (x.related || []).includes(ev.id)).map((x) => x.id)])]
+    [...new Set([...evRelatedIds(ev), ...S.data.events.filter((x) => x !== ev && evRelatedIds(x).includes(ev.id)).map((x) => x.id)])]
       .map(eventById)
       .filter(Boolean);
   function allTags() {
     const n = new Map();
-    for (const ev of S.data.events) for (const t of ev.tags || []) n.set(t, (n.get(t) || 0) + 1);
+    for (const ev of S.data.events) for (const t of evTags(ev)) n.set(t, (n.get(t) || 0) + 1);
     return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }
   function personCounts() {
     const n = new Map();
-    for (const ev of S.data.events) for (const id of ev.people || []) n.set(id, (n.get(id) || 0) + 1);
+    for (const ev of S.data.events) for (const id of evPeopleIds(ev)) n.set(id, (n.get(id) || 0) + 1);
+    return n;
+  }
+  function codeCounts() {
+    const n = new Map();
+    for (const ev of S.data.events) for (const id of evCodeIds(ev)) n.set(id, (n.get(id) || 0) + 1);
     return n;
   }
   function peopleWithMemories() {
@@ -358,7 +485,7 @@
   }
   // "Known since 2009 · 17 years" — from the first and last memories with someone.
   function personSpan(id) {
-    const evs = S.data.events.filter((e) => e.start && (e.people || []).includes(id));
+    const evs = S.data.events.filter((e) => e.start && evPeopleIds(e).includes(id));
     if (!evs.length) return null;
     const a = Math.min(...evs.map((e) => extent(e).a));
     const b = Math.max(...evs.map((e) => extent(e).b));
@@ -373,7 +500,7 @@
   function freshData(keepSettings) {
     return {
       app: 'LifeLine',
-      version: 2,
+      version: 3, // 3: memories may hold source, posts and videos (all optional, left out when empty)
       settings: keepSettings ? { ...keepSettings } : { name: '', birth: '', theme: 'auto', startYear: null, endYear: null },
       layers: DEFAULT_LAYERS.map((l) => ({ id: uid(), hidden: false, size: SIZE_DEFAULT, ...l })),
       colors: DEFAULT_COLORS.map((c) => ({ id: uid(), ...c })),
@@ -457,7 +584,20 @@
         const photoId = idFixer();
         const photos = (Array.isArray(e.photos) ? e.photos : [])
           .filter((p) => p && PHOTO_NAME.test(p.file) && PHOTO_NAME.test(p.thumb))
-          .map((p) => ({ id: photoId(p.id), file: p.file, thumb: p.thumb, w: Number(p.w) || 0, h: Number(p.h) || 0 }));
+          .map((p) => mediaExtras({ id: photoId(p.id), file: p.file, thumb: p.thumb, w: Number(p.w) || 0, h: Number(p.h) || 0 }, p));
+        const videoId = idFixer();
+        const videos = (Array.isArray(e.videos) ? e.videos : [])
+          .filter((v) => v && VIDEO_NAME.test(v.file))
+          .slice(0, DAY_VIDEOS)
+          .map((v) => mediaExtras({
+            id: videoId(v.id),
+            file: v.file,
+            poster: PHOTO_NAME.test(v.poster) && v.poster.includes('.thumb.') ? v.poster : '',
+            w: clamp(Number(v.w) || 0, 0, 20000),
+            h: clamp(Number(v.h) || 0, 0, 20000),
+            dur: Math.round(clamp(Number(v.dur) || 0, 0, 1e6) * 10) / 10,
+            size: Number.isSafeInteger(v.size) && v.size >= 0 ? v.size : 0,
+          }, v));
         const cover = photoId.ref(e.cover);
         const links = (Array.isArray(e.links) ? e.links : [])
           .map((l) => ({ url: cleanUrl(l && l.url), label: String((l && l.label) || '').slice(0, 120) }))
@@ -484,10 +624,22 @@
           place: cleanPlace(e.place),
           createdAt: typeof e.createdAt === 'string' ? e.createdAt : nowIso(),
           updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : nowIso(),
+          ...importedParts(e, videos, photoId, videoId, { colorId, personId }),
         };
       });
-    for (const e of out.events) e.related = [...new Set(e.related.map(eventId.ref).filter((id) => id && id !== e.id))];
-    const usedPeople = new Set(out.events.flatMap((e) => e.people));
+    for (const e of out.events) {
+      e.related = [...new Set(e.related.map(eventId.ref).filter((id) => id && id !== e.id))];
+      // A post's linked memories, now that every memory has its (maybe fixed) id.
+      for (const p of e.posts || []) {
+        if (!p.related) continue;
+        const rel = [...new Set(p.related.map(eventId.ref).filter((id) => id && id !== e.id))];
+        if (rel.length) p.related = rel;
+        else delete p.related;
+      }
+    }
+    const usedPeople = new Set(out.events.flatMap((e) => evPeopleIds(e)));
+    const removed = removedImports(d.removedImports);
+    if (removed) out.removedImports = removed;
     out.people = out.people.filter((p) => usedPeople.has(p.id)); // nobody left who isn't in a memory
     if (typeof d.createdAt === 'string' && d.createdAt) out.createdAt = d.createdAt;
     // Compared as text with the server's copy to spot a save from another window.
@@ -515,8 +667,12 @@
     const l = layerById(ev.layerId);
     return l ? l.color : '#7d8796';
   }
+  // The day's own code, else (an imported day) the first coded post's, by time.
   function evCode(ev) {
-    return ev.colorId ? colorById(ev.colorId) || null : null;
+    const own = ev.colorId ? colorById(ev.colorId) : null;
+    if (own || !postsOf(ev).length) return own || null;
+    const p = [...ev.posts].sort((a, b) => String(a.time || '').localeCompare(String(b.time || ''))).find((x) => x.colorId && colorById(x.colorId));
+    return p ? colorById(p.colorId) : null;
   }
   // The color-code badge, centred on (x, y).
   const badgeMarkup = (x, y, r, code, t) =>
@@ -632,12 +788,15 @@
   function matches(ev, q) {
     if (!q) return true;
     const layer = layerById(ev.layerId);
-    const code = ev.colorId ? colorById(ev.colorId) : null;
+    const code = evCodeIds(ev).map(colorById).filter(Boolean).map((c) => c.name).join(' ');
     const links = (ev.links || []).map((l) => `${l.label} ${l.url}`).join(' ');
     const who = peopleOf(ev).map((p) => p.name).join(' ');
-    const tags = (ev.tags || []).map((t) => `#${t}`).join(' ');
-    const place = ev.place ? ev.place.name : '';
-    return `${ev.title}\n${ev.notes}\n${layer ? layer.name : ''}\n${code ? code.name : ''}\n${links}\n${who}\n${tags}\n${place}`.toLowerCase().includes(q);
+    const tags = evTags(ev).map((t) => `#${t}`).join(' ');
+    const place = [ev.place, ...postsOf(ev).map((p) => p.place)].filter(Boolean).map((p) => p.name).join(' ');
+    // An imported day: its posts' words and links, and the captions and albums of its pictures.
+    const posts = (ev.posts || []).map((p) => `${p.title} ${p.text} ${p.item || ''} ${p.with || ''} ${(p.links || []).map((l) => `${l.label} ${l.url}`).join(' ')}`).join('\n');
+    const media = [...(ev.photos || []), ...(ev.videos || [])].map((x) => `${x.cap || ''} ${x.album || ''}`).join(' ');
+    return `${ev.title}\n${ev.notes}\n${layer ? layer.name : ''}\n${code}\n${links}\n${who}\n${tags}\n${place}\n${posts}\n${media}`.toLowerCase().includes(q);
   }
 
   // Searching for a time: "2011", "1990s", "2009-2013", "june 2011", "age 15" (needs your birthday).
@@ -683,12 +842,11 @@
     return false;
   }
   // Highlight everything with one person or one tag.
-  function filterHit(ev) {
-    const f = S.filter;
+  function filterHit(ev, f = S.filter) {
     if (!f) return true;
-    if (f.type === 'person') return (ev.people || []).includes(f.id);
-    if (f.type === 'tag') return (ev.tags || []).includes(f.id);
-    if (f.type === 'color') return ev.colorId === f.id;
+    if (f.type === 'person') return evPeopleIds(ev).includes(f.id);
+    if (f.type === 'tag') return evTags(ev).includes(f.id);
+    if (f.type === 'color') return evCodeIds(ev).includes(f.id);
     return true;
   }
 
@@ -701,7 +859,7 @@
     if (w === undefined) {
       measureCtx.font = font;
       w = measureCtx.measureText(s).width;
-      if (widthCache.size > 6000) widthCache.clear();
+      if (widthCache.size > 20000) widthCache.clear(); // an imported life has thousands of short names
       widthCache.set(key, w);
     }
     return w;
@@ -902,7 +1060,7 @@
 
     // When you come back to this window, pick up changes made in another one.
     async refresh() {
-      if (this.mode !== 'server' || this.dirty || this.saving || this.blocked) return;
+      if (this.mode !== 'server' || this.dirty || this.saving || this.blocked || S.importing) return;
       if (!pop.hidden || !modal.hidden || S.evDrag) return; // you're in the middle of something
       const before = this.base;
       try {
@@ -1088,6 +1246,8 @@
       if (!ok(e.layerId) || !ok(e.colorId) || !ok(e.cover)) return false;
       if (![...(e.people || []), ...(e.related || [])].every(ok)) return false;
       if (!(e.photos || []).every((p) => p && ID_OK.test(String(p.id)) && PHOTO_NAME.test(p.file) && PHOTO_NAME.test(p.thumb))) return false;
+      if (!(e.videos || []).every((v) => v && ID_OK.test(String(v.id)) && VIDEO_NAME.test(v.file) && (v.poster === '' || v.poster == null || PHOTO_NAME.test(v.poster)))) return false;
+      if (!(e.posts || []).every((p) => p && ID_OK.test(String(p.id)) && ok(p.colorId) && [...(p.photos || []), ...(p.videos || []), ...(p.people || []), ...(p.related || [])].every((id) => ID_OK.test(String(id))))) return false;
     }
     return true;
   }
@@ -1253,7 +1413,7 @@
       let past = Hist.past;
       for (;;) {
         const json = JSON.stringify({ version: 1, stamp: String(S.data.updatedAt ?? ''), past, future: Hist.future });
-        if (json.length < 20e6 || !past.length) return json;
+        if (!past.length || json.length * 3 < 20e6 || new Blob([json]).size < 20e6) return json; // bytes, as the server counts
         past = past.slice(Math.ceil(past.length / 4));
       }
     },
@@ -2033,6 +2193,12 @@
     if (xt >= g && xt <= W) {
       p.push(`<line x1="${r1(xt)}" x2="${r1(xt)}" y1="0" y2="${H}" stroke="${t.today}" stroke-width="1.5" stroke-dasharray="4 4" pointer-events="none"/>`);
     }
+    // The day open in the day sheet: a line through every layer at its middle.
+    const sheetEv = S.sheet && eventById(S.sheet);
+    if (sheetEv && sheetEv.start && !opts.snapshot) {
+      const xs = xOf((dStart(sheetEv.start) + dEnd(sheetEv.start)) / 2);
+      if (xs >= g && xs <= W) p.push(`<line class="sheet-mark" x1="${r1(xs)}" x2="${r1(xs)}" y1="0" y2="${H}" stroke="${t.accent}" stroke-width="1.5" pointer-events="none"/>`);
+    }
 
     // Layer names in the left column, each with a fold button.
     for (const ln of L.lanes) {
@@ -2232,6 +2398,7 @@
     renderFilterBar();
     renderHeader();
     if (!searchResults.hidden) renderSearchResults();
+    refreshDaySheet();
     requestRender();
   }
 
@@ -2250,8 +2417,7 @@
   const colorOn = () => (S.filter && S.filter.type === 'color' ? S.filter.id : null);
 
   function renderLensBar() {
-    const colorCounts = new Map();
-    for (const ev of S.data.events) if (ev.colorId) colorCounts.set(ev.colorId, (colorCounts.get(ev.colorId) || 0) + 1);
+    const colorCounts = codeCounts();
     const on = colorOn();
     $('#colorChips').innerHTML = S.data.colors
       .map(
@@ -2312,8 +2478,7 @@
   };
 
   function openColorMenu(btn) {
-    const counts = new Map();
-    for (const ev of S.data.events) if (ev.colorId) counts.set(ev.colorId, (counts.get(ev.colorId) || 0) + 1);
+    const counts = codeCounts();
     const on = colorOn();
     openPopover(
       `<div class="lens-pop">
@@ -2613,8 +2778,8 @@
     popDim.hidden = true;
     if (cb) cb();
     pop.innerHTML = '';
-    if (S.sel) {
-      S.sel = null;
+    if (S.sel && S.sel !== S.sheet) {
+      S.sel = S.sheet || null; // the day open in the sheet stays selected
       requestRender();
     }
   }
@@ -2905,7 +3070,9 @@
   });
 
   // ═══════════════════════════════════════════════════════════ photos
-  async function uploadPhoto(file) {
+  // opts.id: a name made from the picture's content (an import), so the same picture is stored once;
+  // with opts.reuse, a picture already in photos/ is not sent again (the answer then has reused: true).
+  async function uploadPhoto(file, opts = {}) {
     if (file.size > MAX_PHOTO) throw new Error('it is larger than 40 MB');
     let bmp;
     try {
@@ -2913,7 +3080,7 @@
     } catch {
       throw new Error(/hei[cf]/i.test(file.type + file.name) ? 'iPhone HEIC photos can’t be shown in a browser — save it as JPG first' : 'it can’t be opened as a picture');
     }
-    const id = (Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const id = /^[a-z0-9]{6,40}$/.test(opts.id || '') ? opts.id : (Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^a-z0-9]/g, '').slice(0, 20);
     let ext = PHOTO_EXT[file.type];
     let full = file;
     let thumb;
@@ -2921,6 +3088,8 @@
     const h = bmp.height;
     try {
       if (w * h > 150e6) throw new Error('it is too big to open (over 150 megapixels)');
+      const name = `${id}.${ext || 'jpg'}`;
+      if (opts.reuse && (await havePhoto(name)) && (await havePhoto(`${id}.thumb.jpg`))) return { id, file: name, thumb: `${id}.thumb.jpg`, w, h, reused: true };
       if (!ext) {
         // A format the browser can read but not show reliably: keep a JPG copy instead.
         full = await resizeToJpeg(bmp, 3200, 0.9);
@@ -2952,9 +3121,39 @@
     try {
       r = await fetch(`api/photos/${name}`, { method: 'PUT', headers: { 'Content-Type': type }, body: blob });
     } catch {
-      throw new Error('LifeLine’s black window seems to be closed');
+      throw Object.assign(new Error('LifeLine’s black window seems to be closed'), { status: 0 }); // 0: no answer at all
     }
-    if (!r.ok) throw new Error(r.status === 413 ? 'it is too large' : `the upload failed (${r.status})`);
+    if (!r.ok) throw Object.assign(new Error(r.status === 413 ? 'it is too large' : `the upload failed (${r.status})`), { status: r.status });
+  }
+  // Is this file already in photos/? (An import never copies the same picture twice.)
+  async function havePhoto(name) {
+    try {
+      return (await fetch(photoUrl(name), { method: 'HEAD', cache: 'no-store' })).ok;
+    } catch {
+      return false;
+    }
+  }
+  // A video you add to an imported post or photos day: stored like an imported one (named by its
+  // content, with a still taken here), so the same file is never stored twice.
+  async function uploadVideo(file) {
+    const L = window.LLImport;
+    if (!L) throw new Error('this copy of LifeLine can’t store videos');
+    if (file.size > L.MAX_VIDEO) throw new Error('it is larger than 2 GB');
+    const s = await L.sniff(file);
+    if (s.kind !== 'video') throw new Error('it isn’t an MP4 or WebM video');
+    const blob = file.slice(0, file.size, s.type);
+    const id = await L.mediaId(blob, 'video');
+    const name = `${id}.${s.ext}`;
+    const still = await L.poster(blob);
+    if (!still || still.failed) throw new Error('it can’t be played here');
+    const posterName = still.poster ? `${id}.thumb.jpg` : '';
+    try {
+      if (posterName && !(await havePhoto(posterName))) await putPhoto(posterName, still.poster, 'image/jpeg');
+      if (!(await havePhoto(name))) await L.putVideo(name, blob);
+    } catch (err) {
+      throw new Error(err && err.status === 507 ? 'the drive is full' : 'it couldn’t be saved');
+    }
+    return { id, file: name, poster: posterName, w: still.w, h: still.h, dur: still.dur, size: blob.size };
   }
 
   // ═══════════════════════════════════════════════════════════ when and where a photo was taken
@@ -3399,7 +3598,7 @@
   }
   function mapEvents(sc) {
     const base = sc.chapter || sc.filter || sc.layer ? playList(sc) : S.data.events;
-    return base.filter((e) => e.place && e.place.lat != null);
+    return base.filter((e) => evPlaces(e).length);
   }
   async function openMap(opts = {}) {
     // Closing while the map is still loading must bring the memory form back too.
@@ -3464,10 +3663,13 @@
     let groups = [];
     const regroup = () => {
       const m = new Map();
+      // An imported day with posts in two places shows under both pins.
       for (const ev of mapEvents(sc)) {
-        const k = `${ev.place.lat.toFixed(2)},${ev.place.lon.toFixed(2)}`;
-        if (!m.has(k)) m.set(k, { key: k, place: ev.place, evs: [] });
-        m.get(k).evs.push(ev);
+        for (const pl of evPlaces(ev)) {
+          const k = `${pl.lat.toFixed(2)},${pl.lon.toFixed(2)}`;
+          if (!m.has(k)) m.set(k, { key: k, place: pl, evs: [] });
+          if (!m.get(k).evs.includes(ev)) m.get(k).evs.push(ev);
+        }
       }
       groups = [...m.values()].sort((a, b) => b.evs.length - a.evs.length);
       for (const g of groups) {
@@ -3512,7 +3714,7 @@
     function drawSide() {
       if (!side) return;
       const withPlace = new Set(mapEvents(sc).map((e) => e.id));
-      const without = S.data.events.filter((e) => !withPlace.has(e.id) && !(e.place && e.place.lat != null)).length;
+      const without = S.data.events.filter((e) => !withPlace.has(e.id) && !evPlaces(e).length).length;
       const g = groups.find((x) => x.key === selKey);
       if (g) {
         side.innerHTML = `<button type="button" class="link-btn small" data-back>← All places</button><h3>${flagOrText(g.place.cc)} ${esc(g.place.name)}</h3><p class="hint">${plural(g.evs.length, 'memory', 'memories')}</p>
@@ -3536,7 +3738,7 @@
     drawSide();
     if (opts.focus) {
       const ev = eventById(opts.focus);
-      const g = ev && ev.place && groups.find((x) => x.evs.includes(ev));
+      const g = ev && groups.find((x) => x.evs.includes(ev));
       if (g) selectGroup(g.key, true);
       else fitPins();
     } else if (picking) {
@@ -3748,46 +3950,49 @@
       const total = todo.reduce((n, x) => n + x.g.items.length, 0);
       $$('button, input, select', card).forEach((el) => (el.disabled = true));
       modal.dataset.locked = '1'; // Esc and the backdrop can't close it halfway through
-      S.importing = true;
+      S.importing++;
       const status = $('[data-status]', card);
       let done = 0;
       let failed = 0;
       const made = [];
-      for (const { g, title } of todo) {
-        const photos = [];
-        for (const it of g.items) {
-          status.textContent = `Adding photo ${++done} of ${total}…`;
-          try {
-            photos.push(await uploadPhoto(it.file));
-          } catch {
-            failed++;
+      try {
+        for (const { g, title } of todo) {
+          const photos = [];
+          for (const it of g.items) {
+            status.textContent = `Adding photo ${++done} of ${total}…`;
+            try {
+              photos.push(await uploadPhoto(it.file));
+            } catch {
+              failed++;
+            }
           }
+          if (!photos.length) continue;
+          const span = !g.undated && g.first !== g.last;
+          made.push({
+            id: uid(),
+            layerId: layer.id,
+            title,
+            start: g.undated ? '' : g.first,
+            end: span ? g.last : '',
+            ongoing: false,
+            approx: false,
+            colorId: null,
+            hex: null,
+            notes: '',
+            photos,
+            cover: photos[0].id,
+            links: [],
+            people: [],
+            tags: [],
+            related: [],
+            place: g.place ? { ...g.place } : null,
+            createdAt: nowIso(),
+            updatedAt: nowIso(),
+          });
         }
-        if (!photos.length) continue;
-        const span = !g.undated && g.first !== g.last;
-        made.push({
-          id: uid(),
-          layerId: layer.id,
-          title,
-          start: g.undated ? '' : g.first,
-          end: span ? g.last : '',
-          ongoing: false,
-          approx: false,
-          colorId: null,
-          hex: null,
-          notes: '',
-          photos,
-          cover: photos[0].id,
-          links: [],
-          people: [],
-          tags: [],
-          related: [],
-          place: g.place ? { ...g.place } : null,
-          createdAt: nowIso(),
-          updatedAt: nowIso(),
-        });
+      } finally {
+        S.importing--; // only this import's hold: a Facebook import may be running too
       }
-      S.importing = false;
       if (card.isConnected) closeModal();
       if (!made.length) return toast('No photos could be added.');
       // The layer may have been deleted (in another window) while the photos were uploading.
@@ -3961,6 +4166,13 @@
   // ═══════════════════════════════════════════════════════════ memory form (saves as you type)
   function openEventForm(ev, preset = {}, anchor = null) {
     const isNew = !ev;
+    // Details only (from the day sheet): one post of an imported day (preset.post, its id), or a whole
+    // photos day (preset.details). The form then holds its pictures and the "More details" fields
+    // only: an imported day's words, title and date come from the backup.
+    const dp = ev && preset.post ? postsOf(ev).find((p) => p.id === preset.post) || null : null;
+    if (ev && preset.post && !dp) return;
+    const detailsOnly = !!(ev && (dp || preset.details));
+    const src = dp || ev; // where the details are read from and written to
     if (!S.data.layers.length) {
       toast('Add a layer first.');
       return;
@@ -3979,31 +4191,44 @@
     const otherLayers = S.data.layers.filter((l) => !isCountryLayer(l));
     if (isNew && !preset.layerId && isCountryLayer(layerById(layerId)) && otherLayers.length) layerId = (visibleLayers().find((l) => !isCountryLayer(l)) || otherLayers[0]).id;
     const layer = layerById(layerId);
-    const countryMode = isCountryLayer(layer);
+    const countryMode = !detailsOnly && isCountryLayer(layer);
     const start = ev ? parseD(ev.start) : preset.t != null ? parseD(msToD(preset.t, clickPrecision())) : null;
     const end = ev && ev.end ? parseD(ev.end) : null;
     const period = ev ? isPeriod(ev) : preset.kind ? preset.kind === 'period' : layer.kind === 'period';
-    const sel = ev && ev.hex ? `x:${ev.hex}` : ev && ev.colorId && colorById(ev.colorId) ? `c:${ev.colorId}` : 'layer';
-    const customHex = ev && ev.hex ? ev.hex : '#7d8796';
+    // A post isn't drawn on the timeline by itself, so it takes a color code but no fill color.
+    const sel = src && src.hex && !dp ? `x:${src.hex}` : src && src.colorId && colorById(src.colorId) ? `c:${src.colorId}` : 'layer';
+    const customHex = src && src.hex && !dp ? src.hex : '#7d8796';
     const serverMode = Store.mode === 'server';
 
     let target = ev || null; // the saved memory — created as soon as it has a title
-    let photos = ev ? ev.photos.map((p) => ({ ...p })) : [];
+    const pick = (ids, list) => (ids || []).map((id) => (list || []).find((x) => x.id === id)).filter(Boolean);
+    let photos = (dp ? pick(dp.photos, ev.photos) : ev ? ev.photos : []).map((p) => ({ ...p }));
+    let videos = detailsOnly ? (dp ? pick(dp.videos, ev.videos) : ev.videos || []).map((v) => ({ ...v })) : null;
     let cover = ev ? ev.cover : null;
-    const links = ev ? ev.links.map((l) => ({ ...l })) : [];
-    const people = ev ? [...(ev.people || [])] : preset.people ? [...preset.people] : [];
-    const tags = ev ? [...(ev.tags || [])] : [];
-    const related = ev ? relatedOf(ev).map((x) => x.id) : [];
-    let place = ev && ev.place ? { ...ev.place } : preset.place ? { ...preset.place } : null;
+    const links = ((src && src.links) || []).map((l) => ({ ...l }));
+    const people = src ? [...(src.people || [])] : preset.people ? [...preset.people] : [];
+    const tags = src ? [...(src.tags || [])] : [];
+    // A day's own links plus those pointing at it (its posts' own links stay on the posts).
+    const related = dp ? [...(dp.related || [])] : ev ? [...new Set([...(ev.related || []), ...S.data.events.filter((x) => x !== ev && evRelatedIds(x).includes(ev.id)).map((x) => x.id)])].filter((id) => eventById(id)) : [];
+    let place = src && src.place ? { ...src.place } : preset.place ? { ...preset.place } : null;
     let uploading = 0;
     let lastErr = '';
     let applyTimer = 0;
     const histGroup = `memory:${uid()}`; // everything changed in this form is one Undo step
 
     const hasMore = !!(ev && (((ev.hex || ev.colorId) && !countryMode) || (ev.place && ev.place.name) || (ev.people && ev.people.length) || (ev.tags && ev.tags.length) || (ev.links && ev.links.length) || (ev.related && ev.related.length)));
-    const html = `<form class="ev-form" autocomplete="off" novalidate>
-      <div class="pop-head"><h3>${countryMode ? (isNew ? 'New country' : 'Edit country') : isNew ? 'New memory' : 'Edit memory'}</h3><span class="autosave-note" title="Every change is saved automatically">Saves as you type</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
-      ${countryMode
+    // Which post (or day) a details-only form is about: its time, day and first words.
+    const firstWords = dp ? String(dp.text || dp.title || '').trim().split('\n')[0] : '';
+    const detailsSub = !detailsOnly
+      ? ''
+      : dp
+        ? [clockText(dp.time) || 'A post', fmtD(ev.start), firstWords ? `“${firstWords.length > 60 ? `${firstWords.slice(0, 58).trim()}…` : firstWords}”` : ''].filter(Boolean).join(' · ')
+        : [fmtD(ev.start), layer.name].join(' · ');
+    const html = `<form class="ev-form${detailsOnly ? ' details-form' : ''}" autocomplete="off" novalidate>
+      <div class="pop-head"><h3>${dp ? 'Edit post' : detailsOnly ? 'Pictures and details' : countryMode ? (isNew ? 'New country' : 'Edit country') : isNew ? 'New memory' : 'Edit memory'}</h3><span class="autosave-note" title="Every change is saved automatically">Saves as you type</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
+      ${detailsOnly
+        ? `<input type="hidden" name="title" value="${esc(ev.title)}"><input type="hidden" name="layer" value="${layerId}"><p class="form-sub" dir="auto">${esc(detailsSub)}</p><p class="form-note offer" data-offer hidden></p>`
+        : `${countryMode
         ? `<input type="hidden" name="title" value="${esc(ev ? ev.title : '')}"><input type="hidden" name="layer" value="${layerId}">
       <div class="field country-field"><span>Country</span><div class="place-field" data-country-field></div></div>`
         : `<input class="title-in" name="title" type="text" maxlength="200" placeholder="What do you remember?" value="${esc(ev ? ev.title : '')}" aria-label="Title">
@@ -4020,14 +4245,14 @@
       <div class="field" data-until${period ? '' : ' hidden'}><span>Until</span><div class="date-row">${dateInputs('e', end)}</div>
         <label class="check"><input type="checkbox" name="ongoing"${ev && ev.ongoing ? ' checked' : ''}> Still ongoing</label></div>
       <p class="form-note" data-note hidden></p>
-      <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="${countryMode ? 'Where you lived, what life was like there…' : 'Who was there, where it was, how it felt…'}">${esc(ev ? ev.notes : '')}</textarea></label>
-      <div class="field"><span>Photos</span><div class="photo-grid" data-photos></div><p class="photo-hint" data-photo-hint hidden>★ marks the thumbnail shown on your timeline. Click a photo to see it large.</p>
-        <input type="file" accept="image/*" multiple hidden data-file></div>
-      <details class="more-details"${hasMore ? ' open' : ''}><summary>More details <em>${countryMode ? 'people, tags, links' : 'color, place, people, tags, links'}</em></summary>
-      <div class="field"${countryMode ? ' hidden' : ''}><span>Color code <em>— shows as a dot on the memory</em></span><input type="hidden" name="color" value="${sel}"><div class="chips">
+      <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="${countryMode ? 'Where you lived, what life was like there…' : 'Who was there, where it was, how it felt…'}">${esc(ev ? ev.notes : '')}</textarea></label>`}
+      <div class="field"><span>${detailsOnly ? 'Photos and videos' : 'Photos'}</span><div class="photo-grid" data-photos></div><p class="photo-hint" data-photo-hint hidden>★ marks the thumbnail shown on your timeline. Click a photo to see it large.</p>
+        <input type="file" accept="${detailsOnly ? 'image/*,video/mp4,video/webm,.mp4,.m4v,.webm' : 'image/*'}" multiple hidden data-file></div>
+      ${detailsOnly ? '<div class="more-details details-only">' : `<details class="more-details"${hasMore ? ' open' : ''}><summary>More details <em>${countryMode ? 'people, tags, links' : 'color, place, people, tags, links'}</em></summary>`}
+      <div class="field"${countryMode ? ' hidden' : ''}><span>Color code <em>— ${dp ? 'shows as a dot on the post and its day' : 'shows as a dot on the memory'}</em></span><input type="hidden" name="color" value="${sel}"><div class="chips">
         <button type="button" class="chip${sel === 'layer' ? ' on' : ''}" data-color="layer"><i data-layer-dot style="background:${layer.color}"></i>None</button>
         ${S.data.colors.map((c) => `<button type="button" class="chip${sel === `c:${c.id}` ? ' on' : ''}" data-color="c:${c.id}"><i style="background:${c.hex}"></i>${esc(c.name)}</button>`).join('')}
-        <label class="chip custom${sel.startsWith('x:') ? ' on' : ''}" title="Give this memory its own fill color instead of its layer’s"><i class="${sel.startsWith('x:') ? '' : 'rainbow'}" style="${sel.startsWith('x:') ? `background:${customHex}` : ''}"></i>Own fill color<input type="color" value="${customHex}" data-custom aria-label="Custom color"></label>
+        <label class="chip custom${sel.startsWith('x:') ? ' on' : ''}"${dp ? ' hidden' : ''} title="Give this memory its own fill color instead of its layer’s"><i class="${sel.startsWith('x:') ? '' : 'rainbow'}" style="${sel.startsWith('x:') ? `background:${customHex}` : ''}"></i>Own fill color<input type="color" value="${customHex}" data-custom aria-label="Custom color"></label>
       </div></div>
       <div class="field"${countryMode ? ' hidden' : ''}><span>Place <em>— where it happened</em></span><div class="place-field" data-place-field></div></div>
       <div class="field"><span>People <em>— who was there</em></span>${chipBox('people', 'Add someone…')}</div>
@@ -4039,11 +4264,11 @@
           <button type="button" class="btn small" data-link-add>Add link</button>
         </div></div>
       <div class="field"><span>Linked memories <em>— things that belong together</em></span>${chipBox('related', 'Find a memory to link…')}</div>
-      </details>
-      <p class="form-hint">No idea when? Leave the year empty — it waits in <b>Unplaced</b> until you remember.</p>
+      ${detailsOnly ? '</div>' : '</details>'}
+      <p class="form-hint"${detailsOnly ? ' hidden' : ''}>No idea when? Leave the year empty — it waits in <b>Unplaced</b> until you remember.</p>
       <p class="form-err" hidden></p>
       <div class="pop-actions">
-        <button type="button" class="btn ghost danger" data-del>${isNew ? 'Discard' : 'Delete'}</button>
+        <button type="button" class="btn ghost danger" data-del>${dp ? 'Delete post' : isNew ? 'Discard' : 'Delete'}</button>
         <span class="sp"></span>
         <button type="submit" class="btn primary">Done</button>
       </div>
@@ -4057,8 +4282,10 @@
     }
     form.dataset.kind = period ? 'period' : 'moment';
     let kindTouched = !!preset.kind;
-    wireDateRow(form, 's');
-    wireDateRow(form, 'e');
+    if (!detailsOnly) {
+      wireDateRow(form, 's');
+      wireDateRow(form, 'e');
+    }
 
     const showErr = (msg) => {
       lastErr = msg || '';
@@ -4070,6 +4297,80 @@
       const el = titleBox();
       if (el) el.classList.toggle('invalid', bad);
     };
+
+    // A details-only form: the pictures and the More details fields.
+    function readDetails() {
+      const c = field('color').value;
+      return {
+        colorId: c.startsWith('c:') ? c.slice(2) : null,
+        hex: !dp && c.startsWith('x:') ? c.slice(2) : null,
+        photos: photos.map((p) => ({ ...p })),
+        videos: videos.map((v) => ({ ...v })),
+        cover: photos.some((p) => p.id === cover) ? cover : null,
+        links: links.map((l) => ({ ...l })),
+        people: [...people],
+        tags: [...tags],
+        related: [...related],
+        place: place ? { ...place } : null,
+      };
+    }
+    function applyDetails() {
+      clearTimeout(applyTimer);
+      showErr('');
+      const ev0 = target;
+      const post = dp ? postsOf(ev0).find((p) => p.id === dp.id) : null;
+      if (dp && !post) return false; // deleted meanwhile
+      const r = readDetails();
+      const unlink = dp ? [] : settleLinks(r);
+      const stamp = ev0.updatedAt;
+      const sig = () => JSON.stringify({ ...ev0, updatedAt: 0 });
+      const was = sig();
+      const before = [...(ev0.photos || []), ...(ev0.videos || [])];
+      const gone = { photos: [], videos: [] };
+      followPosts(ev0, () => {
+        const known = (kind, x) => (ev0[kind] || []).find((y) => y.id === x.id);
+        if (post) {
+          const put = (k, v) => {
+            if (v == null || (Array.isArray(v) && !v.length)) delete post[k];
+            else post[k] = v;
+          };
+          put('colorId', r.colorId);
+          put('people', r.people);
+          put('tags', r.tags);
+          put('related', r.related.filter((id) => id !== ev0.id));
+          put('links', r.links.slice(0, 10));
+          put('place', r.place ? { name: r.place.name, lat: r.place.lat, lon: r.place.lon, ...(r.place.cc ? { cc: r.place.cc } : {}) } : null);
+          for (const kind of ['photos', 'videos']) {
+            const now = r[kind];
+            const keep = new Set(now.map((x) => x.id));
+            for (const x of now) if (!known(kind, x)) (ev0[kind] = ev0[kind] || []).push(x);
+            const old = post[kind] || [];
+            put(kind, now.map((x) => x.id));
+            for (const id of old) if (!keep.has(id)) gone[kind].push(id);
+          }
+          for (const kind of ['photos', 'videos']) for (const id of gone[kind]) dropMedia(ev0, kind, id);
+        } else {
+          for (const kind of ['photos', 'videos']) {
+            const keep = new Set(r[kind].map((x) => x.id));
+            for (const x of ev0[kind] || []) if (!keep.has(x.id)) gone[kind].push(x.id);
+          }
+          Object.assign(ev0, { colorId: r.colorId, hex: r.hex, links: r.links, people: r.people, tags: r.tags, related: r.related, place: r.place, photos: r.photos });
+          ev0.cover = r.cover;
+          if (!ev0.photos.length) ev0.noCover = false;
+          if (r.videos.length) ev0.videos = r.videos;
+          else delete ev0.videos;
+        }
+      });
+      settleRemovedPictures(ev0, before);
+      const changed = sig() !== was;
+      if (!changed && !unlink.length) {
+        ev0.updatedAt = stamp; // nothing changed: no Undo step, and Redo stays
+        return true;
+      }
+      for (const id of unlink) unlinkFrom(eventById(id), ev0.id);
+      commit(dp ? `Edit a post from ${fmtD(ev0.start)}` : `Edit “${shortName(ev0.title)}”`, histGroup);
+      return true;
+    }
 
     function read() {
       const title = field('title').value.trim();
@@ -4124,13 +4425,14 @@
     const same = (a, b) => KEYS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
     // Links that the other memory already holds stay there; links you removed are removed on both sides.
     function settleLinks(rec) {
-      const backs = target ? S.data.events.filter((x) => x !== target && (x.related || []).includes(target.id)).map((x) => x.id) : [];
+      const backs = target ? S.data.events.filter((x) => x !== target && evRelatedIds(x).includes(target.id)).map((x) => x.id) : [];
       rec.related = rec.related.filter((id) => !backs.includes(id));
       return backs.filter((id) => !related.includes(id));
     }
 
     // Save the form into the timeline if it's valid. Returns true when everything is saved.
     function apply() {
+      if (detailsOnly) return applyDetails();
       clearTimeout(applyTimer);
       const r = read();
       if (!r.rec) {
@@ -4152,11 +4454,10 @@
       } else if (same(target, r.rec) && !unlink.length) {
         return true;
       } else {
+        const before = [...target.photos, ...(target.videos || [])];
         Object.assign(target, r.rec, { updatedAt: nowIso() });
-        for (const id of unlink) {
-          const other = eventById(id);
-          if (other) other.related = other.related.filter((x) => x !== target.id);
-        }
+        settleRemovedPictures(target, before);
+        for (const id of unlink) unlinkFrom(eventById(id), target.id);
       }
       const lay = layerById(target.layerId);
       if (lay && lay.hidden) lay.hidden = false;
@@ -4234,8 +4535,10 @@
       ['ey', 'em'].forEach((n) => (field(n).disabled = ongoing.checked));
       field('ed').disabled = ongoing.checked || !field('em').value;
     };
-    ongoing.addEventListener('change', syncOngoing);
-    syncOngoing();
+    if (ongoing) {
+      ongoing.addEventListener('change', syncOngoing);
+      syncOngoing();
+    }
 
     field('layer').addEventListener('change', () => {
       const l = layerById(field('layer').value);
@@ -4264,25 +4567,35 @@
     });
 
     // Photos
+    const dayVideoCount = () => (dp ? new Set([...(target.videos || []), ...videos].map((v) => v.id)).size : videos.length);
     const grid = $('[data-photos]', form);
     const fileIn = $('[data-file]', form);
     function renderPhotos() {
       const coverId = photos.some((p) => p.id === cover) ? cover : photos[0] && photos[0].id;
+      // A post has no thumbnail of its own (its day does), so no ★ there.
       grid.innerHTML =
         photos
           .map(
-            (p) => `<div class="ph${p.id === coverId ? ' is-cover' : ''}" data-id="${p.id}">
+            (p) => `<div class="ph${p.id === coverId && !dp ? ' is-cover' : ''}" data-id="${p.id}">
             <img src="${photoUrl(p.thumb)}" alt="" data-view title="See it large">
-            <button type="button" class="ph-star" data-cover title="${p.id === coverId ? 'This is the timeline thumbnail' : 'Use as the timeline thumbnail'}">★</button>
-            <button type="button" class="ph-x" data-remove title="Remove this photo">×</button>
+            ${dp ? '' : `<button type="button" class="ph-star" data-cover title="${p.id === coverId ? 'This is the timeline thumbnail' : 'Use as the timeline thumbnail'}">★</button>`}
+            <button type="button" class="ph-x" data-remove title="Remove this photo" aria-label="Remove this photo">×</button>
+          </div>`
+          )
+          .join('') +
+        (videos || [])
+          .map(
+            (v) => `<div class="ph vid" data-id="${v.id}" data-video>
+            ${v.poster ? `<img src="${photoUrl(v.poster)}" alt="">` : ''}<span class="ph-play" aria-hidden="true">${DS_IC.play}</span>${clipLength(v.dur) ? `<span class="ph-len">${clipLength(v.dur)}</span>` : ''}
+            <button type="button" class="ph-x" data-remove title="Remove this video" aria-label="Remove this video">×</button>
           </div>`
           )
           .join('') +
         '<div class="ph loading"><span class="spin"></span></div>'.repeat(uploading) +
         (serverMode
-          ? '<button type="button" class="ph add" data-add><b>+</b>Add photos</button>'
+          ? `<button type="button" class="ph add" data-add><b>+</b>${detailsOnly ? 'Add photos or videos' : 'Add photos'}</button>`
           : '<p class="hint">Photos need LifeLine to be started with <b>Start LifeLine.cmd</b>.</p>');
-      $('[data-photo-hint]', form).hidden = photos.length < 2;
+      $('[data-photo-hint]', form).hidden = photos.length < 2 || !!dp;
       if (!pop.hidden && pop.contains(form)) positionPopover();
     }
     grid.addEventListener('click', (e) => {
@@ -4293,6 +4606,14 @@
       const tile = e.target.closest('[data-id]');
       if (!tile) return;
       const id = tile.dataset.id;
+      if (tile.hasAttribute('data-video')) {
+        if (e.target.closest('[data-remove]')) {
+          videos = videos.filter((v) => v.id !== id);
+          renderPhotos();
+          apply();
+        }
+        return;
+      }
       if (e.target.closest('[data-remove]')) {
         photos = photos.filter((p) => p.id !== id);
         if (cover === id) cover = null;
@@ -4317,8 +4638,10 @@
         return;
       }
       const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
-      if (!imgs.length) return;
-      uploading += imgs.length;
+      // Videos only in a details-only form (an imported day's post or photos day keeps its videos).
+      const vids = detailsOnly ? files.filter((f) => !imgs.includes(f) && (/^video\//.test(f.type) || /\.(mp4|m4v|webm)$/i.test(f.name))) : [];
+      if (!imgs.length && !vids.length) return;
+      uploading += imgs.length + vids.length;
       renderPhotos();
       let meta = null;
       for (const f of imgs) {
@@ -4333,6 +4656,19 @@
           renderPhotos();
         }
       }
+      for (const f of vids) {
+        try {
+          const v = await uploadVideo(f);
+          if (videos.some((x) => x.id === v.id)) continue; // the same video twice: once is enough
+          if (dayVideoCount() >= DAY_VIDEOS) throw new Error(`a day holds at most ${DAY_VIDEOS} videos`);
+          videos.push(v);
+        } catch (err) {
+          toast(`Couldn’t add “${f.name}”: ${err.message}`);
+        } finally {
+          uploading--;
+          renderPhotos();
+        }
+      }
       apply();
       if (meta && !pop.hidden && pop.contains(form)) offerPhotoFacts(meta);
     }
@@ -4340,7 +4676,7 @@
     async function offerPhotoFacts(meta) {
       const offer = $('[data-offer]', form);
       const bits = [];
-      if (meta.date && !field('sy').value) bits.push(`<button type="button" class="link-btn" data-use-date>Use the day it was taken: ${esc(fmtD(meta.date))}</button>`);
+      if (meta.date && field('sy') && !field('sy').value) bits.push(`<button type="button" class="link-btn" data-use-date>Use the day it was taken: ${esc(fmtD(meta.date))}</button>`);
       const pl = meta.lat != null && !place ? await nearestPlace(meta.lat, meta.lon) : null;
       if (pl) bits.push(`<button type="button" class="link-btn" data-use-place>Use where it was taken: ${esc(pl.name)}</button>`);
       if (!bits.length) return;
@@ -4444,7 +4780,10 @@
     $('[data-del]', form).addEventListener('click', () => {
       S.popOnClose = null;
       clearTimeout(applyTimer);
-      if (isNew) {
+      if (dp) {
+        apply(); // what you just changed is kept in history, then the post goes
+        deletePost(target.id, dp.id);
+      } else if (isNew) {
         finalize('discard');
         closePopover();
       } else {
@@ -4453,7 +4792,7 @@
     });
     function done() {
       // No title yet: say so and keep the form open, so nothing you entered is lost.
-      if (!field('title').value.trim()) {
+      if (!detailsOnly && !field('title').value.trim()) {
         clearTimeout(applyTimer);
         showErr(countryMode ? 'Pick a country before you press Done.' : 'Give this memory a title before you press Done.');
         markTitle(true);
@@ -4558,15 +4897,20 @@
         if (!apply() && !target) return showErr('Give the memory a title first.');
         const ev = target;
         closePopover();
+        // Back to the same form afterwards: a post's or a photos day's comes back beside the day sheet.
+        const again = (x) => (detailsOnly ? openEventForm(x, dp ? { post: dp.id } : { details: true }, sheetFormAnchor()) : openEventForm(x, {}, null));
         openMap({
           pick: ev.id,
           onPick: (pl) => {
-            ev.place = { ...pl };
-            ev.updatedAt = nowIso();
-            commit(`Place “${shortName(ev.title)}” in ${pl.name}`);
-            openEventForm(ev, {}, null);
+            const cur = eventById(ev.id) || ev;
+            const post = dp && postsOf(cur).find((p) => p.id === dp.id);
+            if (post) post.place = { name: pl.name, lat: pl.lat, lon: pl.lon, ...(pl.cc ? { cc: pl.cc } : {}) };
+            else if (!dp) cur.place = { ...pl };
+            cur.updatedAt = nowIso();
+            commit(dp ? `Place a post in ${pl.name}` : `Place “${shortName(cur.title)}” in ${pl.name}`);
+            again(cur);
           },
-          onCancel: () => openEventForm(ev, {}, null),
+          onCancel: () => again(eventById(ev.id) || ev),
         });
       },
       seeOnMap: () => {
@@ -4601,6 +4945,12 @@
     }
     renderPhotos();
     renderLinks();
+    if (detailsOnly) {
+      // The first thing to pick: the color code that's on (or None).
+      const first = $('.details-only .chip.on', form) || $('.details-only button', form);
+      if (first) first.focus();
+      return;
+    }
     const ti = countryInput || (countryMode ? null : field('title'));
     if (ti) ti.focus();
     if (!isNew) ti.setSelectionRange(ti.value.length, ti.value.length);
@@ -4608,13 +4958,453 @@
   }
 
   // ═══════════════════════════════════════════════════════════ memory card
+  // Videos on the usual card: only an imported memory has them, and an imported day normally opens in
+  // the day sheet; one that no longer can (made a period, say) shows its pictures and words here.
+  function cardMedia(ev, cov) {
+    const videos = ev.videos || [];
+    const players = videos.map((v) => `<video controls preload="none" playsinline${v.poster ? ` poster="${photoUrl(v.poster)}"` : ''} src="${photoUrl(v.file)}"${v.cap ? ` title="${esc(v.cap)}"` : ''}></video>`).join('');
+    const poster = (videos.find((v) => v.poster) || {}).poster || '';
+    return { others: ev.photos.filter((p) => !cov || p.id !== cov.id), tail: players, poster };
+  }
+  // "9:05 pm" from "2019-03-02T21:05:30", as written (no time-zone change).
+  function clockText(t) {
+    const m = /T(\d\d):(\d\d)/.exec(String(t || ''));
+    if (!m) return '';
+    const h = +m[1];
+    return `${h % 12 || 12}:${m[2]} ${h < 12 ? 'am' : 'pm'}`;
+  }
+  // ═══════════════════════════════════════════════════════════ day sheet
+  // An imported social media day opens as a reading sheet docked on the right (Direction A, "the
+  // diary page"): the day reads top to bottom, each post's time and kind in a margin with its
+  // platform's logo. The timeline narrows and stays usable; a line marks the open day. ‹ › and ← →
+  // step to the day before or after on the same layer. Every word goes through esc(), every
+  // address through cleanUrl(): it all came from a backup.
+  const sheetEl = $('#daySheet');
+  const DS_IC = {
+    prev: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 4.5-5.5 5.5 5.5 5.5"/></svg>',
+    next: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 4.5 5.5 5.5L8 15.5"/></svg>',
+    close: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>',
+    out: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 3.5h5.5V9M16.5 3.5 10 10M8.5 4.5h-3a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-3"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11l9-5.5z"/></svg>',
+    bin: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M5.5 5.5l.8 10.6a1 1 0 0 0 1 .9h5.4a1 1 0 0 0 1-.9l.8-10.6M8.5 8.5v5.5M11.5 8.5v5.5"/></svg>',
+  };
+  const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  // The imported day a sheet shows: a memory from a platform LLPlatforms knows, kept as one day.
+  const sheetPlatform = (ev, time) => (ev && ev.source && window.LLPlatforms ? LLPlatforms.platform(ev.source.kind, time || ev.start) : null);
+  const isSheetDay = (ev) => !!sheetPlatform(ev) && !!parseD(ev.start) && !!parseD(ev.start).d && !isPeriod(ev);
+  function longDay(s) {
+    const p = parseD(s);
+    if (!p || !p.d) return fmtD(s);
+    return `${WEEKDAYS[new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay()]} ${p.d} ${MONTHS_LONG[p.m - 1]} ${p.y}`;
+  }
+  // "0:42", "12:05", "1:02:09" from seconds.
+  function clipLength(sec) {
+    const s = Math.round(Number(sec) || 0);
+    if (s <= 0) return '';
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = String(s % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
+  }
+  // What kind of post it was, for the margin, in a few words.
+  function postKind(p, nPhotos, nVideos) {
+    if (nPhotos || nVideos) {
+      if (!nPhotos) return nVideos === 1 ? 'A video you posted' : 'Videos you posted';
+      if (!nVideos) return nPhotos === 1 ? 'A photo you posted' : 'Photos you posted';
+      return 'Photos and videos';
+    }
+    return { status: 'You wrote', photos: 'You posted', link: 'A link you shared', reshare: 'You shared', checkin: 'You checked in', app: 'An app posted', review: 'You recommended', wall: 'On a friend’s page' }[p.cat] || 'You posted';
+  }
+  const upFirst = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+  // ── Editing and deleting one post
+  // The day's words and title follow its posts while you haven't written your own (as the import does).
+  function followPosts(ev, change) {
+    const L = window.LLImport;
+    const m0 = L ? L.mirror(ev) : null;
+    const t0 = L ? L.autoTitle(ev) : null;
+    change();
+    if (L) {
+      if (ev.notes === m0) ev.notes = L.mirror(ev);
+      if (ev.title === t0) ev.title = L.autoTitle(ev) || ev.title;
+    }
+    ev.updatedAt = nowIso();
+  }
+  // Remembers what you removed from an imported day, so a later import doesn't bring it back.
+  function rememberRemoved(kind, keys) {
+    const ks = (keys || []).filter((k) => fits(KEY_OK, k));
+    if (!ks.length) return;
+    const r = S.data.removedImports || { posts: [], media: [], postMedia: [] };
+    S.data.removedImports = { posts: [], media: [], postMedia: [], ...r, [kind]: [...new Set([...(r[kind] || []), ...ks])].slice(-REMOVED_MAX) };
+  }
+  const mediaKeys = (x) => (x ? [x.key, ...(x.keys || [])].filter(Boolean) : []);
+  // After pictures left an imported day (Edit post, Pictures and details, or Edit memory on a day
+  // that no longer opens in the sheet): posts stop pointing at them, and an import won't bring them
+  // back to this layer (postMedia for a posts day, media for a photos day). A picture another post
+  // still shows stays on the day and isn't remembered.
+  function settleRemovedPictures(ev, before) {
+    const now = new Set([...(ev.photos || []), ...(ev.videos || [])].map((x) => x.id));
+    const gone = before.filter((x) => !now.has(x.id));
+    if (!gone.length) return;
+    for (const p of postsOf(ev)) {
+      for (const kind of ['photos', 'videos']) {
+        if (!p[kind]) continue;
+        p[kind] = p[kind].filter((id) => now.has(id));
+        if (!p[kind].length) delete p[kind];
+      }
+    }
+    if (ev.source) rememberRemoved(ev.source.part === 'posts' ? 'postMedia' : 'media', gone.flatMap(mediaKeys));
+  }
+  // Takes a picture off the day once no post shows it any more.
+  function dropMedia(ev, kind, id) {
+    if (postsOf(ev).some((p) => (p[kind] || []).includes(id))) return;
+    ev[kind] = (ev[kind] || []).filter((x) => x.id !== id);
+    if (kind === 'photos') {
+      if (ev.cover === id) ev.cover = null;
+      if (!ev.photos.length) ev.noCover = false;
+    } else if (!ev.videos.length) delete ev.videos;
+  }
+  // A link between memories goes away on the other side too, whether the day or one of its posts holds it.
+  function unlinkFrom(other, id) {
+    if (!other) return;
+    other.related = (other.related || []).filter((x) => x !== id);
+    for (const p of postsOf(other)) {
+      if (!(p.related || []).includes(id)) continue;
+      p.related = p.related.filter((x) => x !== id);
+      if (!p.related.length) delete p.related;
+    }
+  }
+  // Deletes one post with its own photos and videos (one Undo step). A later import skips it. The
+  // last post gone, with no other pictures left, takes its day with it.
+  function deletePost(evId, postId) {
+    const ev = eventById(evId);
+    const post = ev && postsOf(ev).find((p) => p.id === postId);
+    if (!post) return;
+    closePopover(); // an open form saves what you typed first (its own Undo step)
+    followPosts(ev, () => {
+      ev.posts = ev.posts.filter((p) => p !== post);
+      for (const id of post.photos || []) dropMedia(ev, 'photos', id);
+      for (const id of post.videos || []) dropMedia(ev, 'videos', id);
+    });
+    if (post.key) rememberRemoved('posts', [post.key]);
+    const clock = clockText(post.time);
+    const what = clock ? `the ${clock} post` : 'the post';
+    // What you gave the day yourself keeps it (not its tags: every imported day has the import's own).
+    const yours = !!((ev.notes || '').trim() || ev.links.length || (ev.people || []).length || ev.colorId || ev.hex || ev.place || (ev.related || []).length);
+    if (!ev.posts.length && !ev.photos.length && !(ev.videos || []).length && !yours) {
+      S.data.events = S.data.events.filter((e) => e !== ev);
+      S.multi.delete(ev.id);
+      commit(`Delete the last post from ${fmtD(ev.start)}`);
+      toast(`Deleted ${what}. ${longDay(ev.start)} had nothing else, so it’s gone too.`, { label: 'Undo', fn: undo });
+      return;
+    }
+    if (!ev.posts.length) delete ev.posts;
+    commit(`Delete a post from ${fmtD(ev.start)}`);
+    toast(ev.posts ? `Deleted ${what}` : `Deleted ${what}. The day stays for what you added to it.`, { label: 'Undo', fn: undo });
+  }
+  // Where a form opened from the day sheet sits: just left of the sheet.
+  function sheetFormAnchor(btn) {
+    const s = sheetEl.getBoundingClientRect();
+    const r = btn ? btn.getBoundingClientRect() : { top: s.top + 60 };
+    return { x: Math.max(0, s.left - 460), y: r.top }; // the form (about 420 px) ends just before the sheet
+  }
+  // Photos at their real shape: one alone fills the column, then pairs side by side (three: one, then two).
+  function sheetPhotos(list) {
+    if (!list.length) return '';
+    const shape = (p) => (p.w > 0 && p.h > 0 ? `aspect-ratio:${p.w} / ${p.h}` : 'aspect-ratio:4 / 3');
+    const one = (p) => `<button type="button" class="ds-ph" data-photo="${esc(p.id)}" style="${shape(p)}" aria-label="${esc(p.cap ? `See it large: ${p.cap}` : 'See the photo large')}"><img src="${photoUrl(p.thumb)}" alt="" loading="lazy"></button>`;
+    const rows = [];
+    let i = 0;
+    if (list.length % 2 === 1) rows.push([list[i++]]);
+    while (i < list.length) rows.push([list[i++], list[i++]]);
+    return `<div class="ds-photos">${rows.map((r) => `<div class="ds-row n${r.length}">${r.map(one).join('')}</div>`).join('')}</div>`;
+  }
+  function sheetVideos(list) {
+    return list.map((v) => {
+      const len = clipLength(v.dur);
+      const shape = v.w > 0 && v.h > 0 ? `aspect-ratio:${v.w} / ${v.h}` : 'aspect-ratio:16 / 9';
+      return `<div class="ds-video" style="${shape}" data-video="${esc(v.id)}"><button type="button" class="ds-play" aria-label="${esc(`Play the video${len ? `, ${len}` : ''}`)}">${v.poster ? `<img src="${photoUrl(v.poster)}" alt="" loading="lazy">` : ''}<span class="ds-play-btn">${DS_IC.play}</span>${len ? `<span class="ds-len">${len}</span>` : ''}</button></div>`;
+    }).join('');
+  }
+  // The words under the pictures: their captions in italic, then who was tagged.
+  function sheetCaption(caps, extra) {
+    const c = caps.filter(Boolean);
+    if (!c.length && !extra) return '';
+    return `<p class="ds-cap" dir="auto">${c.map((x) => `<i>${esc(x)}</i>`).join(' · ')}${c.length && extra ? ' ' : ''}${extra ? esc(extra) : ''}</p>`;
+  }
+  function sheetLinks(links) {
+    return links.map((l) => {
+      let host = '';
+      try {
+        host = new URL(l.url).hostname.replace(/^www\./, '');
+      } catch { /* cleanUrl let it through, so it parses */ }
+      // A link with its own title shows the title, then the site; one without shows its address once.
+      const named = !!l.label && l.label !== host && l.label !== l.url;
+      const title = named ? l.label : linkLabel(l.url);
+      return `<a class="ds-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}"><span class="ds-link-t" dir="auto">${esc(title)}</span>${named && host ? `<span class="ds-link-h">${esc(host)}</span>` : ''}<span class="ds-link-ic">${DS_IC.out}</span></a>`;
+    }).join('');
+  }
+  const paras = (t) => String(t || '').split(/\n\s*\n|\n/).map((x) => x.trim()).filter(Boolean).map((x) => `<p dir="auto">${esc(x)}</p>`).join('');
+  // The logo opens the post on its platform when the post knows its page; otherwise it only says where it came from.
+  // post: the post record, for its color dot and its Edit and Delete controls.
+  function sheetEntry(ev, time, kind, body, url, post) {
+    const plat = sheetPlatform(ev, time);
+    const clock = clockText(time);
+    const href = url ? cleanUrl(url) : '';
+    const label = plat ? `Open in ${plat.name}` : '';
+    const logo = !plat ? '' : /^https:\/\//i.test(href) ? `<a class="plat-link plat-${plat.key}" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(label)}" data-label="${esc(label)}">${plat.icon}</a>` : plat.svg;
+    const code = post && post.colorId ? colorById(post.colorId) : null;
+    const dot = code ? `<i class="ds-dot" style="background:${code.hex}" title="${esc(code.name)}"></i>` : '';
+    const which = clock ? `the ${clock} post` : 'this post';
+    const tools = post
+      ? `<div class="ds-tools"><button type="button" class="ds-tool" data-ds-post-edit="${esc(post.id)}" title="Edit post" aria-label="${esc(`Edit ${which}`)}">${ICON.pencil}</button><button type="button" class="ds-tool danger" data-ds-post-del="${esc(post.id)}" title="Delete post" aria-label="${esc(`Delete ${which}`)}">${DS_IC.bin}</button></div>`
+      : '';
+    return `<article class="ds-post"${post ? ` data-post="${esc(post.id)}"` : ''}><div class="ds-margin"><p class="ds-time">${dot}${clock ? `<span>${esc(clock)}</span>` : ''}${logo}</p><p class="ds-kind"><span>${esc(kind)}</span></p>${tools}</div><div class="ds-body">${body}</div></article>`;
+  }
+  const wrapMeta = (m) => (m ? `<div class="ds-meta">${m}</div>` : '');
+  // A post's (or a day's) own details, under its words: color code, people, tags and linked memories.
+  function sheetMeta(rec, ev) {
+    const code = rec.colorId ? colorById(rec.colorId) : null;
+    const who = (rec.people || []).map(personById).filter(Boolean);
+    const tags = rec.tags || [];
+    const rel = (rec.related || []).map(eventById).filter((x) => x && x !== ev);
+    if (!code && !who.length && !tags.length && !rel.length) return '';
+    return `${code ? `<span class="ds-code"><i style="background:${code.hex}"></i>${esc(code.name)}</span>` : ''}${who
+      .map((p) => `<button type="button" class="tag person" data-person="${p.id}" title="Light up every memory with ${esc(p.name)}">${esc(p.name)}</button>`)
+      .join('')}${tags.map((t) => `<button type="button" class="tag hash" data-tag="${esc(t)}" title="Light up every memory tagged #${esc(t)}">#${esc(t)}</button>`).join('')}${rel
+      .map((x) => `<button type="button" class="ds-rel" data-ds-open="${x.id}" title="${esc(whenText(x))}">${ICON.link}<span dir="auto">${esc(x.title)}</span></button>`)
+      .join('')}`;
+  }
+  function sheetHtml(ev) {
+    const photoBy = new Map((ev.photos || []).map((p) => [p.id, p]));
+    const videoBy = new Map((ev.videos || []).map((v) => [v.id, v]));
+    const plat = sheetPlatform(ev);
+    const parts = [];
+    let sub = '';
+    const posts = [...(ev.posts || [])].sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+    if (posts.length) {
+      const usedP = new Set();
+      const usedV = new Set();
+      for (const p of posts) {
+        const ph = (p.photos || []).map((id) => photoBy.get(id)).filter(Boolean); // one that is gone is skipped
+        const vs = (p.videos || []).map((id) => videoBy.get(id)).filter(Boolean);
+        ph.forEach((x) => usedP.add(x.id));
+        vs.forEach((x) => usedV.add(x.id));
+        const links = (p.links || []).map((l) => ({ url: cleanUrl(l && l.url), label: String((l && l.label) || '') })).filter((l) => l.url);
+        const said = /^(reshare|checkin|app|review|wall)$/.test(p.cat) && p.title ? `<p class="ds-said" dir="auto">${esc(upFirst(p.title))}</p>` : '';
+        const where = [p.place && p.place.name ? `at ${p.place.name}` : '', p.item].filter(Boolean).join(' · ');
+        const caps = [...ph, ...vs].map((x) => x.cap).filter((c) => c && c !== p.text);
+        const body = `${said}${paras(p.text)}${sheetLinks(links)}${sheetPhotos(ph)}${sheetVideos(vs)}${sheetCaption([...new Set(caps)], [p.with, where].filter(Boolean).join(' · '))}${wrapMeta(sheetMeta(p, ev))}`;
+        parts.push(sheetEntry(ev, p.time, postKind(p, ph.length, vs.length), body, p.url, p));
+      }
+      // Pictures of the day that no post points at (added by hand, say) close the page.
+      const restP = (ev.photos || []).filter((p) => !usedP.has(p.id));
+      const restV = (ev.videos || []).filter((v) => !usedV.has(v.id));
+      if (restP.length || restV.length) parts.push(sheetEntry(ev, '', 'Also on this day', `${sheetPhotos(restP)}${sheetVideos(restV)}`));
+      sub = `${plural(posts.length, 'post', 'posts')} from ${plat.name}`;
+    } else {
+      // A photos day: its pictures in time order, grouped by album; the album's name leads each group.
+      const all = [...(ev.photos || []).map((x) => ({ x, video: false })), ...(ev.videos || []).map((x) => ({ x, video: true }))].sort((a, b) => String(a.x.time || '').localeCompare(String(b.x.time || '')));
+      const groups = [];
+      for (const it of all) {
+        const name = it.x.story ? 'Stories' : it.x.album || '';
+        let g = groups[groups.length - 1];
+        if (!g || g.name !== name) groups.push((g = { name, time: it.x.time || '', photos: [], videos: [] }));
+        g[it.video ? 'videos' : 'photos'].push(it.x);
+      }
+      for (const g of groups) {
+        const kind = g.name || postKind({}, g.photos.length, g.videos.length);
+        const caps = [...g.photos, ...g.videos].map((x) => x.cap);
+        parts.push(sheetEntry(ev, g.time, kind, `${sheetPhotos(g.photos)}${sheetVideos(g.videos)}${sheetCaption([...new Set(caps.filter(Boolean))], '')}`));
+      }
+      const np = (ev.photos || []).length;
+      const nv = (ev.videos || []).length;
+      sub = `${[np ? plural(np, 'photo', 'photos') : '', nv ? plural(nv, 'video', 'videos') : ''].filter(Boolean).join(' and ') || 'Nothing'} from ${plat.name}`;
+    }
+    // What you added yourself (Edit memory, before posts could be edited one by one): a note that
+    // isn't just the posts' words, and links not already in a post.
+    const inPosts = new Set(posts.flatMap((p) => (p.links || []).map((l) => cleanUrl(l && l.url))));
+    const ownLinks = (ev.links || []).map((l) => ({ url: cleanUrl(l && l.url), label: String((l && l.label) || '') })).filter((l) => l.url && !inPosts.has(l.url));
+    const ownNote = ev.notes && !(window.LLImport && ev.notes === LLImport.mirror(ev)) ? paras(ev.notes) : '';
+    const own = ownNote || ownLinks.length ? `<section class="ds-notes"><div class="ds-margin"><p class="ds-kind"><span>Added by you</span></p></div><div class="ds-body">${ownNote}${sheetLinks(ownLinks)}</div></section>` : '';
+    // The day's own details (the import's tag, or what you gave the whole day) sit under the date.
+    const dayMeta = sheetMeta({ colorId: ev.colorId, people: ev.people, tags: ev.tags, related: ev.related }, ev);
+    const dayPlace = ev.place && ev.place.name ? `<span class="ds-code">at ${esc(ev.place.name)}</span>` : '';
+    const nav = sheetNeighbours(ev);
+    return `<header class="ds-head">
+        <div class="ds-top">
+          <button type="button" class="ds-btn" data-ds-step="-1" ${nav.prev ? `title="${esc(longDay(nav.prev.start))} (←)" aria-label="The day before: ${esc(longDay(nav.prev.start))}"` : 'disabled aria-label="No earlier day"'}>${DS_IC.prev}</button>
+          <h2 class="ds-date" id="dsDate">${esc(longDay(ev.start))}</h2>
+          <button type="button" class="ds-btn" data-ds-step="1" ${nav.next ? `title="${esc(longDay(nav.next.start))} (→)" aria-label="The day after: ${esc(longDay(nav.next.start))}"` : 'disabled aria-label="No later day"'}>${DS_IC.next}</button>
+          <span class="sp"></span>
+          <button type="button" class="ds-btn ghost" data-ds-close title="Close (Esc)" aria-label="Close">${DS_IC.close}</button>
+        </div>
+        <div class="ds-subrow">
+          <p class="ds-sub">${esc(sub)}</p>
+          ${posts.length ? '' : `<button type="button" class="btn ds-edit" data-ds-edit>${ICON.pencil}Edit pictures and details</button>`}
+        </div>
+        ${dayPlace || dayMeta ? `<div class="ds-daymeta">${dayPlace}${dayMeta}</div>` : ''}
+      </header>
+      <div class="ds-page" tabindex="-1">${parts.join('') || '<p class="ds-empty">Nothing from this day is left. Its posts and pictures were removed.</p>'}${own}</div>`;
+  }
+  // The days just before and after this one on the same layer (imported days only).
+  function sheetNeighbours(ev) {
+    const t = dStart(ev.start);
+    let prev = null;
+    let next = null;
+    for (const x of S.data.events) {
+      if (x === ev || x.layerId !== ev.layerId || !isSheetDay(x)) continue;
+      const u = dStart(x.start);
+      if (u < t && (!prev || u > dStart(prev.start))) prev = x;
+      if (u > t && (!next || u < dStart(next.start))) next = x;
+    }
+    return { prev, next };
+  }
+  // What the sheet shows depends on the day itself and on its neighbours (the ‹ › arrows).
+  let sheetSig = '';
+  const sigOf = (ev) => {
+    const nb = sheetNeighbours(ev);
+    // Color codes and people are shown by name, so renaming one redraws the sheet too.
+    return `${JSON.stringify(ev)}|${nb.prev ? nb.prev.id : ''}|${nb.next ? nb.next.id : ''}|${JSON.stringify(S.data.colors)}|${JSON.stringify(S.data.people)}`;
+  };
+  // Draws the day into the sheet. Never touches the popover, so a form open beside the sheet
+  // (Edit memory, saving as you type) stays open while the sheet follows its changes.
+  function drawSheet(ev) {
+    sheetSig = sigOf(ev);
+    sheetEl.innerHTML = sheetHtml(ev);
+    sheetEl.hidden = false;
+    document.body.classList.add('sheet-open');
+    wireDaySheet();
+  }
+  function openDaySheet(id, { focus = true } = {}) {
+    const ev = eventById(id);
+    if (!ev || !sheetEl) return;
+    closePopover();
+    hideTooltip();
+    S.sheet = id;
+    S.sel = id;
+    drawSheet(ev);
+    requestRender();
+    if (focus) $('.ds-page', sheetEl).focus({ preventScroll: true });
+  }
+  function closeDaySheet() {
+    if (!S.sheet) return;
+    const id = S.sheet;
+    const hadFocus = sheetEl.contains(document.activeElement);
+    S.sheet = null;
+    sheetSig = '';
+    sheetEl.querySelectorAll('video').forEach((v) => v.pause());
+    sheetEl.hidden = true;
+    sheetEl.innerHTML = '';
+    document.body.classList.remove('sheet-open');
+    if (S.sel === id) S.sel = null;
+    requestRender();
+    // The keyboard goes back to the day's mark on the timeline (drawn on the next frame), else to the timeline.
+    if (hadFocus) {
+      requestAnimationFrame(() => {
+        const mark = lanesSvg.querySelector(`[data-ev="${CSS.escape(id)}"]`);
+        if (mark) mark.focus({ preventScroll: true });
+        else lanesSvg.focus({ preventScroll: true });
+      });
+    }
+  }
+  // After any change (an edit, undo, a deleted memory): show the day as it now is, or close.
+  // The page keeps its scroll position, and the keyboard stays in the sheet.
+  function refreshDaySheet() {
+    if (!S.sheet) return;
+    const ev = eventById(S.sheet);
+    if (!ev || !isSheetDay(ev)) return closeDaySheet();
+    if (sigOf(ev) === sheetSig) return;
+    const page = $('.ds-page', sheetEl);
+    const top = page ? page.scrollTop : 0;
+    const hadFocus = sheetEl.contains(document.activeElement);
+    drawSheet(ev);
+    $('.ds-page', sheetEl).scrollTop = top;
+    if (hadFocus) $('.ds-page', sheetEl).focus({ preventScroll: true });
+  }
+  // The day before or after; the timeline glides along when that day is out of view.
+  function stepDaySheet(dir) {
+    const ev = S.sheet && eventById(S.sheet);
+    if (!ev) return;
+    const nb = sheetNeighbours(ev)[dir < 0 ? 'prev' : 'next'];
+    if (!nb) return;
+    openDaySheet(nb.id, { focus: false });
+    $('.ds-page', sheetEl).scrollTop = 0;
+    // Keep the keyboard in the sheet: on the same arrow, or on the page when that arrow is now off.
+    const btn = $(`[data-ds-step="${dir}"]`, sheetEl);
+    (btn && !btn.disabled ? btn : $('.ds-page', sheetEl)).focus({ preventScroll: true });
+    const ex = extent(nb);
+    const span = S.view.end - S.view.start;
+    const edge = span * 0.06;
+    if (ex.a < S.view.start + edge || ex.b > S.view.end - edge) {
+      const c = (ex.a + ex.b) / 2;
+      animateTo({ start: c - span / 2, end: c + span / 2 });
+    }
+  }
+  function wireDaySheet() {
+    // Always the memory as it is now (an undo elsewhere replaces the objects in S.data).
+    const cur = () => eventById(S.sheet);
+    $$('[data-ds-step]', sheetEl).forEach((b) => b.addEventListener('click', () => stepDaySheet(+b.dataset.dsStep)));
+    $('[data-ds-close]', sheetEl).addEventListener('click', closeDaySheet);
+    // A photos day: its pictures and details, for the whole day (its album groups aren't saved records).
+    const dayEdit = $('[data-ds-edit]', sheetEl);
+    if (dayEdit) {
+      dayEdit.addEventListener('click', (e) => {
+        const ev = cur();
+        if (ev) openEventForm(ev, { details: true }, sheetFormAnchor(e.currentTarget));
+      });
+    }
+    // One post: edit its pictures and details, or delete it.
+    $$('[data-ds-post-edit]', sheetEl).forEach((b) => b.addEventListener('click', () => {
+      const ev = cur();
+      if (ev) openEventForm(ev, { post: b.dataset.dsPostEdit }, sheetFormAnchor(b));
+    }));
+    $$('[data-ds-post-del]', sheetEl).forEach((b) => b.addEventListener('click', () => {
+      const ev = cur();
+      if (ev) deletePost(ev.id, b.dataset.dsPostDel);
+    }));
+    $$('[data-person]', sheetEl).forEach((b) => b.addEventListener('click', () => setFilter({ type: 'person', id: b.dataset.person })));
+    $$('[data-tag]', sheetEl).forEach((b) => b.addEventListener('click', () => setFilter({ type: 'tag', id: b.dataset.tag })));
+    $$('[data-ds-open]', sheetEl).forEach((b) => b.addEventListener('click', () => focusEvent(b.dataset.dsOpen)));
+    $$('[data-photo]', sheetEl).forEach((b) => b.addEventListener('click', () => {
+      const ev = cur();
+      if (ev) openLightbox(ev, b.dataset.photo);
+    }));
+    // A video plays in place: the still gives way to the player.
+    $$('.ds-video', sheetEl).forEach((box) => {
+      const btn = $('.ds-play', box);
+      btn.addEventListener('click', () => {
+        const v = ((cur() || {}).videos || []).find((x) => x.id === box.dataset.video);
+        if (!v) return;
+        const el = document.createElement('video');
+        el.controls = true;
+        el.playsInline = true;
+        el.preload = 'auto';
+        if (v.poster) el.poster = photoUrl(v.poster);
+        el.src = photoUrl(v.file);
+        if (v.cap) el.title = v.cap;
+        btn.replaceWith(el);
+        el.play().catch(() => {});
+        el.focus();
+      });
+    });
+  }
+
   function openEventCard(id, anchor, opts = {}) {
     const ev = eventById(id);
     if (!ev) return;
+    if (isSheetDay(ev)) {
+      openDaySheet(id);
+      return;
+    }
+    closeDaySheet();
     const layer = layerById(ev.layerId);
     const code = ev.colorId ? colorById(ev.colorId) : null;
     const cov = coverOf(ev);
-    const others = ev.photos.filter((p) => !cov || p.id !== cov.id);
+    const imp = cardMedia(ev, cov);
+    const others = imp.others;
+    const poster = !cov && !ev.noCover ? imp.poster : ''; // no photo but a video: its still fills the card
     const who = peopleOf(ev);
     const rel = relatedOf(ev);
     const color = evColor(ev);
@@ -4625,7 +5415,7 @@
     const locked = isLocked(ev);
     // The card is a title card: its photo (or a country's flag) fills it down to the buttons and fades out,
     // and the name, dates and facts sit on the faded part.
-    const hero = cov ? 'photo' : flag ? 'flag' : 'color';
+    const hero = cov || poster ? 'photo' : flag ? 'flag' : 'color';
     // A period gets a short line from start to end (an open end while it's still going on).
     const span = ev.start && per
       ? `<svg class="card-span" viewBox="0 0 200 14" preserveAspectRatio="none" aria-hidden="true"><line x1="7" y1="7" x2="193" y2="7" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/><circle cx="193" cy="7" r="6" fill="${ev.ongoing ? 'none' : color}" stroke="${color}" stroke-width="2.5"/><circle cx="7" cy="7" r="6" fill="${color}"/></svg>`
@@ -4643,7 +5433,7 @@
     const canPhoto = Store.mode === 'server';
     const html = `<div class="ev-card hero-${hero}" style="--ev:${color}">
       <div class="card-stage"><div class="card-hero">
-        <div class="card-media" aria-hidden="true">${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : flag ? `<svg viewBox="0 0 600 340" preserveAspectRatio="xMidYMin slice">${LLFlags.svg(flag, 600, 340)}</svg>` : ''}</div>
+        <div class="card-media" aria-hidden="true">${cov ? `<img src="${photoUrl(cov.thumb)}" alt="">` : poster ? `<img src="${photoUrl(poster)}" alt="">` : flag ? `<svg viewBox="0 0 600 340" preserveAspectRatio="xMidYMin slice">${LLFlags.svg(flag, 600, 340)}</svg>` : ''}</div>
         <div class="hero-tools">
           <div class="hero-row">
             ${locked ? `<button type="button" class="hero-btn lock" data-unlock aria-label="Locked in place. Click to unlock." title="Locked in place. Click to unlock.">${IC.lock}</button>` : ''}
@@ -4668,7 +5458,8 @@
           ${who.length || (ev.tags || []).length ? `<div class="tags who">${who.map((p) => `<button type="button" class="tag person" data-person="${p.id}" title="Light up every memory with ${esc(p.name)}">${esc(p.name)}</button>`).join('')}${(ev.tags || []).map((t) => `<button type="button" class="tag hash" data-tag="${esc(t)}" title="Light up every memory tagged #${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
           ${ev.place && !isCountryLayer(layer) ? `<div class="card-place"><span class="pin">⌖</span><button type="button" class="link-btn" data-place>${esc(ev.place.name)}</button></div>` : ''}
           ${others.length ? `<div class="card-photos">${others.map((p) => `<button type="button" data-photo="${p.id}" title="See it large"><img src="${photoUrl(p.thumb)}" alt=""></button>`).join('')}</div>` : ''}
-          ${ev.notes ? `<p class="notes">${esc(ev.notes)}</p>` : ''}
+          ${imp.tail}
+          ${ev.notes ? `<p class="notes" dir="auto">${esc(ev.notes)}</p>` : ''}
           ${rel.length ? `<div class="card-related"><span class="lbl">Linked</span>${rel.map((x) => `<button type="button" data-rel="${x.id}"><i style="background:${evColor(x)}"></i><span>${esc(x.title)}</span><small>${esc(whenText(x))}</small></button>`).join('')}</div>` : ''}
           ${ev.links.length ? `<ul class="card-links">${ev.links.map((l) => `<li><span class="lk-ico">${ICON.link}</span><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${esc(l.label || linkLabel(l.url))}</a></li>`).join('')}</ul>` : ''}
         </div>
@@ -4953,17 +5744,17 @@
       const p = personById(f.id);
       if (!p) S.filter = null;
       else {
-        const n = S.data.events.filter((e) => (e.people || []).includes(p.id)).length;
+        const n = S.data.events.filter((e) => evPeopleIds(e).includes(p.id)).length;
         const span = personSpan(p.id);
         html = `<span class="fb-who">${esc(p.name)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')} together${span ? ` · ${esc(span.text)}` : ''}</span>`;
       }
     } else if (f && f.type === 'tag') {
-      const n = S.data.events.filter((e) => (e.tags || []).includes(f.id)).length;
+      const n = S.data.events.filter((e) => evTags(e).includes(f.id)).length;
       if (!n) S.filter = null;
       else html = `<span class="fb-who">#${esc(f.id)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')}</span>`;
     } else if (f && f.type === 'color') {
       const c = colorById(f.id);
-      const n = c ? S.data.events.filter((e) => e.colorId === c.id).length : 0;
+      const n = c ? S.data.events.filter((e) => evCodeIds(e).includes(c.id)).length : 0;
       if (!c) S.filter = null;
       else html = `<span class="fb-who"><i class="fb-dot" style="background:${c.hex}"></i>${esc(c.name)}</span><span class="fb-sub">${plural(n, 'memory', 'memories')}</span>`;
     }
@@ -5025,7 +5816,14 @@
     $('[data-del]', form).addEventListener('click', () => {
       S.popOnClose = null;
       S.data.people = S.data.people.filter((x) => x.id !== p.id);
-      for (const ev of S.data.events) ev.people = (ev.people || []).filter((x) => x !== p.id);
+      for (const ev of S.data.events) {
+        ev.people = (ev.people || []).filter((x) => x !== p.id);
+        for (const post of postsOf(ev)) {
+          if (!(post.people || []).includes(p.id)) continue;
+          post.people = post.people.filter((x) => x !== p.id);
+          if (!post.people.length) delete post.people;
+        }
+      }
       if (S.filter && S.filter.id === p.id) S.filter = null;
       closePopover();
       renderFilterBar();
@@ -5048,6 +5846,7 @@
       createdAt: nowIso(),
       updatedAt: nowIso(),
     }));
+    for (const c of copies) delete c.source; // a copy is not the day's home memory for a later import
     S.data.events.push(...copies);
     commit(`Duplicate ${whatOf(evs)}`);
     if (copies.length === 1) {
@@ -5311,7 +6110,7 @@
     }
     if (sc.filter) {
       const f = sc.filter;
-      evs = evs.filter((e) => (f.type === 'person' ? (e.people || []).includes(f.id) : f.type === 'tag' ? (e.tags || []).includes(f.id) : f.type === 'color' ? e.colorId === f.id : true));
+      evs = evs.filter((e) => filterHit(e, f));
     }
     if (sc.layer) evs = evs.filter((e) => e.layerId === sc.layer);
     return evs.sort((a, b) => dStart(a.start) - dStart(b.start) || extent(a).b - extent(b).b);
@@ -6168,7 +6967,7 @@
     if (!isNew && !target) return;
     const used = new Set(S.data.colors.map((c) => c.hex));
     const init = target || { name: '', hex: SWATCHES.find((x) => !used.has(x)) || SWATCHES[0] };
-    const count = isNew ? 0 : S.data.events.filter((e) => e.colorId === id).length;
+    const count = isNew ? 0 : S.data.events.filter((e) => evCodeIds(e).includes(id)).length;
     const histGroup = `color:${uid()}`;
     const html = `<form class="color-form" autocomplete="off" novalidate>
       <div class="pop-head"><h3>${isNew ? 'New color code' : 'Edit color code'}</h3><span class="autosave-note">Saves as you change it</span><button type="button" class="x" data-close aria-label="Close">×</button></div>
@@ -6221,7 +7020,10 @@
       }
       const gone = target;
       S.data.colors = S.data.colors.filter((x) => x.id !== gone.id);
-      for (const ev of S.data.events) if (ev.colorId === gone.id) ev.colorId = null;
+      for (const ev of S.data.events) {
+        if (ev.colorId === gone.id) ev.colorId = null;
+        for (const p of postsOf(ev)) if (p.colorId === gone.id) delete p.colorId;
+      }
       if (S.filter && S.filter.type === 'color' && S.filter.id === gone.id) S.filter = null;
       closePopover();
       commit(`Delete color code “${gone.name}”`);
@@ -6394,8 +7196,10 @@
   let backupError = ''; // a backup LifeLine couldn't make this session (the reason)
   let settingsInvalid = false; // a year in Settings that isn't saved yet
 
-  // "today at 14:02", "yesterday at 09:15", "3 December 2026 at 09:15"
-  function whenText(ms) {
+  // When something happened, for Settings: "today at 14:02", "yesterday at 09:15", "3 December 2026 at 09:15".
+  // Not called whenText: that name is taken by a memory's dates, and a second function with the same
+  // name would silently replace it everywhere (1.7.0 shipped with every date reading "Invalid Date").
+  function stampText(ms) {
     const d = new Date(ms);
     const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -6410,7 +7214,7 @@
     if (m < 60) return `${m} ${m === 1 ? 'minute' : 'minutes'} ago`;
     const h = Math.floor(m / 60);
     if (h < 24) return `${h} ${h === 1 ? 'hour' : 'hours'} ago`;
-    return whenText(ms);
+    return stampText(ms);
   }
   // A long folder path, shortened in the middle so the drive and the last folders stay visible.
   function shortPath(p, max = 58) {
@@ -6464,7 +7268,7 @@
     const failed = Desk && Desk.backup ? backupState.failed : null;
     const acts = (label) =>
       `<div class="set-acts"><button type="button" class="btn" data-backup>${label}</button><button type="button" class="link-btn" data-restore>Restore from backup…</button></div>`;
-    const lastGood = last ? ` Last good backup: ${whenText(last.at)}.` : '';
+    const lastGood = last ? ` Last good backup: ${stampText(last.at)}.` : '';
     if (failed || backupError) {
       const what = failed
         ? `Today’s backup wasn’t made. LifeLine couldn’t save it${failed.folder ? ` to ${esc(shortPath(failed.folder))}` : ''}.`
@@ -6478,7 +7282,7 @@
       where = `<p class="set-note"><span title="${esc(last.folder)}">In ${esc(shortPath(last.folder, 46))}</span> · <button type="button" class="link-btn small" data-backup-show>Show</button></p>`;
       if (last.sameDrive) where += `<p class="set-note">That’s the same drive as your memories. Another drive is safer.</p>`;
     }
-    return `<p class="set-line">Last backup: ${whenText(last.at)}</p>${where}${acts('Back up now')}`;
+    return `<p class="set-line">Last backup: ${stampText(last.at)}</p>${where}${acts('Back up now')}`;
   }
   function refreshBackupRow() {
     const row = $('[data-backup-row]', modalCard);
@@ -6908,7 +7712,7 @@
     const sub = `${new Date(range.first).getUTCFullYear()} – ${range.limitedEnd ? st.endYear : 'today'}   ·   ${plural(placed.length, 'memory', 'memories')}   ·   ${plural(L.lanes.length, 'layer', 'layers')}`;
     const legend = [];
     let lx = W - 32;
-    const usedColors = new Set(placed.filter((e) => !e.hex && e.colorId && L.lanes.some((ln) => ln.layer.id === e.layerId)).map((e) => e.colorId));
+    const usedColors = new Set(placed.filter((e) => !e.hex && evCode(e) && L.lanes.some((ln) => ln.layer.id === e.layerId)).map((e) => evCode(e).id));
     for (const c of [...S.data.colors].filter((c) => usedColors.has(c.id)).reverse()) {
       const w = textW(c.name, `500 13px ${FONT}`) + 22;
       lx -= w;
@@ -7024,7 +7828,8 @@
     }
     backupError = '';
     const mb = info.bytes / 1048576;
-    const what = `your timeline${info.photos ? ` and ${plural(info.photos, 'photo', 'photos')}` : ''}`;
+    const files = [info.photos ? plural(info.photos, 'photo', 'photos') : '', info.videos ? plural(info.videos, 'video', 'videos') : ''].filter(Boolean).join(' and ');
+    const what = `your timeline${files ? ` and ${files}` : ''}`;
     if (opts.wait) {
       try {
         const r = await fetch(`api/backup.zip?t=${Date.now()}`, { cache: 'no-store' });
@@ -7106,41 +7911,50 @@
         data = normalize(JSON.parse(await (await zip.blobOf(je)).text()));
         photoEntries = zip.entries.filter((x) => {
           const m = /(?:^|\/)photos\/([^/]+)$/.exec(x.name);
-          return m && PHOTO_NAME.test(m[1]);
+          return m && (PHOTO_NAME.test(m[1]) || VIDEO_NAME.test(m[1]));
         });
       } else data = normalize(JSON.parse(await file.text()));
     } catch (err) {
       toast(`That file couldn’t be restored: ${err.message}`);
       return;
     }
-    const nPhotos = photoEntries.filter((x) => !x.name.includes('.thumb.')).length;
+    const isVideo = (x) => VIDEO_NAME.test(x.name.split('/').pop());
+    const nVideos = photoEntries.filter(isVideo).length;
+    const nPhotos = photoEntries.filter((x) => !x.name.includes('.thumb.') && !isVideo(x)).length;
+    const files = [nPhotos ? plural(nPhotos, 'photo', 'photos') : '', nVideos ? plural(nVideos, 'video', 'videos') : ''].filter(Boolean).join(' and ');
     const ok = await confirmBox(
       'Replace your timeline with this backup?',
-      `Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${nPhotos ? ` and ${plural(nPhotos, 'photo', 'photos')}` : ''}. You can undo right after.`,
+      `Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${files ? ` and ${files}` : ''}. You can undo right after.`,
       'Replace',
       false
     );
     if (!ok) return;
+    let failed = 0; // photos and videos that couldn't be put back
     if (photoEntries.length) {
-      if (Store.mode !== 'server') toast('The photos in this backup need LifeLine started with “Start LifeLine.cmd” — only the timeline was restored.');
+      if (Store.mode !== 'server') toast(`The ${nVideos ? 'photos and videos' : 'photos'} in this backup need LifeLine started with “Start LifeLine.cmd” — only the timeline was restored.`);
       else {
-        openModal('<h2>Restoring your backup</h2><p data-prog>Putting your photos back…</p>', { locked: true });
+        openModal(`<h2>Restoring your backup</h2><p data-prog>Putting your ${nVideos ? 'photos and videos' : 'photos'} back…</p>`, { locked: true });
         const prog = $('[data-prog]', modalCard);
-        let failed = 0;
         for (const [i, x] of photoEntries.entries()) {
           const name = x.name.split('/').pop();
-          prog.textContent = `Putting your photos back… ${i + 1} of ${photoEntries.length}`;
+          prog.textContent = `Putting your ${nVideos ? 'photos and videos' : 'photos'} back… ${i + 1} of ${photoEntries.length}`;
           try {
-            const have = await fetch(photoUrl(name), { method: 'HEAD' });
+            const have = await fetch(photoUrl(name), { method: 'HEAD', cache: 'no-store' });
             if (have.ok) continue; // already here
-            const type = MIME_OF[name.split('.').pop().toLowerCase()] || 'image/jpeg';
-            await putPhoto(name, await zip.blobOf(x, type), type);
+            if (VIDEO_NAME.test(name)) {
+              // Streamed in (a video can be far bigger than a photo); blobOf gives a slice of the zip, not a copy.
+              const type = /\.webm$/.test(name) ? 'video/webm' : 'video/mp4';
+              const r = await fetch(`api/videos/${name}`, { method: 'PUT', headers: { 'Content-Type': type }, body: await zip.blobOf(x, type) });
+              if (!r.ok) throw new Error(`the upload failed (${r.status})`);
+            } else {
+              const type = MIME_OF[name.split('.').pop().toLowerCase()] || 'image/jpeg';
+              await putPhoto(name, await zip.blobOf(x, type), type);
+            }
           } catch {
             failed++;
           }
         }
         closeModal(true);
-        if (failed) toast(`${plural(failed, 'photo', 'photos')} couldn’t be restored`);
       }
     }
     S.data = data;
@@ -7160,7 +7974,8 @@
     applyTheme();
     commit('Restore a backup');
     fitLife(false);
-    toast(`Backup restored${nPhotos ? ` with ${plural(nPhotos, 'photo', 'photos')}` : ''}`, { label: 'Undo', fn: undo });
+    // One message, so a failure is never hidden behind "restored" (a second toast replaces the first).
+    toast(failed ? `Backup restored, but ${plural(failed, 'file', 'files')} couldn’t be put back` : `Backup restored${files ? ` with ${files}` : ''}`, { label: 'Undo', fn: undo });
   });
 
   // ═══════════════════════════════════════════════════════════ search
@@ -7851,6 +8666,10 @@
         closePopover();
         return;
       }
+      if (S.sheet) {
+        closeDaySheet();
+        return;
+      }
       if (!menu.hidden) {
         menu.hidden = true;
         return;
@@ -7876,15 +8695,24 @@
     }
     const typing = e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]');
     if (typing || !modal.hidden) return;
+    // In the day sheet, ← and → go to the day before and after (a playing video keeps its own keys).
+    if (e.target.closest && e.target.closest('video')) return; // a video's own keys (seek, volume)
+    if (S.sheet && pop.hidden && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey && !e.ctrlKey && !e.metaKey && sheetEl.contains(e.target)) {
+      e.preventDefault();
+      stepDaySheet(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     if ((e.key === 'Delete' || e.key === 'Backspace') && S.multi.size && pop.hidden) {
       e.preventDefault();
       deleteMany(selectedEvents());
       return;
     }
     // Delete removes the memory that's selected (or open in its card) straight away; Undo brings it back.
-    if (e.key === 'Delete' && S.sel && eventById(S.sel) && (pop.hidden || $('.ev-card', pop)) && !T.on) {
+    // In the day sheet, that is the open day, whatever else was picked on the timeline.
+    const delId = S.sheet && sheetEl.contains(e.target) ? S.sheet : S.sel;
+    if (e.key === 'Delete' && delId && eventById(delId) && (pop.hidden || $('.ev-card', pop)) && !T.on) {
       e.preventDefault();
-      deleteEvent(S.sel);
+      deleteEvent(delId);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[zy]$/i.test(e.key)) {
@@ -8442,6 +9270,166 @@
     },
     true
   );
+
+  // ═══════════════════════════════════════════════════════════ Facebook import
+  // The engine is in import.js (LLImport) and the reader in fbimport.js (LLFacebook); this part does
+  // what needs the page: the guards, the files' trip to photos/, one Undo step and one save.
+  // Nothing in the timeline changes until every file is copied, so a cancel or a failure leaves it as it was.
+  const importState = { running: false, phase: '', done: 0, total: 0 };
+  // The timeline file's size in bytes (UTF-8), as the server counts it against its limit.
+  const dataBytes = () => new Blob([JSON.stringify(S.data)]).size;
+  // Waits until the timeline is saved: a slow save for as long as it takes, a failed one tried
+  // again a few times. True when it is on disk.
+  async function settleSave() {
+    for (let tries = 0; (Store.dirty || Store.saving) && !Store.blocked; ) {
+      if (Store.saving) await new Promise((r) => setTimeout(r, 50));
+      else {
+        if (Store.failed && ++tries > 3) break;
+        if (Store.failed) await new Promise((r) => setTimeout(r, 500));
+        await Store.flush();
+      }
+    }
+    return !(Store.dirty || Store.saving || Store.failed || Store.blocked);
+  }
+  async function runImport(source, opts = {}) {
+    const L = window.LLImport;
+    if (!L) throw new Error('the import part of LifeLine (import.js) is missing');
+    const t0 = performance.now();
+    const res = L.result();
+    const o = L.options(opts);
+    const lap = (k, since) => (res.ms[k] = Math.round(performance.now() - since));
+    const stop = (reason) => {
+      res.reason = reason;
+      res.ms.total = Math.round(performance.now() - t0);
+      return res;
+    };
+    if (Store.mode !== 'server') return stop('needs-server');
+    if (Store.blocked || S.importing) return stop('busy');
+    S.importing++;
+    const progress = (p) => {
+      Object.assign(importState, { phase: p.phase, done: p.done || 0, total: p.total || 0 });
+      if (o.onProgress) o.onProgress(p);
+    };
+    Object.assign(importState, { running: true, phase: 'read', done: 0, total: 0 });
+    try {
+      let t = performance.now();
+      let records = o.records;
+      if (!records) {
+        if (!window.LLFacebook) return stop('unreadable');
+        progress({ phase: 'read', done: 0, total: 0 });
+        records = await LLFacebook.read(source, { signal: o.signal, onProgress: (x) => progress({ phase: 'read', done: x.done, total: x.total }) });
+      }
+      lap('read', t);
+      if (!records || records.ok === false) return stop(records && records.problem === 'no-backup' ? 'no-backup' : 'unreadable');
+      for (const w of (records.report && records.report.warnings) || []) if (w && w.code) res.problems.push({ code: String(w.code), n: Number(w.n) || 0 });
+      const filtered = L.filter(records, o);
+      if (filtered.reason) return stop(filtered.reason);
+      res.posts.filteredOut = filtered.filteredOut;
+      res.posts.empty = filtered.empty;
+      const planned = L.plan(filtered, L.index(S.data.events, S.data.removedImports));
+      res.plan = { memories: planned.memories, posts: planned.posts.length, photos: planned.photos, videos: planned.videos, bytes: planned.bytes };
+      res.posts.already = planned.already;
+      res.posts.removed = planned.removed; // deleted by you: not brought back
+      res.photos.removed = planned.mediaRemoved;
+      if (o.dryRun) {
+        res.ok = true;
+        return stop('');
+      }
+      if (dataBytes() + planned.json > 0.8 * L.MAX_JSON) return stop('too-big');
+      if (planned.bytes) {
+        let free = null;
+        try {
+          free = (await (await fetch('api/where', { cache: 'no-store' })).json()).free;
+        } catch {
+          free = null;
+        }
+        // Only a warning: files an earlier, cancelled run already copied are counted here but take
+        // no new space. A disk that really fills stops the copy ('disk-full', from the server).
+        if (typeof free === 'number' && planned.bytes * 1.1 > free) res.problems.push({ code: 'low-space', n: Math.round(planned.bytes - free) });
+      }
+      t = performance.now();
+      const host = { uploadPhoto, putPhoto, head: havePhoto };
+      const copied = await L.copy(source, planned, { ...opts, onProgress: progress }, host);
+      lap('media', t);
+      res.photos = { ...copied.photos, removed: planned.mediaRemoved };
+      res.videos = copied.videos;
+      const failures = [['photos-failed', copied.photos.failed], ['videos-failed', copied.videos.failed], ['videos-unplayable', copied.videos.unplayable], ['videos-too-big', copied.videos.tooBig]];
+      for (const [code, n] of failures) if (n) res.problems.push({ code, n });
+      if (copied.cancelled) {
+        res.cancelled = true;
+        return stop('');
+      }
+      if (copied.stop) return stop(copied.stop);
+      t = performance.now();
+      progress({ phase: 'build', done: 0, total: 1 });
+      // An open memory form would write its own copy of a day back over what the import adds:
+      // it is saved and closed first (its edit is its own Undo step).
+      settleForHistory();
+      const before = snap(S.data);
+      const made = L.build(S.data, filtered, copied.stored, o, { uid, now: nowIso });
+      // The estimate above is rough: the real file must still fit what the server takes.
+      if (made.days && dataBytes() > 0.9 * L.MAX_JSON) {
+        const stamp = S.data.updatedAt;
+        S.data = unsnap(before); // build and this check run in one go: nothing else changed meanwhile
+        S.data.updatedAt = stamp;
+        return stop('too-big'); // the copied files stay in photos/ and are reused next time
+      }
+      Object.assign(res, { made: made.made, extended: made.extended, layerIds: made.layerIds, eventIds: made.eventIds });
+      res.posts.added = made.added;
+      res.posts.byCategory = made.byCategory;
+      if (made.dayFull) res.problems.push({ code: 'day-full', n: made.dayFull });
+      lap('build', t);
+      if (made.days) {
+        t = performance.now();
+        progress({ phase: 'save', done: 0, total: 1 });
+        commit(`Import ${plural(made.days, 'day', 'days')} from Facebook`); // one Undo step, one save, one draw
+        const saved = await settleSave();
+        lap('save', t);
+        // The memories stay in the timeline (Undo takes them away), and saving goes on trying.
+        if (!saved) return stop('not-saved');
+      }
+      res.ok = true;
+      return stop('');
+    } finally {
+      S.importing--;
+      importState.running = false;
+    }
+  }
+  // For tests and the main session while the guided screen doesn't exist yet (spec 6.4).
+  let importCtl = null;
+  const needImport = () => {
+    if (!window.LLImport) throw new Error('the import part of LifeLine (import.js) is missing');
+    return window.LLImport;
+  };
+  window.__lifelineImport = {
+    source: (files) => (files ? needImport().folderSource(files) : needImport().devSource()),
+    async scan(source, { names = false } = {}) {
+      const L = needImport();
+      if (!window.LLFacebook) throw new Error('the Facebook reader (fbimport.js) is missing');
+      return L.summary(await LLFacebook.read(source || (await L.devSource())), { names });
+    },
+    async run(source, options = {}) {
+      const L = needImport();
+      const src = source || (await L.devSource());
+      // A second call while one runs gets 'busy' and leaves the running one's cancel alone.
+      if (S.importing || Store.blocked) return runImport(src, options);
+      const ctl = new AbortController();
+      if (options.signal) {
+        if (options.signal.aborted) ctl.abort();
+        else options.signal.addEventListener('abort', () => ctl.abort(), { once: true });
+      }
+      importCtl = ctl;
+      try {
+        return await runImport(src, { ...options, signal: ctl.signal });
+      } finally {
+        if (importCtl === ctl) importCtl = null;
+      }
+    },
+    cancel: () => {
+      if (importCtl) importCtl.abort();
+    },
+    state: () => ({ running: importState.running, phase: importState.phase, done: importState.done, total: importState.total }),
+  };
 
   // Tests: change the timeline, undo, redo and look at the history without clicking through the UI.
   window.__lifelineUndo = {

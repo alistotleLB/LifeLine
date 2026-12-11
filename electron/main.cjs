@@ -145,8 +145,8 @@ async function boot() {
   // The page's "leave site?" prompt: the app has already waited for the save (see 'close').
   win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
   // The page never needs the camera, microphone, location or notifications; only copying a
-  // snapshot to the clipboard is allowed.
-  win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'clipboard-sanitized-write'));
+  // snapshot to the clipboard and a video player's full-screen button are allowed.
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'clipboard-sanitized-write' || permission === 'fullscreen'));
   win.webContents.session.on('will-download', watchBackupDownload);
 
   win.once('ready-to-show', () => quiet.showWindow(win));

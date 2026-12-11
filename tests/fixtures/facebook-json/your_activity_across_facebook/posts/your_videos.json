@@ -1,0 +1,43 @@
+{
+  "videos_v2": [
+    {
+      "uri": "your_activity_across_facebook/posts/media/videos/53400018_10150000000000201.mp4",
+      "creation_timestamp": 1555258230,
+      "media_metadata": {
+        "video_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "uri": "your_activity_across_facebook/posts/media/videos/53400019_10150000000000202",
+      "creation_timestamp": 1555405200,
+      "media_metadata": {
+        "video_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "uri": "your_activity_across_facebook/posts/media/videos/53400020_10150000000000203.mp4",
+      "creation_timestamp": 1558387200,
+      "media_metadata": {
+        "video_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

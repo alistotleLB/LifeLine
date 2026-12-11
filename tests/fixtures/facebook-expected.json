@@ -1,0 +1,386 @@
+{
+  "about": "What a correct read and import of the made-up Facebook backup give. Written by tools/make-fb-fixture.cjs; do not edit by hand.",
+  "reader": {
+    "entries": 18,
+    "merged": 1,
+    "posts": 17,
+    "importable": 16,
+    "importableDays": 13,
+    "byCategory": {
+      "status": 2,
+      "link": 2,
+      "photos": 7,
+      "reshare": 1,
+      "checkin": 1,
+      "app": 1,
+      "review": 1,
+      "wall": 1,
+      "empty": 1
+    },
+    "postsPerDay": {
+      "2019-03-02": 3,
+      "2019-03-10": 1,
+      "2019-03-18": 1,
+      "2019-03-21": 1,
+      "2019-04-01": 1,
+      "2019-04-05": 1,
+      "2019-04-09": 1,
+      "2019-04-14": 1,
+      "2019-05-03": 2,
+      "2019-05-12": 1,
+      "2019-05-20": 1,
+      "2019-05-27": 1,
+      "2019-05-30": 1
+    },
+    "missingFiles": 1,
+    "notInBackup": 1,
+    "media": 10,
+    "photos": 7,
+    "videos": 3,
+    "stories": [
+      "fbm-10150000000000107"
+    ],
+    "zone": "+00:00",
+    "albums": [
+      {
+        "name": "Lagos weekend",
+        "kind": "named",
+        "count": 2,
+        "description": "Three days by the lagoon."
+      },
+      {
+        "name": "Mobile uploads",
+        "kind": "mobile",
+        "count": 2,
+        "description": ""
+      }
+    ],
+    "postList": [
+      {
+        "n": 1,
+        "time": "2019-03-02T09:15:00",
+        "day": "2019-03-02",
+        "cat": "status",
+        "title": "",
+        "text": "First proper day off in weeks. Coffee on the balcony and nothing planned.",
+        "media": []
+      },
+      {
+        "n": 2,
+        "time": "2019-03-02T13:40:10",
+        "day": "2019-03-02",
+        "cat": "link",
+        "title": "shared a link.",
+        "text": "Saving this for the next time someone asks how to make party jollof.",
+        "media": []
+      },
+      {
+        "n": 3,
+        "time": "2019-03-02T21:05:30",
+        "day": "2019-03-02",
+        "cat": "photos",
+        "title": "added a new photo.",
+        "text": "Sunset from the ferry back to the island.",
+        "media": [
+          "fbm-10150000000000101"
+        ]
+      },
+      {
+        "n": 4,
+        "time": "2019-03-10T18:20:00",
+        "day": "2019-03-10",
+        "cat": "photos",
+        "title": "",
+        "text": "Sunday market haul. The mangoes did not survive the walk home.",
+        "media": [
+          "fbm-10150000000000102",
+          "fbm-10150000000000103"
+        ]
+      },
+      {
+        "n": 6,
+        "time": "2019-03-18T08:12:45",
+        "day": "2019-03-18",
+        "cat": "reshare",
+        "title": "shared a post.",
+        "text": "This is exactly what I was trying to say last week.",
+        "media": []
+      },
+      {
+        "n": 7,
+        "time": "2019-03-21T15:30:00",
+        "day": "2019-03-21",
+        "cat": "checkin",
+        "title": "was at Tarkwa Bay.",
+        "text": "",
+        "media": []
+      },
+      {
+        "n": 8,
+        "time": "2019-04-01T10:05:20",
+        "day": "2019-04-01",
+        "cat": "app",
+        "title": "posted something via QuizApp.",
+        "text": "",
+        "media": []
+      },
+      {
+        "n": 9,
+        "time": "2019-04-05T12:00:05",
+        "day": "2019-04-05",
+        "cat": "review",
+        "title": "recommends Balogun Bakery.",
+        "text": "",
+        "media": []
+      },
+      {
+        "n": 10,
+        "time": "2019-04-09T07:45:00",
+        "day": "2019-04-09",
+        "cat": "wall",
+        "title": "wrote on Tunde Bello's profile.",
+        "text": "Happy birthday, Tunde! Save me a slice of that cake.",
+        "media": []
+      },
+      {
+        "n": 11,
+        "time": "2019-04-14T16:10:30",
+        "day": "2019-04-14",
+        "cat": "photos",
+        "title": "",
+        "text": "Trying out the new camera. Colour bars count as art, right?",
+        "media": [
+          "fbm-10150000000000201"
+        ]
+      },
+      {
+        "n": 12,
+        "time": "2019-04-20T11:11:11",
+        "day": "2019-04-20",
+        "cat": "empty",
+        "title": "",
+        "text": "",
+        "media": []
+      },
+      {
+        "n": 13,
+        "time": "2019-05-03T08:00:00",
+        "day": "2019-05-03",
+        "cat": "status",
+        "title": "",
+        "text": "<img src=x onerror=\"window.__xss=1\">",
+        "media": []
+      },
+      {
+        "n": 14,
+        "time": "2019-05-03T19:30:00",
+        "day": "2019-05-03",
+        "cat": "link",
+        "title": "shared a link.",
+        "text": "",
+        "media": []
+      },
+      {
+        "n": 15,
+        "time": "2019-05-12T17:55:00",
+        "day": "2019-05-12",
+        "cat": "photos",
+        "title": "",
+        "text": "Rainy season has started. View from the bus window.",
+        "media": [
+          "fbm-10150000000000104"
+        ]
+      },
+      {
+        "n": 16,
+        "time": "2019-05-20T21:20:00",
+        "day": "2019-05-20",
+        "cat": "photos",
+        "title": "",
+        "text": "Second attempt at filming the rain.",
+        "media": [
+          "fbm-10150000000000203"
+        ]
+      },
+      {
+        "n": 17,
+        "time": "2019-05-27T00:00:05",
+        "day": "2019-05-27",
+        "cat": "photos",
+        "title": "",
+        "text": "Déjà vu at the café: crème brûlée again, and nobody is surprised.\nمرحبا بكم في المقهى\n\nNaïve question: is it too late for a second coffee?",
+        "media": [
+          "fbm-10150000000000105"
+        ]
+      },
+      {
+        "n": 18,
+        "time": "2019-05-30T18:45:15",
+        "day": "2019-05-30",
+        "cat": "photos",
+        "title": "",
+        "text": "The concert clip, for everyone who asked.",
+        "media": []
+      }
+    ],
+    "mediaList": [
+      {
+        "id": "P1",
+        "key": "fbm-10150000000000101",
+        "type": "photo",
+        "day": "2019-03-02",
+        "inBackup": true,
+        "inPost": true
+      },
+      {
+        "id": "P2",
+        "key": "fbm-10150000000000102",
+        "type": "photo",
+        "day": "2019-03-10",
+        "inBackup": true,
+        "inPost": true
+      },
+      {
+        "id": "P3",
+        "key": "fbm-10150000000000103",
+        "type": "photo",
+        "day": "2019-03-10",
+        "inBackup": true,
+        "inPost": true
+      },
+      {
+        "id": "P4",
+        "key": "fbm-10150000000000104",
+        "type": "photo",
+        "day": "2019-05-12",
+        "inBackup": false,
+        "inPost": true
+      },
+      {
+        "id": "P5",
+        "key": "fbm-10150000000000105",
+        "type": "photo",
+        "day": "2019-05-27",
+        "inBackup": true,
+        "inPost": true
+      },
+      {
+        "id": "P6",
+        "key": "fbm-10150000000000106",
+        "type": "photo",
+        "day": "2019-03-03",
+        "inBackup": true,
+        "inPost": false
+      },
+      {
+        "id": "P7",
+        "key": "fbm-10150000000000107",
+        "type": "photo",
+        "day": "2019-04-25",
+        "inBackup": true,
+        "inPost": false
+      },
+      {
+        "id": "V1",
+        "key": "fbm-10150000000000201",
+        "type": "video",
+        "day": "2019-04-14",
+        "inBackup": true,
+        "inPost": true
+      },
+      {
+        "id": "V2",
+        "key": "fbm-10150000000000202",
+        "type": "video",
+        "day": "2019-04-16",
+        "inBackup": true,
+        "inPost": false
+      },
+      {
+        "id": "V3",
+        "key": "fbm-10150000000000203",
+        "type": "video",
+        "day": "2019-05-20",
+        "inBackup": true,
+        "inPost": true
+      }
+    ]
+  },
+  "import": {
+    "posts": 16,
+    "postDays": 13,
+    "photosStored": 6,
+    "videosStored": 2,
+    "filesInPhotosFolder": 16,
+    "photosFailed": 1,
+    "videosUnplayable": 1,
+    "mediaDays": 7,
+    "mediaDaysWithoutStories": 6,
+    "onBothLayers": [
+      "fbm-10150000000000101",
+      "fbm-10150000000000102",
+      "fbm-10150000000000103",
+      "fbm-10150000000000105",
+      "fbm-10150000000000201"
+    ]
+  },
+  "scan": {
+    "ok": true,
+    "problem": "",
+    "format": "html",
+    "posts": {
+      "total": 17,
+      "days": 13,
+      "first": "2019-03-02",
+      "last": "2019-05-30",
+      "empty": 1,
+      "byCategory": {
+        "status": 2,
+        "link": 2,
+        "photos": 7,
+        "reshare": 1,
+        "checkin": 1,
+        "app": 1,
+        "review": 1,
+        "wall": 1
+      },
+      "byYear": {
+        "2019": {
+          "total": 16,
+          "byCategory": {
+            "status": 2,
+            "link": 2,
+            "photos": 7,
+            "reshare": 1,
+            "checkin": 1,
+            "app": 1,
+            "review": 1,
+            "wall": 1
+          }
+        }
+      },
+      "withPhotos": 4,
+      "withVideos": 2
+    },
+    "media": {
+      "photos": {
+        "n": 7,
+        "bytes": 6818
+      },
+      "videos": {
+        "n": 3,
+        "bytes": 9870
+      },
+      "stories": 1,
+      "days": 9,
+      "byYear": {
+        "2019": {
+          "photos": 7,
+          "videos": 3
+        }
+      },
+      "missingFiles": 1,
+      "notInBackup": 1
+    }
+  }
+}

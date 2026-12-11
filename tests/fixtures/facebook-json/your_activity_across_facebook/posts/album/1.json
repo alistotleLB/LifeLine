@@ -1,0 +1,34 @@
+{
+  "name": "Mobile uploads",
+  "photos": [
+    {
+      "uri": "your_activity_across_facebook/posts/media/Mobileuploads_p7Xw2B/53400013_10150000000000102.jpg",
+      "creation_timestamp": 1552242000,
+      "description": "Sunday market haul. The mangoes did not survive the walk home.",
+      "media_metadata": {
+        "photo_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "cover_photo": {
+    "uri": "your_activity_across_facebook/posts/media/Mobileuploads_p7Xw2B/53400013_10150000000000102.jpg",
+    "creation_timestamp": 1552242000,
+    "media_metadata": {
+      "photo_metadata": {
+        "exif_data": [
+          {
+            "upload_ip": "203.0.113.7"
+          }
+        ]
+      }
+    }
+  },
+  "last_modified_timestamp": 1552242000,
+  "description": ""
+}

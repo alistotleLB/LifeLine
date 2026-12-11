@@ -30,7 +30,8 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-shots-'));
   const server = guard(spawn(process.execPath, [path.join(ROOT, 'server.js')], {
-    env: { ...process.env, LIFELINE_PORT: String(PORT), LIFELINE_DATA_DIR: dataDir },
+    // The made-up Facebook backup (Maya Okafor) is the import source for the day sheet screens.
+    env: { ...process.env, LIFELINE_PORT: String(PORT), LIFELINE_DATA_DIR: dataDir, LIFELINE_IMPORT_DIR: path.join(ROOT, 'tests', 'fixtures', 'facebook-html') },
     stdio: 'ignore',
     windowsHide: true,
   }));

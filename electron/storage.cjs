@@ -76,13 +76,20 @@ function timelineInfo(dir) {
   if (!fs.existsSync(file)) return null;
   try {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // The photos folder also holds imported videos (each with a .thumb.jpg still) and, for a
+    // moment, half-written .tmp uploads: count photos and videos apart, never a still or a .tmp.
     let photos = 0;
+    let videos = 0;
     try {
-      photos = fs.readdirSync(path.join(dir, 'photos')).filter((n) => !n.includes('.thumb.')).length;
+      for (const n of fs.readdirSync(path.join(dir, 'photos'))) {
+        if (n.includes('.thumb.') || /\.tmp$/i.test(n)) continue;
+        if (/\.(mp4|webm)$/i.test(n)) videos++;
+        else photos++;
+      }
     } catch {}
-    return { memories: Array.isArray(d.events) ? d.events.length : 0, updatedAt: d.updatedAt || null, photos, readable: true };
+    return { memories: Array.isArray(d.events) ? d.events.length : 0, updatedAt: d.updatedAt || null, photos, videos, readable: true };
   } catch {
-    return { memories: 0, updatedAt: null, photos: 0, readable: false };
+    return { memories: 0, updatedAt: null, photos: 0, videos: 0, readable: false };
   }
 }
 

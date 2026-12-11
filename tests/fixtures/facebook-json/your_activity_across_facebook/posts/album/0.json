@@ -1,0 +1,49 @@
+{
+  "name": "Lagos weekend",
+  "photos": [
+    {
+      "uri": "your_activity_across_facebook/posts/media/Lagosweekend_k3J9aQ/53400011_10150000000000101.jpg",
+      "creation_timestamp": 1551560730,
+      "description": "Sunset from the ferry back to the island.",
+      "media_metadata": {
+        "photo_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "uri": "your_activity_across_facebook/posts/media/Lagosweekend_k3J9aQ/53400012_10150000000000106.jpg",
+      "creation_timestamp": 1551608100,
+      "description": "Breakfast on the jetty.",
+      "media_metadata": {
+        "photo_metadata": {
+          "exif_data": [
+            {
+              "upload_ip": "203.0.113.7",
+              "taken_timestamp": 1551289330
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "cover_photo": {
+    "uri": "your_activity_across_facebook/posts/media/Lagosweekend_k3J9aQ/53400011_10150000000000101.jpg",
+    "creation_timestamp": 1551560730,
+    "media_metadata": {
+      "photo_metadata": {
+        "exif_data": [
+          {
+            "upload_ip": "203.0.113.7"
+          }
+        ]
+      }
+    }
+  },
+  "last_modified_timestamp": 1551560730,
+  "description": "Three days by the lagoon."
+}

@@ -1,9 +1,39 @@
 # LifeLine: where things stand
 
-*Updated 10 December 2026*
+*Updated 11 December 2026*
 
 ## Now
 
+- **Facebook import, groundwork (branch `facebook-import`, worktree `../LifeLine-fbimport`, NOT committed, no screen yet).** Plan: `docs/plans/facebook-import.md`. Build spec: `docs/plans/facebook-import-spec.md`. How it works: the ARCHITECTURE section "Importing from Facebook".
+  - Built: the reader (HTML; JSON unverified), video support in the server, saved format version 3, the import engine, and `window.__lifelineImport`. 19/19 tests pass.
+  - Reviewed 10-11 Dec by 4 Fable reviewers and Codex: 30 findings, 28 confirmed (10 medium, 18 low, none high), all fixed with tests; 2 rejected.
+  - One-month test on Ali's real backup (December 2014, into a temp folder):
+    - Scan: 0.8 s, and every count matches the spec.
+    - Import: 46 posts on 24 days, plus 15 photos and 6 videos on 15 days, in 2.3 s.
+    - A second run adds nothing; Undo, Redo and the backup check work.
+    - It found two reader bugs, both fixed: Facebook tag codes `@[id:type:name]` in 224 posts and 131 captions, and one blocked-action console error per page (the `<base>` tag).
+  - The branch also carries main's 1.7.1 date fix. It's the same change, so it merges cleanly. The branch is 24+ commits behind main: merge main in before more work.
+  - **Day card built, 11 Dec 2026: Direction A, "the diary page"** (Ali chose it from three Astra mockups and approved the plan and style tile; `docs/mockups/day-card/`: `plan.md`, `style-tile.png`, `tile-vs-mockup.png`). An imported day opens as a reading sheet docked on the right half; the timeline narrows and stays usable, with a line on the open day. Date heading with ‹ › (and ← →) to the day before or after on the same layer, Edit memory and ×. Each post: time, platform logo and kind in a margin; Sitka serif words; photos at their real shape; links as a framed block; videos as a still with play and length that plays in place. Photos days use the same sheet. It replaces the interim card. Text sizes are the app's own (Ali's choice, 11 Dec): 28 px date, 18 px words.
+    - Platform logos: `public/platforms.js`, one row per `source.kind` (Facebook, Instagram, Twitter/X; Twitter shows the bird before 24 July 2023 and X from then, by the post's date). Only Facebook is imported today.
+    - Tests: new `daysheet` check; `import` now checks the sheet. Check-only screenshots 21–25 in `tools/screenshot-shots.cjs`. Codex (Astra) compared the build with the mockup, then reviewed the code: 8 points, all confirmed and fixed (typing in Edit memory no longer closes the form when the sheet redraws; Edit memory, photos and videos use the memory as it is after an undo; Delete in the sheet removes the open day, not another selection; the ‹ › arrows update when a neighbouring day comes or goes; links added in Edit memory show under "Added by you"; arrow keys on a playing video stay with the video; Esc returns the keyboard to the day's mark; the narrow-window rules now win). Tests 20/20.
+    - Not checked: real mouse feel, a 200% text zoom.
+    - **Link to each post (11 Dec, Ali's request):** the logo opens the post on its platform. Its colour turns to the platform's own on hover, with a tooltip "Open in Facebook" (or Instagram, Twitter, X). Each post's date in the backup links to it through an opaque `facebook.com/dyi/l/?l=…` address. That address opens the post only when you're signed in to Facebook, so the final page couldn't be checked here. The reader keeps only facebook.com https addresses as `url`. A later import adds the link to posts already in, as one Undo step. Tested on December 2014: all 46 posts got their link. Tests: reader, import (the top-up), daysheet (hover colour and tooltip).
+    - **Edit and delete one post (11 Dec, Ali's request):** plan in `docs/mockups/day-card/post-edit-plan.md`. Each post's margin has a pencil (Edit) and a bin (Delete), quiet until you point at the post.
+      - Delete removes the post with its own photos and videos at once, with Undo in a toast. Deleting a day's last post removes the day. A later import skips a deleted post and counts it.
+      - Edit post opens the memory form with only the post's photos and videos and the More details fields (colour code, place, people, tags, links, linked memories). No title, dates, notes, layer or own fill colour. One Undo step. A photo taken off a post is remembered too, so an import doesn't put it back.
+      - The post shows its colour dot in the margin and its colour, people, tags and linked memories under its words. The day counts as having them everywhere: colour highlight and badge, People and Tags, search, the map, linked memories, Play.
+      - Posts days lose Edit memory. Photos days keep one button, "Edit pictures and details", for the whole day (their album groups aren't saved records). A day's own details from before (the import's #Facebook tag, people, colour) show under the date and still count.
+      - Saved file: new optional fields on each post, and `removedImports` at the top. Older files open unchanged.
+      - Tests: daysheet (edit, delete, Undo and Redo, the day going with its last post, the repair of an older day, saving and reopening, the photos day's form) and import (a re-import skips deleted posts and removed photos). Screens 26–28. All 20 checks pass.
+      - Reviewed by a fresh-eyes Opus helper (Codex and Gemini were both out of quota: Codex back 15 Dec, Gemini in about 3 days): 5 points, all confirmed and fixed. Edit memory no longer copies a post's linked memories onto the day; opening and closing a form without a change makes no Undo step; deleting a day's last post keeps the day when you gave it a note, people, links, a colour, place or linked memories; a photo removed in Edit memory on an imported day is remembered too; a photo is remembered only when it really left the day, per layer, so taking it off a post doesn't block it on the photos layer.
+      - Not checked: real mouse feel, adding a video by hand in the real app, a 200% text zoom. A Codex review once its quota is back (15 Dec).
+    - Comments: the backup holds only Ali's own comments (8,724, about 1,400 of them on his own posts) and not friends' comments on his posts. A comment has no link to its post, only a time. Ali wanted friends' comments; the backup can't give them.
+  - **Design direction (day sheet):** personal journal / Sunday long-read; warm paper (#faf7f2) and LifeLine ink with the accent day line; Sitka (installed Windows serif) for reading, Segoe UI for labels; sheet docked right beside the narrowed timeline; signature: the diary margin (time, logo, kind) with a hairline; live response: ‹ › / ← → step days while the timeline follows.
+  - Next:
+    - Ali picks one of three mockups for the guided import screen and the crowded layer (including video posters as timeline marks).
+    - Build ZIP64 for backups over 4 GB.
+    - Check a small JSON export.
+    - Then the full import.
 - **Version 1.7.0 RELEASED 10 Dec 2026** (https://github.com/alistotleLB/LifeLine/releases/tag/v1.7.0)**: "Update available" and a choice of downloads** (Ali's request).
   - When a new version is found (available, downloading or ready), a button "Update available" (accent tint, download icon) sits next to ⋯. It opens a dialog: "LifeLine X is available", "You have 1.6.0. Here's what's changed since then:", the What's new items of every version in between (newest first, with a version heading when there's more than one), and Update later / Update now. Update now restarts right away if the update is downloaded; otherwise it downloads it (progress in the dialog) and restarts when done. About and Settings' "See what's new" open the same dialog. Below 1200 px the button shows only its icon, like Snapshot and Play.
   - Settings has "Download updates automatically" (on by default; not shown in the portable copy). It's saved in `<userData>/updates.json`, not the timeline. Off: LifeLine only checks and says so.
