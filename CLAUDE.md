@@ -11,7 +11,7 @@ A layered timeline of your life: a Windows desktop app (Electron) around a small
 
 ## Rules that break things when missed
 
-- **Test quietly:** run `npm test` (or `npm test -- --only desktop`). It uses `LIFELINE_TEST_QUIET=1` and a temp data folder, so no window takes focus and real memories are never touched. Never run `npm start` or `npm run app` while testing. The browser version for the preview pane is `LIFELINE_PORT=4748 LIFELINE_DATA_DIR=<temp> node server.js`.
+- **Testing:** run `npm test` (or `npm test -- --only desktop`). It uses a temp data folder, so real memories are never touched. Never run `npm start` or `npm run app` while testing: they open the real memories. The browser version for the preview pane is `LIFELINE_PORT=4748 LIFELINE_DATA_DIR=<temp> node server.js`.
 - The version lives only in `package.json`.
 - Saved files: new versions only add fields, and the loader in `app.js` repairs older files.
 - Never commit `data/` or `ui-audit-screens/` (personal memories).
