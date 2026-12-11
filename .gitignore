@@ -28,3 +28,6 @@ ui-audit-screens/
 
 # The preview pane's own copy of the made-up demo life (never real memories)
 .preview-data/
+
+# UX audit walkthroughs and screenshots (kept local)
+docs/ux-audit/
