@@ -361,7 +361,35 @@ function setUpBackups() {
     else return false;
     return true;
   });
+  // Restore from backup…: the Open window starts in the folder of the last backup (Documents if
+  // that folder has gone). The page then reads the chosen file once from the local server
+  // (GET /api/restore/<token>, streamed from disk), so a backup full of photos never has to be
+  // copied through this message channel. Only the file picked in this window is offered.
+  ipcMain.handle('backup-pick-restore', async (e) => {
+    if (!fromSender(e)) return null;
+    const lastDir = backupLast && path.dirname(backupLast.path);
+    const defaultPath = lastDir && fs.existsSync(lastDir) ? lastDir : app.getPath('documents');
+    let picked;
+    const testFrom = !app.isPackaged && process.env.LIFELINE_TEST_RESTORE_FROM; // tests: no Open window
+    if (testFrom) {
+      restoreAskedIn = defaultPath;
+      picked = testFrom === 'cancel' ? null : testFrom;
+    } else {
+      const r = await dialog.showOpenDialog(win, { title: 'Restore from a backup', defaultPath, properties: ['openFile'], filters: [{ name: 'LifeLine backup', extensions: ['zip', 'json'] }] });
+      picked = !r.canceled && r.filePaths[0];
+    }
+    if (!picked) return { canceled: true };
+    let stat;
+    try {
+      stat = fs.statSync(picked);
+    } catch {
+      stat = null;
+    }
+    if (!stat || !stat.isFile()) return { error: 'LifeLine can’t open that file. Is the drive plugged in?' };
+    return { token: server.offerFile(picked), name: path.basename(picked), modified: stat.mtimeMs };
+  });
 }
+let restoreAskedIn = null; // tests: the folder the Open window would have started in
 
 // ---- snapshot pictures ----
 // "Save picture…" in the snapshot dialog: a Save window that starts in Pictures, then the page says
@@ -868,6 +896,43 @@ function runSelfTest(port) {
         })()`);
         report.checks.snapshot.last = snapshotLast;
         await shot('snapshot-saved');
+      }
+      // Settings → Restore from backup…: the Open window starts in the last backup's folder
+      // (LIFELINE_TEST_RESTORE_FROM picks instead of the window; "cancel" closes it).
+      if (testTo) {
+        const zip = fs.readdirSync(testTo).find((f) => /^LifeLine backup .*\.zip$/i.test(f));
+        const restore = {};
+        const clickRestore = `(async () => {
+          document.querySelector('#toast').hidden = true;
+          document.querySelector('#menu [data-act="settings"]').click();
+          await new Promise(r => setTimeout(r, 300));
+          document.querySelector('#modal [data-restore]').click();
+        })()`;
+        process.env.LIFELINE_TEST_RESTORE_FROM = 'cancel';
+        restoreAskedIn = null;
+        await js(clickRestore);
+        await new Promise((r) => setTimeout(r, 600));
+        restore.cancelAskedIn = restoreAskedIn;
+        restore.afterCancel = await js(`({ modalOpen: !document.querySelector('#modal').hidden && !!document.querySelector('#modal').innerText.trim(), toast: document.querySelector('#toast').hidden ? '' : document.querySelector('#toast').innerText })`);
+        process.env.LIFELINE_TEST_RESTORE_FROM = zip ? path.join(testTo, zip) : 'cancel';
+        restoreAskedIn = null;
+        await js(clickRestore);
+        restore.confirm = await js(`(async () => {
+          for (let i = 0; i < 50 && !/Replace your timeline/.test(document.querySelector('#modal').innerText); i++) await new Promise(r => setTimeout(r, 100));
+          return document.querySelector('#modal').innerText;
+        })()`);
+        restore.askedIn = restoreAskedIn;
+        await shot('restore-confirm');
+        restore.done = await js(`(async () => {
+          const yes = document.querySelector('#modal [data-yes]');
+          if (!yes) return '';
+          yes.click();
+          for (let i = 0; i < 50 && !/Backup restored/.test(document.querySelector('#toast').innerText); i++) await new Promise(r => setTimeout(r, 100));
+          return document.querySelector('#toast').innerText;
+        })()`);
+        delete process.env.LIFELINE_TEST_RESTORE_FROM;
+        restore.saved = await askPageToSave(); // the restored timeline reaches the disk before the checks below
+        report.checks.restore = restore;
       }
       setUpdate({ status: 'dev' });
       report.checks.version = await js(`fetch('api/version').then(r => r.json())`);

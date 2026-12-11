@@ -7176,7 +7176,7 @@
       } else if (e.target.closest('[data-restore]')) {
         if (!apply()) return;
         closeModal(true);
-        $('#importFile').click();
+        pickRestoreFile();
       } else if (e.target.closest('[data-about]')) {
         apply();
         openAbout();
@@ -7657,11 +7657,54 @@
   }
   const MIME_OF = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', bmp: 'image/bmp' };
 
-  $('#importFile').addEventListener('change', async (e) => {
+  // Restore from backup…: the desktop app asks with its own Open window, which starts in the folder
+  // of the last backup; the browser version uses the hidden file input. Both end in restoreFile().
+  async function pickRestoreFile() {
+    if (!(Desk && Desk.backup && Desk.backup.pickRestore)) return $('#importFile').click();
+    let picked;
+    try {
+      picked = await Desk.backup.pickRestore();
+    } catch {
+      picked = null;
+    }
+    if (!picked || picked.canceled) return;
+    if (picked.error) return toast(picked.error);
+    // The whole file is copied to the page before the confirm, so a big backup on a slow drive
+    // can take a while: after a short pause a locked "Reading your backup…" dialog says so.
+    let blob;
+    let busy = false;
+    const slow = setTimeout(() => {
+      busy = true;
+      openModal('<h2>Restoring your backup</h2><p>Reading your backup…</p>', { locked: true });
+    }, 300);
+    try {
+      const r = await fetch(`api/restore/${encodeURIComponent(picked.token)}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error();
+      blob = await r.blob();
+    } catch {
+      return toast('That file couldn’t be restored: LifeLine couldn’t read it');
+    } finally {
+      clearTimeout(slow);
+      if (busy) closeModal(true);
+    }
+    await restoreFile(new File([blob], picked.name, { lastModified: picked.modified }));
+  }
+  $('#importFile').addEventListener('change', (e) => {
     const input = e.target;
     const file = input.files && input.files[0];
     input.value = '';
-    if (!file) return;
+    if (file) restoreFile(file);
+  });
+  // "LifeLine backup 2026-12-03.zip" -> "Saved 3 December 2026. ", or '' for any other name.
+  function backupSavedText(name) {
+    const m = /^LifeLine backup (\d{4})-(\d{2})-(\d{2})/i.exec(name || '');
+    if (!m) return '';
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (isNaN(d) || d.getMonth() !== +m[2] - 1) return '';
+    return `Saved ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}. `;
+  }
+
+  async function restoreFile(file) {
     let data;
     let zip = null;
     let photoEntries = [];
@@ -7683,7 +7726,7 @@
     const nPhotos = photoEntries.filter((x) => !x.name.includes('.thumb.')).length;
     const ok = await confirmBox(
       'Replace your timeline with this backup?',
-      `Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${nPhotos ? ` and ${plural(nPhotos, 'photo', 'photos')}` : ''}. You can undo right after.`,
+      `${backupSavedText(file.name)}Your current timeline (${plural(S.data.events.length, 'memory', 'memories')}) will be replaced by the backup’s ${plural(data.events.length, 'memory', 'memories')}${nPhotos ? ` and ${plural(nPhotos, 'photo', 'photos')}` : ''}. You can undo right after.`,
       'Replace',
       false
     );
@@ -7729,7 +7772,7 @@
     commit('Restore a backup');
     fitLife(false);
     toast(`Backup restored${nPhotos ? ` with ${plural(nPhotos, 'photo', 'photos')}` : ''}`, { label: 'Undo', fn: undo });
-  });
+  }
 
   // ═══════════════════════════════════════════════════════════ search
   function renderSearchResults() {
@@ -8595,7 +8638,7 @@
     const act = b.dataset.act;
     if (act === 'settings') openSettings();
     else if (act === 'export') exportData(); // "Back up…": the same backup as Settings → Back up now
-    else if (act === 'import') $('#importFile').click();
+    else if (act === 'import') pickRestoreFile();
     else if (act === 'help') openHelp();
     else if (act === 'tour') tourStart();
     else if (act === 'about') openAbout();

@@ -355,6 +355,13 @@ async function desktop() {
   expect(soZips.length === 1 && zipEntries(fs.readFileSync(path.join(backups, 'Start over', soZips[0]))).some((e) => e.startsWith('lifeline.json ')), `Start over's backup file: ${soZips.join(', ') || 'none'}`);
   expect(so.undo && so.undo.clicked && so.undo.kept, `Undo after Start over: ${JSON.stringify(so.undo)}`);
   desktopSnapshot(c.snapshot, pictures);
+  const rs = c.restore || {};
+  const lastBackupDir = fs.existsSync(path.join(backups, 'Start over')) ? path.join(backups, 'Start over') : backups; // Start over saved the last backup there
+  expect(rs.cancelAskedIn && path.resolve(rs.cancelAskedIn) === path.resolve(lastBackupDir), `Restore from backup: the Open window started in "${rs.cancelAskedIn}", not the last backup's folder`);
+  expect(rs.afterCancel && !rs.afterCancel.modalOpen && !rs.afterCancel.toast, `Restore from backup, cancelled: ${JSON.stringify(rs.afterCancel)}`);
+  expect(rs.askedIn && path.resolve(rs.askedIn) === path.resolve(lastBackupDir), `Restore from backup: asked in "${rs.askedIn}"`);
+  expect(/Replace your timeline with this backup\?/.test(rs.confirm || '') && /Saved [^.]*\d{4}\./.test(rs.confirm) && /You can undo right after/.test(rs.confirm), `Restore from backup, confirm: "${rs.confirm}"`);
+  expect(/Backup restored/.test(rs.done || '') && /Undo/.test(rs.done) && rs.saved, `Restore from backup, after Replace: "${rs.done}"`);
   expect(/LifeLine 9\.9\.9 is ready to install/.test(st.ready || '') && st.ready.includes(`You have ${VERSION}`) && /Restart to update/.test(st.ready), `Settings, update ready: "${st.ready}"`);
   // A download that fails after "Update now": the dialog says so, "Update available" stays, Settings
   // doesn't say "Couldn't check", and keyboard focus stays on the update buttons.
