@@ -337,7 +337,7 @@
     const homes = new Map();
     const r = removed && typeof removed === 'object' ? removed : {};
     const list = (a) => new Set(Array.isArray(a) ? a : []);
-    const gone = { posts: list(r.posts), media: list(r.media), postMedia: list(r.postMedia) };
+    const gone = { posts: list(r.posts), media: list(r.media), postMedia: list(r.postMedia), failed: list(r.failed) };
     for (const ev of Array.isArray(events) ? events : []) {
       const src = ev && ev.source;
       if (src && src.kind === 'facebook' && !homes.has(`${src.part}|${src.day}`)) homes.set(`${src.part}|${src.day}`, ev);
@@ -355,9 +355,11 @@
   // you removed is skipped (and counted in removed / mediaRemoved).
   function plan(filtered, existing) {
     const ex = existing || index([]);
-    const gone = ex.gone || { posts: new Set(), media: new Set(), postMedia: new Set() };
+    const gone = ex.gone || { posts: new Set(), media: new Set(), postMedia: new Set(), failed: new Set() };
+    const failed = gone.failed || new Set(); // files an earlier import could never bring in
+    const skipped = new Set(); // those left out this time, each counted once
     const byKey = filtered.byKey || new Map();
-    const res = { posts: [], topUp: [], already: 0, removed: 0, media: [], mediaAlready: 0, mediaRemoved: 0, files: new Map(), postDays: new Set(), mediaDays: new Set() };
+    const res = { posts: [], topUp: [], already: 0, removed: 0, media: [], mediaAlready: 0, mediaRemoved: 0, mediaFailed: 0, files: new Map(), postDays: new Set(), mediaDays: new Set() };
     const need = (k) => {
       const m = byKey.get(k);
       if (m && !res.files.has(m.key)) res.files.set(m.key, m);
@@ -370,6 +372,11 @@
       }
       // Pictures you took off a post or day stay off; the post still comes with its words.
       if (p.media.some((k) => gone.postMedia.has(k))) p = { ...p, media: p.media.filter((k) => !gone.postMedia.has(k)) };
+      // A file that could never come in (not in the backup, can't be played) isn't tried again.
+      if (p.media.some((k) => failed.has(k))) {
+        p.media.forEach((k) => failed.has(k) && skipped.add(k));
+        p = { ...p, media: p.media.filter((k) => !failed.has(k)) };
+      }
       const hit = (ex.posts.get(p.key) || []).find((h) => Math.abs(dayNum(h.post.time || h.ev.start) - dayNum(p.day)) <= 1);
       if (!hit) {
         res.posts.push(p);
@@ -397,10 +404,15 @@
         res.mediaRemoved++;
         continue;
       }
+      if (failed.has(m.key)) {
+        skipped.add(m.key);
+        continue;
+      }
       res.media.push(m);
       need(m.key);
       res.mediaDays.add(m.day);
     }
+    res.mediaFailed = skipped.size;
     const files = [...res.files.values()];
     res.memories = res.postDays.size + res.mediaDays.size;
     res.photos = files.filter((m) => m.type !== 'video').length;
@@ -425,7 +437,9 @@
   // Returns stored: Map(media key → { kind, rec }) for every file that is now in photos/.
   async function copy(source, planned, opts, host) {
     const o = options(opts);
-    const out = { stored: new Map(), photos: { copied: 0, reused: 0, failed: 0 }, videos: { copied: 0, reused: 0, failed: 0, unplayable: 0, tooBig: 0 }, stop: '', cancelled: false };
+    const out = { stored: new Map(), photos: { copied: 0, reused: 0, failed: 0 }, videos: { copied: 0, reused: 0, failed: 0, unplayable: 0, tooBig: 0 }, stop: '', cancelled: false, never: [] };
+    // never: keys of files that can never come in (not in the backup, not a picture, can't be played, too
+    // big), remembered so a later import skips them. A failed upload or a slow drive is not one of them.
     const items = [...planned.files.values()];
     const pics = items.filter((m) => m.type !== 'video');
     const vids = items.filter((m) => m.type === 'video');
@@ -465,13 +479,13 @@
     async function storeVideo(m, raw, s, at) {
       const n = out.videos;
       if (!o.videos) return;
-      if (raw.size > MAX_VIDEO) return void n.tooBig++;
+      if (raw.size > MAX_VIDEO) return void (n.tooBig++, out.never.push(m.key));
       const blob = raw.slice(0, raw.size, s.type);
       const id = await mediaId(blob, 'video');
       const file = `${id}.${s.ext}`;
       const still = await poster(blob, { signal: o.signal });
       if (o.signal && o.signal.aborted) return void (out.cancelled = true);
-      if (!still) return void n.unplayable++;
+      if (!still) return void (n.unplayable++, out.never.push(m.key));
       if (still.failed) return void n.failed++;
       const posterName = still.poster ? `${id}.thumb.jpg` : '';
       try {
@@ -511,10 +525,13 @@
           // Nothing LifeLine can show. A video in another container (FLV…) counts as "can't be played".
           if (raw && m.type === 'video') out.videos.unplayable++;
           else out[kind].failed++;
+          out.never.push(m.key);
         } else if (o.photos) {
           // Too big for LifeLine: skipped before it is read into memory to be hashed.
-          if (raw.size > MAX_PHOTO) out.photos.failed++;
-          else {
+          if (raw.size > MAX_PHOTO) {
+            out.photos.failed++;
+            out.never.push(m.key);
+          } else {
             const blob = raw.slice(0, raw.size, s.type);
             const photo = await host.uploadPhoto(blob, { id: await mediaId(blob, 'photo'), reuse: true });
             out.photos[photo.reused ? 'reused' : 'copied']++;
@@ -640,9 +657,11 @@
       const name = o.layers[part];
       best = best || data.layers.find((l) => String(l.name || '').trim().toLowerCase() === name.trim().toLowerCase());
       if (best) return best;
-      // New layers are folded when they will hold more than 200 memories (until the crowded-layer design exists).
+      // New layers are open: the timeline draws a crowded imported layer as one row of days or month
+      // columns (a "day layer"). They are folded only when asked (fold: true). The photos teal is
+      // #1d7f97, 4.6:1 on white, so its small squares still read (the style tile's imported layer).
       const posts = part === 'posts';
-      const layer = { id: ctx.uid(), name, icon: posts ? '💬' : '📷', glyph: posts ? '' : 'camera', color: posts ? '#5468c4' : '#2aa9c4', kind: 'moment', places: '', size: 32, hidden: false, folded: o.fold === 'auto' ? holds > 200 : o.fold, locked: false };
+      const layer = { id: ctx.uid(), name, icon: posts ? '💬' : '📷', glyph: posts ? '' : 'camera', color: posts ? '#5468c4' : '#1d7f97', kind: 'moment', places: '', size: 32, hidden: false, folded: o.fold === true, locked: false };
       data.layers.push(layer);
       return layer;
     };

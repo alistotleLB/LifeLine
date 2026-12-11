@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+/*
+ * The guided Facebook import screen (⋯ → Import from Facebook…, docs/mockups/import-screen/plan.md):
+ * the drawer's four steps, the live dry run and its preview layers on the timeline, Cancel, an error,
+ * the empty states, a real import, Done and Undo.
+ *
+ *   node tests/import-screen.cjs                 the check
+ *   node tests/import-screen.cjs --shots <dir>   the same, saving a screenshot at each step
+ *
+ * Headless Edge on a temp data folder (tests/browser.cjs), fed the made-up Maya Okafor backup
+ * (tests/fixtures/facebook-html) as the folder picker would hand it over. No real memories or backups.
+ * Exports check(), which resolves, or throws an Error with a plain-English message.
+ */
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const VERSION = require('../package.json').version;
+const FIXTURE = path.join(__dirname, 'fixtures', 'facebook-html');
+const EXPECTED = path.join(__dirname, 'fixtures', 'facebook-expected.json');
+
+function expect(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+function seed(dir) {
+  fs.writeFileSync(path.join(dir, 'lifeline.json'), JSON.stringify({
+    app: 'LifeLine', version: 2, updatedAt: 'seed',
+    settings: { name: 'Sample', birth: '1990-06-01', theme: 'auto', tourDone: true, seenVersion: VERSION },
+    layers: [{ id: 'l1', name: 'Events', icon: '⭐', glyph: 'star', color: '#e2a614', kind: 'moment' }],
+    events: [{ id: 'e1', layerId: 'l1', title: 'Seed memory', start: '2010-01-05' }, { id: 'e2', layerId: 'l1', title: 'Moved to Lagos', start: '2016-08-01' }],
+  }));
+}
+
+async function check({ shots = null } = {}) {
+  expect(fs.existsSync(FIXTURE) && fs.existsSync(EXPECTED), 'the Facebook fixture (tests/fixtures/facebook-html, facebook-expected.json) is missing');
+  const want = JSON.parse(fs.readFileSync(EXPECTED, 'utf8')).reader;
+  const browser = require('./browser.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeline-importscreen-'));
+  seed(dir);
+  process.env.LIFELINE_IMPORT_DIR = FIXTURE;
+  let b;
+  try {
+    b = await browser.open({ dataDir: dir, width: 1440, height: 900 });
+  } finally {
+    delete process.env.LIFELINE_IMPORT_DIR;
+  }
+  const st = () => b.ev('__lifelineImportScreen.state()');
+  const text = (sel) => b.ev(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); return el ? el.textContent.replace(/\\s+/g, ' ').trim() : null; })()`);
+  const imported = () => b.ev(`__lifelineUndo.data().events.filter((e) => e.source).length`);
+  const shot = async (name) => {
+    if (!shots) return;
+    await browser.sleep(500);
+    await b.shot(path.join(shots, `${name}.png`));
+  };
+  const open = async () => {
+    await b.click('#menuBtn');
+    await b.click('#menu [data-act="facebook"]');
+    await b.waitFor(`!document.querySelector('#fbDrawer').hidden && document.querySelector('#fbDrawer [data-fbi="choose"]')`, 3000).catch(() => { throw new Error('⋯ → Import from Facebook… did not open the drawer on its first step'); });
+  };
+  // The fixture's files, as File objects with their paths inside the picked folder.
+  const feed = async (which = 'fixture') => {
+    await b.ev(which === 'fixture'
+      ? `(async () => { const dev = await LLImport.devSource(); const files = []; for (const x of await dev.list()) { const f = new File([await dev.file(x.path)], x.path.split('/').pop()); Object.defineProperty(f, 'webkitRelativePath', { value: 'facebook-maya-okafor-2025-made-up-sample-backup/' + x.path }); files.push(f); } return __lifelineImportScreen.files(files); })()`
+      : `(() => { const f = new File(['hello'], 'readme.txt'); Object.defineProperty(f, 'webkitRelativePath', { value: 'Holiday notes/readme.txt' }); return __lifelineImportScreen.files([f]); })()`);
+  };
+  const toChoose = async (preview = true) => {
+    await feed();
+    await b.waitFor(`__lifelineImportScreen.state().step === 'choose' && __lifelineImportScreen.state().calc${preview ? ` && document.querySelector('#lanes [data-fbi-edge="from"]')` : ''}`, 8000).catch(async () => { throw new Error(`the backup was not read into the choose step: ${JSON.stringify(await st())}`); });
+    await browser.sleep(450); // the view's move to the backup's months
+  };
+  try {
+    await b.waitFor(`window.__lifelineImportScreen && window.LLFacebook && document.querySelector('#lanes [data-ev="e1"]')`, 10000).catch(() => { throw new Error('the app or its import screen did not load'); });
+    const view0 = (await st()).view;
+
+    // Step 1, and one error: a folder that isn't a backup.
+    await open();
+    expect(/Import from Facebook/.test(await text('#menu [data-act="facebook"]')), 'the menu item is not called “Import from Facebook…”');
+    const steps = await text('#fbDrawer .fbi-steps');
+    expect(/Backup.*Choose.*Import.*Done/.test(steps), `the step line reads “${steps}”`);
+    expect(/Download your information/.test(await text('#fbDrawer .fbi-how')), 'step 1 does not say how to get the backup');
+    await shot('01-backup');
+    await feed('other');
+    await b.waitFor(`__lifelineImportScreen.state().state === 'no-backup'`, 4000).catch(() => { throw new Error('a folder without a backup did not give “This folder isn’t a Facebook backup”'); });
+    expect(/isn’t a Facebook backup/.test(await text('#fbDrawer .fbi-pick')) && (await text('#fbDrawer .fbi-pick [data-fbi="choose"]')) === 'Choose another folder', 'the no-backup error has the wrong words or no “Choose another folder”');
+    await shot('02-error');
+
+    // Step 2: read once, then the choices.
+    await toChoose();
+    const s1 = await st();
+    const byCat = want.byCategory;
+    const def = byCat.photos + byCat.status + byCat.link;
+    expect(s1.calc.chosen === def && s1.calc.posts === def, `the default kinds should bring ${def} posts, the screen says ${JSON.stringify(s1.calc)}`);
+    const kinds = await b.ev(`document.querySelectorAll('#fbDrawer .fbi-kind').length`);
+    const shown = Object.keys(byCat).filter((k) => k !== 'empty' && byCat[k] > 0).length;
+    expect(kinds === shown, `${kinds} kinds are listed, ${shown} have posts`);
+    expect((await text('#fbiKindsHead')) === `3 of ${shown} ticked · ${def} posts`, `the kinds line reads “${await text('#fbiKindsHead')}”`);
+    expect((await text('#fbiBigN')) === String(def) && (await text('#fbiGoT')) === `Import ${def} posts`, `the big number or the Import button is wrong: ${await text('#fbiBigN')} / ${await text('#fbiGoT')}`);
+    expect(/Read .* in (under a second|[\d.]+ seconds): \d+ posts from March 2019 to May 2019/.test(await text('#fbiSub')), `the read line is “${await text('#fbiSub')}”`);
+    expect(await b.ev(`(() => { const c = document.querySelector('#fbDrawer .fbi-code'); return c.textContent.includes('…') && c.title.startsWith('facebook-maya-okafor-2025-made-up'); })()`), 'the long folder name is not cut in the middle with the full name on hover');
+    const lanesText = await text('#lanes');
+    expect(lanesText.includes('Facebook posts') && lanesText.includes('Preview') && lanesText.includes(`${def} to add`), 'the preview layers (Facebook posts, Preview, N to add) are not on the timeline');
+    expect(await b.ev(`document.querySelectorAll('#lanes .fbi-c-add').length > 3`), 'the preview has no hatched month columns');
+    const view1 = s1.view;
+    expect(view1.start !== view0.start && new Date(view1.start).getUTCFullYear() <= 2019 && new Date(view1.end).getUTCFullYear() >= 2019, 'the view did not move to the backup’s months');
+    await shot('03-choose');
+
+    // Unticking a kind changes the numbers and the preview at once.
+    const hatchBefore = await b.ev(`document.querySelectorAll('#lanes .fbi-c-add').length`);
+    await b.click('#fbDrawer .fbi-kind:has(input[value="link"])');
+    const s2 = await st();
+    expect(s2.calc.posts === def - byCat.link && (await text('#fbiBigN')) === String(def - byCat.link), `unticking “Links you shared” gave ${s2.calc.posts} posts (expected ${def - byCat.link})`);
+    expect((await text('#lanes')).includes(`${def - byCat.link} to add`), 'the preview layer’s count did not follow the untick');
+    expect(await b.ev(`document.querySelectorAll('#lanes .fbi-c-out').length > 0`), 'the unticked posts are not drawn as grey columns');
+    expect((await b.ev(`document.querySelectorAll('#lanes .fbi-c-add').length`)) <= hatchBefore, 'the preview did not change');
+
+    // A range: the From month in its box, then the edge on the timeline with the keyboard.
+    await b.ev(`(() => { const m = document.querySelector('#fbiFromM'); m.value = '3'; m.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    let s3 = await st();
+    expect(s3.mode === 'months' && s3.from === '2019-04' && s3.to === '2019-05' && s3.calc.posts < s2.calc.posts, `From April 2019 gave ${JSON.stringify(s3)}`);
+    await b.ev(`(document.querySelector('#lanes [data-fbi-edge="from"]').focus(), 1)`);
+    await b.key('ArrowLeft');
+    s3 = await st();
+    expect(s3.from === '2019-03' && s3.calc.posts === s2.calc.posts, `← on the From edge gave ${s3.from} and ${s3.calc.posts} posts`);
+    expect(await b.ev(`document.activeElement && document.activeElement.dataset.fbiEdge === 'from'`), 'the From edge lost the keyboard after moving');
+    await b.key('ArrowRight');
+    // Dragging the To edge a little to the left snaps to whole months.
+    const to = await b.ev(`(() => { const r = document.querySelector('#lanes [data-fbi-edge="to"] .fbi-grip').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const ppm = await b.ev(`(() => { const a = document.querySelector('#lanes [data-fbi-edge="from"] line').getBoundingClientRect().x; const z = document.querySelector('#lanes [data-fbi-edge="to"] line').getBoundingClientRect().x; return (z - a) / 2; })()`);
+    await b.drag(to, { x: to.x - ppm * 0.9, y: to.y });
+    const s4 = await st();
+    expect(s4.to === '2019-04' && s4.from === '2019-04', `dragging the To edge one month left gave ${s4.from} – ${s4.to}`);
+    expect((await text('#fbDrawer .fbi-hint')).includes('teal edges'), 'the hint about the edges is missing');
+    await shot('04-range');
+
+    // Cancel takes the preview away and puts the view back.
+    await b.click('#fbDrawer [data-fbi="close"]');
+    await browser.sleep(600);
+    const s5 = await st();
+    expect(!s5.open && (await b.ev(`document.querySelector('#fbDrawer').hidden`)), 'Cancel did not close the drawer');
+    expect(!(await b.ev(`!!document.querySelector('#lanes [data-fbi-edge]')`)) && !(await text('#lanes')).includes('Preview'), 'the preview stayed on the timeline after Cancel');
+    expect(Math.abs(s5.view.start - view0.start) < 864e5 && Math.abs(s5.view.end - view0.end) < 864e5, 'Cancel did not put the view back');
+    expect((await imported()) === 0, 'Cancel added something');
+
+    // Esc closes too.
+    await open();
+    await toChoose();
+    await b.key('Escape');
+    await b.waitFor(`document.querySelector('#fbDrawer').hidden`, 2000).catch(() => { throw new Error('Esc did not close the drawer'); });
+
+    // Import, and Cancel while it copies (a slow connection keeps it copying long enough).
+    await open();
+    await toChoose();
+    await b.cdp('Network.enable');
+    await b.cdp('Network.emulateNetworkConditions', { offline: false, latency: 700, downloadThroughput: -1, uploadThroughput: -1 });
+    await b.click('#fbiGo');
+    await b.waitFor(`/Copying (photo|video) \\d+ of \\d+/.test(document.querySelector('#fbiPhase') && document.querySelector('#fbiPhase').textContent)`, 8000).catch(async () => { throw new Error(`the import step did not show “Copying photo N of M”: ${await text('#fbiPhase')}`); });
+    expect(/Import/.test(await text('#fbDrawer .fbi-step.now')), 'the step line is not on Import');
+    await shot('05-importing');
+    await b.click('#fbiStop');
+    await b.waitFor(`__lifelineImportScreen.state().state === 'stopped'`, 15000).catch(() => { throw new Error('Cancel did not stop the import'); });
+    expect((await text('#fbDrawer .fbi-msg')) === 'Stopped. Nothing was added to your timeline.' && (await imported()) === 0, 'a stopped import added something or said so wrongly');
+    await b.cdp('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+
+    // Back to the choices, then the whole import: Done says what happened, and Undo takes it all back.
+    await b.click('#fbDrawer [data-fbi="again"]');
+    await b.waitFor(`__lifelineImportScreen.state().step === 'choose' && !document.querySelector('#fbiGo').disabled`, 3000);
+    // A memory renamed while the files copy: its own Undo step, never the screen's Undo.
+    const before = await b.ev('__lifelineUndo.steps().past');
+    await b.cdp('Network.emulateNetworkConditions', { offline: false, latency: 400, downloadThroughput: -1, uploadThroughput: -1 });
+    await b.click('#fbiGo');
+    await b.ev(`__lifelineUndo.change((d) => { d.events.find((e) => e.id === 'e1').title = 'Renamed while copying'; }, 'Rename'), 1`);
+    await b.cdp('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await b.waitFor(`__lifelineImportScreen.state().step === 'done'`, 20000).catch(async () => { throw new Error(`the import did not finish: ${JSON.stringify(await st())}`); });
+    const head = await text('#fbiDoneHead');
+    expect(new RegExp(`^Added ${def} posts on \\d+ days, \\d+ photos and \\d+ videos\\.$`).test(head) || new RegExp(`^Added ${def} posts on \\d+ days(, \\d+ photos)?( and \\d+ videos)?\\.$`).test(head), `Done says “${head}”`);
+    const lines = (await text('#fbDrawer .fbi-pane')) || '';
+    expect(!/already on your timeline|deleted before/.test(lines), `Done shows lines that aren’t true: ${lines}`);
+    expect((await imported()) > 0 && (await b.ev('__lifelineUndo.steps().past')) === before + 2, 'the import is not on the timeline as one Undo step (after the rename)');
+    expect((await st()).undo && !(await b.ev(`document.querySelector('#fbDrawer [data-fbi="undo"]').hidden`)), 'Done offers no Undo');
+    expect(!(await b.ev(`!!document.querySelector('#lanes [data-fbi-edge]')`)), 'the preview is still drawn after the import');
+    await shot('06-done');
+    await b.click('#fbDrawer [data-fbi="undo"]');
+    await browser.sleep(300);
+    expect((await imported()) === 0 && !(await st()).open, 'Undo did not take the whole import away and close the drawer');
+    expect((await b.ev(`__lifelineUndo.data().events.find((e) => e.id === 'e1').title`)) === 'Renamed while copying', 'the screen’s Undo took away the rename made while copying');
+
+    // Import again, then a later change: Undo is no longer offered. Show me closes and keeps the view.
+    await open();
+    await toChoose();
+    await b.click('#fbiGo');
+    await b.waitFor(`__lifelineImportScreen.state().step === 'done'`, 20000);
+    await b.ev(`__lifelineUndo.change((d) => { d.events.find((e) => e.id === 'e1').title = 'Seed memory, renamed'; }, 'Rename'), 1`);
+    await browser.sleep(100);
+    expect(await b.ev(`document.querySelector('#fbDrawer [data-fbi="undo"]').hidden`), 'Undo is still offered after a later change');
+    await b.click('#fbDrawer [data-fbi="show"]');
+    await browser.sleep(600);
+    const s6 = await st();
+    expect(!s6.open && new Date(s6.view.start).getUTCFullYear() <= 2019 && new Date(s6.view.end).getUTCFullYear() >= 2019 && s6.view.end - s6.view.start < 5 * 365.25 * 864e5, 'Show me did not close the drawer with the imported months in view');
+
+    // The empty states: everything chosen is already there, then nothing ticked.
+    await open();
+    await toChoose();
+    let s7 = await st();
+    expect(s7.calc.posts === 0 && s7.calc.already === def, `a second look should find all ${def} posts already in: ${JSON.stringify(s7.calc)}`);
+    // The photo missing from the backup and the video that can't be played were remembered by the first
+    // import: they aren't offered again, and the screen says they're left out.
+    expect(s7.calc.media === 0 && s7.calc.failed === 2, `the pictures that couldn’t come in last time should be left out, not offered again: ${JSON.stringify(s7.calc)}`);
+    expect(/2 photos and videos that couldn’t be read last time are left out/.test(await text('#fbiEmpty')) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), `the empty state should say the 2 files are left out: “${await text('#fbiEmpty')}”`);
+    expect((await b.ev(`JSON.stringify(__lifelineUndo.data().removedImports.failed.length)`)) === '2', 'the 2 files are not remembered in the saved file');
+    await b.ev(`(() => { const m = document.querySelector('#fbiToM'); m.value = '2'; m.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    expect((await st()).to === '2019-03', 'the To month did not change to March');
+    expect(/already on your timeline/.test(await text('#fbiEmpty')) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), 'the “already on your timeline” empty state is missing, or Import is not disabled');
+    expect(await b.ev(`document.querySelectorAll('#lanes .fbi-c-in').length > 0`), 'posts already in are not drawn solid');
+    await shot('07-already');
+    for (const k of ['photos', 'status', 'link']) await b.click(`#fbDrawer .fbi-kind:has(input[value="${k}"])`);
+    s7 = await st();
+    expect(s7.calc.posts === 0 && s7.calc.media === 0 && /^Nothing to add with these choices/.test(await text('#fbiEmpty')) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), `nothing ticked should leave nothing to add: ${JSON.stringify(s7.calc)} “${await text('#fbiEmpty')}”`);
+    await b.click('#fbDrawer [data-fbi="close"]');
+
+    // A narrow window: the drawer covers the timeline and there is no preview.
+    await b.setSize(700, 800);
+    await open();
+    await toChoose(false);
+    expect((await st()).step === 'choose' && !(await b.ev(`!!document.querySelector('#lanes [data-fbi-edge]')`)) && (await b.ev(`getComputedStyle(document.querySelector('.layout')).display === 'none'`)), 'under 720 px the drawer should cover the timeline, with no preview');
+    await shot('08-narrow');
+    await b.key('Escape');
+    await b.setSize(1440, 900);
+
+    expect(!b.errors.length, `the page reported errors:\n    ${b.errors.slice(0, 5).join('\n    ')}`);
+  } finally {
+    await b.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+module.exports = { check };
+
+if (require.main === module) {
+  const i = process.argv.indexOf('--shots');
+  check({ shots: i > 0 ? path.resolve(process.argv[i + 1]) : null }).then(
+    () => {
+      console.log('  ✓ importscreen');
+      process.exit(0);
+    },
+    (err) => {
+      console.error(`  ✗ importscreen ${err.message}`);
+      process.exit(1);
+    },
+  );
+}

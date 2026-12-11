@@ -204,7 +204,7 @@ async function open({ port, dataDir, width = 1400, height = 900, dark = false, d
     const reload = async () => { await loaded(); };
 
     await loaded();
-    return { ev, click, hover, type, key, drag, waitFor, shot, setSize, reload, close, stopServer, startServer, errors, dataDir, port };
+    return { ev, click, hover, type, key, drag, waitFor, shot, setSize, reload, close, stopServer, startServer, errors, dataDir, port, cdp };
   } catch (err) {
     await close();
     throw err;

@@ -552,6 +552,11 @@ body.moving #lanes .edge-grip, body.edging #lanes .edge-grip { opacity: 0; }
 #axis .axis-add:hover rect { fill: var(--hover); }
 #axis .axis-add:hover path { stroke: var(--text); }
 #lanes .lane-resize { cursor: row-resize; }
+/* A day layer's month columns (Facebook import, "See it land"): hover or keyboard focus lights the month. */
+#lanes .dl-month { cursor: zoom-in; }
+#lanes .dl-month:focus { outline: none; }
+#lanes .dl-month:hover .dl-hit, #lanes .dl-month:focus-visible .dl-hit { fill: var(--accent); fill-opacity: 0.1; }
+#lanes .dl-month:focus-visible .dl-col { stroke: var(--accent); stroke-width: 2; }
 #lanes .lane-resize .grip { opacity: 0; transition: opacity 0.12s; }
 #lanes:has(.lane-label:hover, .lane-resize:hover) .lane-resize .grip { opacity: 0.6; }
 #lanes .lane-resize:hover .grip { opacity: 1; stroke: var(--accent); }
@@ -1958,6 +1963,192 @@ input.invalid, .place-field.invalid .chip-input input { border-color: var(--dang
 .about-data { margin: 0 0 6px; font-size: 12px; color: var(--faint); }
 .card-more[hidden] { display: none; }
 
+/* ═══════════════════════════════════════════════════════════ Facebook import screen ("See it land")
+   A drawer docked under the timeline (the timeline narrows and stays usable). While you choose, two
+   preview layers on the timeline show what will come in, month by month (lanesMarkup → previewMarkup). */
+:root {
+  --preview: #2aa9c4; /* hatch: will be added (only a fill: 2.8:1 on white) */
+  --preview-line: #1f8fa8; /* edges and column tops (3.8:1) */
+  --preview-ink: #17657a; /* already on your timeline; the Preview pill and edge labels (6.6:1) */
+  --preview-soft: rgba(42, 169, 196, 0.28);
+  --not-coming: #d9d3c8;
+  --not-coming-cap: #948d82; /* grey columns' top, empty ticks, the off switch (3.3:1) */
+  --fbi-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --preview: #3fb9d3; --preview-line: #5ccbe3; --preview-ink: #a3e2f0; --preview-soft: rgba(63, 185, 211, 0.26); --not-coming: #3a3f47; --not-coming-cap: #79808b; }
+}
+:root[data-theme="dark"] { --preview: #3fb9d3; --preview-line: #5ccbe3; --preview-ink: #a3e2f0; --preview-soft: rgba(63, 185, 211, 0.26); --not-coming: #3a3f47; --not-coming-cap: #79808b; }
+
+.fb-drawer {
+  flex: none;
+  height: clamp(300px, 46.5vh, 420px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  z-index: 4;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  border-radius: 16px 16px 0 0;
+  margin-top: -12px; /* the rounded top sits over the timeline's last pixels */
+  box-shadow: 0 -14px 34px -16px rgba(40, 30, 10, 0.28), 0 -1px 0 rgba(40, 30, 10, 0.04);
+  font-variant-numeric: tabular-nums;
+}
+.fb-drawer[hidden] { display: none; }
+.fb-drawer.drop-on { box-shadow: inset 0 0 0 2px var(--accent), 0 -14px 34px -16px rgba(40, 30, 10, 0.28); }
+body.fbi-open .lens-bar, body.fbi-open .overview-wrap, body.fbi-open .lanes-foot { display: none; }
+body.fbi-open .lanes-wrap { padding-bottom: 14px; } /* the drawer's rounded top overlaps it */
+.fbi-grab { position: absolute; left: 50%; top: 7px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--grid-major); }
+.fbi-head { flex: none; min-height: 66px; padding: 18px 24px 8px; display: flex; align-items: flex-start; gap: 16px; border-bottom: 1px solid var(--grid); }
+.fbi-icon { width: 34px; height: 34px; border-radius: 9px; background: color-mix(in srgb, var(--preview) 14%, var(--panel)); display: grid; place-items: center; flex: none; margin-top: 1px; }
+.fbi-icon svg { width: 20px; height: 20px; fill: none; stroke: var(--preview-ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.fbi-titles { min-width: 0; flex: 1; }
+.fbi-title { font-size: 15px; font-weight: 700; line-height: 1.3; margin: 1px 0 0; }
+.fbi-sub { font-size: 13px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fbi-sub b { color: var(--text); font-weight: 600; }
+.fbi-code { font-family: Consolas, monospace; font-size: 13px; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; }
+.fbi-steps { margin: 6px 0 0 auto; display: flex; align-items: center; list-style: none; padding: 0; flex: none; }
+.fbi-step { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--faint); font-weight: 600; }
+.fbi-step i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--not-coming-cap); display: grid; place-items: center; font-style: normal; font-size: 13px; font-weight: 700; color: var(--faint); background: var(--panel); }
+.fbi-step.done { color: var(--muted); }
+.fbi-step.done i { background: color-mix(in srgb, var(--ok) 10%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 70%, var(--panel)); }
+.fbi-step.done i svg { width: 11px; height: 11px; stroke: var(--ok); fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.fbi-step.now { color: var(--text); }
+.fbi-step.now i { background: var(--text); border-color: var(--text); color: var(--panel); }
+.fbi-link { width: 26px; height: 1.5px; background: var(--border); margin: 0 8px; }
+.fbi-link.done { background: color-mix(in srgb, var(--ok) 45%, var(--panel)); }
+
+.fbi-body { flex: 1; min-height: 0; overflow: auto; }
+.fbi-cols { display: grid; grid-template-columns: minmax(0, 510fr) minmax(0, 384fr) minmax(0, 546fr); min-height: 100%; }
+.fbi-col { padding: 16px 24px 14px; position: relative; min-width: 0; }
+.fbi-col + .fbi-col { border-left: 1px solid var(--grid); }
+.fbi-ch { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.fbi-ch h3 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.fbi-ch span { font-size: 13px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* what kinds */
+.fbi-kind { display: grid; grid-template-columns: 20px minmax(0, 1fr) 72px 52px; align-items: center; gap: 10px; height: 29px; font-size: 14px; margin: 0 -10px; padding: 0 10px; border-radius: 7px; cursor: pointer; position: relative; }
+.fbi-kind input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.fbi-box { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--not-coming-cap); background: var(--panel); display: grid; place-items: center; }
+.fbi-box svg { width: 12px; height: 12px; fill: none; stroke: var(--accent-ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.fbi-kind .nm { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fbi-kind .tr { height: 6px; border-radius: 3px; background: var(--grid); position: relative; overflow: hidden; }
+.fbi-kind .tr b { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--not-coming); }
+.fbi-kind .n { text-align: right; font-weight: 500; color: var(--faint); }
+.fbi-kind:has(input:checked) .fbi-box { background: var(--accent); border-color: var(--accent); }
+.fbi-kind:has(input:checked) .fbi-box svg { opacity: 1; }
+.fbi-kind:has(input:checked) .nm { color: var(--text); }
+.fbi-kind:has(input:checked) .n { color: var(--text); font-weight: 600; }
+.fbi-kind:has(input:checked) .tr b { background: repeating-linear-gradient(135deg, var(--preview) 0 1.4px, var(--preview-soft) 1.4px 3.4px); box-shadow: inset 0 0 0 1px var(--preview-line); }
+.fbi-kind:hover { background: var(--panel-2); }
+.fbi-kind:hover .fbi-box { border-color: var(--muted); }
+.fbi-kind:has(input:checked):hover .fbi-box { border-color: var(--accent); }
+.fbi-kind:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* when */
+.fbi .seg { margin: 0; padding: 3px; gap: 3px; border-radius: 9px; }
+.fbi .seg button { height: 30px; padding: 0 14px; display: flex; align-items: center; }
+.fbi .seg button.on { box-shadow: 0 1px 2px rgba(40, 30, 10, 0.12), 0 0 0 1px var(--border); }
+.fbi-when { display: grid; grid-template-columns: 44px minmax(0, 1fr) 84px; gap: 8px; align-items: center; margin-top: 14px; }
+.fbi-when label { font-size: 14px; color: var(--muted); }
+select.fbi-sel { appearance: none; -webkit-appearance: none; height: 34px; border-radius: 8px; border: 1px solid var(--border); color: var(--text); padding: 0 28px 0 10px; font-size: 14px; font-weight: 600; background: var(--input) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23878c95' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; width: 100%; min-width: 0; cursor: pointer; }
+select.fbi-sel.edge { box-shadow: inset 3px 0 0 var(--preview-line); }
+select.fbi-sel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fbi-hint { font-size: 13px; color: var(--faint); margin-top: 9px; line-height: 1.45; }
+.fbi-hint .tk { display: inline-block; width: 2px; height: 11px; background: var(--preview-line); vertical-align: -1px; margin: 0 3px 0 1px; }
+.fbi-sep { height: 1px; background: var(--grid); margin: 15px 0 13px; }
+.fbi-swrow { display: flex; align-items: flex-start; gap: 12px; }
+.fbi-tog { width: 38px; height: 22px; border-radius: 11px; background: var(--not-coming-cap); position: relative; flex: none; margin-top: 1px; border: 0; padding: 0; cursor: pointer; }
+.fbi-tog::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
+.fbi-tog[aria-checked="true"] { background: var(--accent); }
+.fbi-tog[aria-checked="true"]::after { left: 19px; }
+.fbi-tog:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fbi-swrow .t { font-weight: 600; font-size: 14px; cursor: pointer; }
+.fbi-swrow .s { font-size: 13px; color: var(--muted); }
+
+/* what will be added */
+.fbi-big { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; margin-top: 12px; }
+.fbi-big .num { font-family: var(--fbi-display); font-size: 32px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.1; }
+.fbi-big .u { font-size: 18px; font-weight: 600; }
+.fbi-big .d { font-size: 15px; color: var(--muted); margin-left: 6px; }
+.fbi-big .d b { color: var(--text); font-weight: 600; }
+.fbi-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 16px; border-top: 1px solid var(--grid); border-bottom: 1px solid var(--grid); }
+.fbi-stats div { padding: 9px 0 9px 14px; min-width: 0; }
+.fbi-stats div:first-child { padding-left: 0; }
+.fbi-stats div + div { border-left: 1px solid var(--grid); }
+.fbi-stats b { display: block; font-family: var(--fbi-display); font-size: 18px; font-weight: 600; line-height: 1.3; }
+.fbi-stats span { font-size: 13px; color: var(--muted); }
+.fbi-space { margin-top: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; font-size: 13px; color: var(--muted); }
+.fbi-space .bar { grid-column: 1 / 3; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--ok) 9%, var(--panel)); position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 26%, var(--panel)); }
+.fbi-space .bar b { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: repeating-linear-gradient(135deg, var(--preview) 0 1.4px, var(--preview-soft) 1.4px 3.4px); box-shadow: inset -1px 0 0 var(--preview-line); }
+.fbi-space .ok { color: var(--ok); font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+.fbi-space .ok svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.fbi-space.short .ok { color: var(--danger); }
+.fbi-space.short .bar { background: color-mix(in srgb, var(--danger) 9%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 40%, var(--panel)); }
+.fbi-already { margin-top: 13px; font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: flex-start; line-height: 1.4; }
+.fbi-already i { width: 11px; height: 11px; border-radius: 2px; background: var(--preview-ink); flex: none; margin-top: 3px; }
+.fbi-already b { color: var(--text); font-weight: 600; }
+.fbi-empty { margin-top: 13px; font-size: 14px; font-weight: 600; color: var(--text); }
+.fbi-empty small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); margin-top: 3px; }
+
+/* steps 1, 3 and 4: one message, wide */
+.fbi-pane { padding: 18px 24px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 40px; align-items: start; }
+.fbi-pane.one { grid-template-columns: minmax(0, 760px); }
+.fbi-pane h3 { margin: 0 0 10px; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.fbi-how { margin: 0; padding: 0; list-style: none; counter-reset: how; }
+.fbi-how li { counter-increment: how; position: relative; padding: 0 0 9px 32px; font-size: 14px; line-height: 1.45; }
+.fbi-how li::before { content: counter(how); position: absolute; left: 0; top: 0; width: 21px; height: 21px; border-radius: 50%; border: 1.5px solid var(--not-coming-cap); display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--muted); }
+.fbi-how b { font-weight: 600; }
+.fbi-pick { border: 1.5px dashed var(--not-coming-cap); border-radius: 12px; padding: 22px 22px 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; background: var(--panel-2); }
+.fb-drawer.drop-on .fbi-pick { border-color: var(--accent); background: var(--accent-soft); }
+.fbi-pick p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.fbi-msg { font-size: 15px; font-weight: 700; margin: 0 0 6px; line-height: 1.35; }
+.fbi-msg.bad { color: var(--danger); }
+.fbi-text { margin: 0 0 6px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+.fbi-text b { color: var(--text); font-weight: 600; }
+.fbi-progress { margin-top: 14px; height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; position: relative; }
+.fbi-progress b { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 4px; background: repeating-linear-gradient(135deg, var(--preview) 0 1.4px, var(--preview-soft) 1.4px 3.4px); box-shadow: inset 0 0 0 1px var(--preview-line); }
+.fbi-phase { font-size: 14px; font-weight: 600; margin-top: 10px; }
+.fbi-lines { margin: 10px 0 0; padding: 0; list-style: none; }
+.fbi-lines li { font-size: 14px; color: var(--muted); padding: 3px 0 3px 19px; position: relative; line-height: 1.45; }
+.fbi-lines li::before { content: ""; position: absolute; left: 2px; top: 10px; width: 8px; height: 8px; border-radius: 2px; background: var(--not-coming-cap); }
+.fbi-lines li.in::before { background: var(--preview-ink); }
+.fbi-lines li.warn::before { background: var(--danger); }
+.fbi-done-big { font-family: var(--fbi-display); font-size: 18px; font-weight: 600; line-height: 1.35; margin: 2px 0 0; }
+
+.fbi-foot { flex: none; min-height: 68px; border-top: 1px solid var(--border); background: var(--panel-2); display: flex; align-items: center; padding: 10px 24px; gap: 10px; }
+.fbi-note { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); min-width: 0; }
+.fbi-note svg { width: 16px; height: 16px; stroke: var(--faint); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.fbi-foot .sp { flex: 1; }
+.fbi-foot .btn { height: 40px; padding: 0 16px; font-size: 15px; }
+.fbi-foot .btn.ghost { color: var(--muted); }
+.fbi-foot .btn.primary { padding: 0 20px; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05), 0 6px 14px -6px color-mix(in srgb, var(--accent) 60%, transparent); }
+.fbi-foot .btn.primary:disabled { opacity: 0.45; cursor: default; box-shadow: none; filter: none; }
+
+/* the preview's edges on the timeline */
+.fbi-edge { cursor: ew-resize; outline: none; }
+.fbi-edge .ring { opacity: 0; }
+.fbi-edge:focus-visible .ring { opacity: 1; }
+body.fbi-dragging, body.fbi-dragging * { cursor: ew-resize !important; user-select: none; }
+
+/* A smaller window: the three columns stack and scroll. */
+@media (max-width: 900px) {
+  .fbi-cols { grid-template-columns: minmax(0, 1fr); }
+  .fbi-col + .fbi-col { border-left: 0; border-top: 1px solid var(--grid); }
+  .fbi-pane { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .fbi-link { width: 12px; margin: 0 5px; }
+  .fbi-note { display: none; }
+}
+/* A narrow window: the drawer covers the timeline, and there is no preview. */
+@media (max-width: 720px) {
+  body.fbi-open .layout { display: none; }
+  .fb-drawer { flex: 1; height: auto; margin-top: 0; border-radius: 0; }
+  .fbi-head { flex-wrap: wrap; }
+  .fbi-steps { margin-left: 0; width: 100%; }
+  .fbi-hint { display: none; }
+}
+
 /* ═══════════════════════════════════════════════════════════ day sheet ("the diary page")
    An imported social media day, read like a diary page in a sheet docked on the right. */
 .day-sheet {
@@ -2154,3 +2345,6 @@ input.invalid, .place-field.invalid .chip-input input { border-color: var(--dang
 }
 /* A narrow window: the sheet covers the timeline (× or Esc brings it back). */
 @media (max-width: 720px) { .day-sheet { position: absolute; inset: 0; width: auto; z-index: 6; border-left: 0; } .ds-post, .ds-notes { grid-template-columns: 1fr; } .ds-body { border-left: 0; padding-left: 0; } .ds-margin { display: flex; align-items: baseline; gap: 10px; padding: 0 0 6px; } }
+
+/* No timeline beside the drawer in a small window, so no edges to drag. */
+@media (max-width: 720px) { .fbi-hint { display: none; } }

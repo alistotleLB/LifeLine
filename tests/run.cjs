@@ -5,7 +5,7 @@
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
  *                                    add, dates, drag, undokeys, unsaved, keyboard, view, focus, search, startover, backup,
- *                                    reader, media, import, daysheet, desktop, dblclick, card, photoimport)
+ *                                    reader, media, import, daysheet, daylayer, importscreen, desktop, dblclick, card, photoimport)
  *   node tests/import-reader.cjs     the Facebook reader, the media server and the import also run alone
  *   node tests/server-media.cjs      (import-flow.cjs --alone skips the part that needs the fixture)
  *   node tests/import-flow.cjs
@@ -38,7 +38,7 @@ function expect(cond, msg) {
 
 // ---------- syntax ----------
 async function syntax() {
-  for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'electron/storage.cjs', 'public/app.js', 'public/fbimport.js', 'public/import.js', 'public/platforms.js', 'scripts/publish.cjs', 'tools/make-fb-fixture.cjs', 'tests/browser.cjs', 'tests/edge.cjs', 'tests/import-reader.cjs', 'tests/server-media.cjs', 'tests/import-flow.cjs', 'tests/day-sheet.cjs', 'tools/screenshot-shots.cjs']) {
+  for (const f of ['server.js', 'electron/main.cjs', 'electron/preload.cjs', 'electron/quiet.cjs', 'electron/storage.cjs', 'public/app.js', 'public/fbimport.js', 'public/import.js', 'public/platforms.js', 'scripts/publish.cjs', 'tools/make-fb-fixture.cjs', 'tests/browser.cjs', 'tests/edge.cjs', 'tests/import-reader.cjs', 'tests/server-media.cjs', 'tests/import-flow.cjs', 'tests/day-sheet.cjs', 'tests/day-layer.cjs', 'tests/import-screen.cjs', 'tools/screenshot-shots.cjs']) {
     execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
   }
   // Two functions with the same name in one scope pass --check, but the later one silently replaces the
@@ -2004,6 +2004,10 @@ async function backupCheck() {
     reader: () => require('./import-reader.cjs').check(), media: () => require('./server-media.cjs').check(), import: () => require('./import-flow.cjs').check(),
     // The day sheet for imported days, and the platform logos (Twitter → X on 24 July 2023).
     daysheet: () => require('./day-sheet.cjs').check(),
+    // A crowded imported layer: one row of days or month columns, and how fast it redraws.
+    daylayer: () => require('./day-layer.cjs').check(),
+    // The guided import screen (⋯ → Import from Facebook…): the drawer, the preview, Cancel, Done and Undo.
+    importscreen: () => require('./import-screen.cjs').check(),
     desktop, dblclick: dblclickFlow, photoimport: photoImportFlow };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;

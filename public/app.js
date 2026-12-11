@@ -345,7 +345,9 @@
     const posts = keys(r.posts);
     const media = keys(r.media); // taken off a photos-layer day
     const postMedia = keys(r.postMedia); // taken off a posts-layer day
-    return posts.length || media.length || postMedia.length ? { posts, media, postMedia } : null;
+    const failed = keys(r.failed); // files an import could never bring in (not in the backup, can't be played)
+    if (!(posts.length || media.length || postMedia.length || failed.length)) return null;
+    return failed.length ? { posts, media, postMedia, failed } : { posts, media, postMedia };
   }
   // A post's own details, edited in the day sheet. Every field is optional and left out when empty.
   function postDetails(r, p, refs) {
@@ -1692,6 +1694,368 @@
     return { ev, color, code, dim, cover, sub, period: false, x, label: ev.title, s, half, o0: x - half - 3, o1: x + half + 7 + Math.min(lw, LABEL_MAX) };
   }
 
+  // ═══════════════════════════════════════════════════════════ the crowded day layer
+  // A layer whose memories are mostly imported single days (isSheetDay) is a "day layer" (Direction C,
+  // "See it land"): one row of fixed height, never stacked into rows. Under 3 px a day it shows one
+  // column per month in the layer's colour, scaled to the busiest month on screen (hover names the
+  // month, click zooms to it). From 3 px a day, one bead per day sized by its posts (1, 2–4, 5 or
+  // more, the number when it fits), a still for a day with only a video, and on a photos layer small
+  // squares that become thumbnails. Month bins are worked out once per version of the data.
+  const DL_H = 64; // a day layer's height
+  const DL_CY = 40; // the bead line, from the layer's top
+  const DL_BEADS = 3; // pixels a day from which each day is drawn
+  const DL_M = { ...metrics(SIZE_DEFAULT), rowH: DL_H - LANE_PAD * 2, two: false, thumb: 0, pThumb: 0, dotR: 5 };
+  const WD3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const dlFont = `600 13px ${FONT}`;
+  const dlNum = `700 13px ${FONT}`;
+
+  // What a day holds: n (its posts, or pictures on a photos day) and its photos and videos.
+  function dayCounts(ev) {
+    const ph = (ev.photos || []).length;
+    const vi = (ev.videos || []).length;
+    const media = !!ev.source && ev.source.part === 'media';
+    const posts = Array.isArray(ev.posts) ? ev.posts.length : 0;
+    const videoOnly = vi > 0 && !ph && (media || (ev.posts || []).every((p) => p && Array.isArray(p.videos) && p.videos.length));
+    return { n: Math.max(1, media ? ph + vi : posts), posts, ph, vi, media, videoOnly };
+  }
+  const dayWhat = (c, photos) =>
+    (photos ? [c.ph ? plural(c.ph, 'photo', 'photos') : '', c.vi ? plural(c.vi, 'video', 'videos') : ''] : [plural(c.posts || 1, 'post', 'posts'), c.ph ? plural(c.ph, 'photo', 'photos') : '', c.vi ? plural(c.vi, 'video', 'videos') : ''])
+      .filter(Boolean)
+      .join(', ') || '1 memory';
+  const monthName = (k) => `${MONTHS[k % 12]} ${Math.floor(k / 12)}`;
+  // "Sat 13 Dec 2014" ("Dec 2014" for a day without one).
+  function shortDay(s, year = true) {
+    const p = parseD(s);
+    if (!p || !p.m) return fmtD(s);
+    const md = `${MONTHS[p.m - 1]}${year ? ` ${p.y}` : ''}`;
+    return p.d ? `${WD3[new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay()]} ${p.d} ${md}` : md;
+  }
+  function monthWhat(b, photos) {
+    const days = plural(b.days, 'day', 'days');
+    if (!photos) return `${plural(b.n, 'post', 'posts')} on ${days}`;
+    if (b.ph && b.vi) return `${plural(b.ph, 'photo', 'photos')} and ${plural(b.vi, 'video', 'videos')} on ${days}`;
+    return `${b.vi && !b.ph ? plural(b.vi, 'video', 'videos') : plural(b.ph || b.n, 'photo', 'photos')} on ${days}`;
+  }
+
+  // Per layer: is it a day layer, its moments sorted by time, its periods, and its month bins
+  // (k = year × 12 + month → { n, days, ph, vi, evs }). Rebuilt only when the data changes.
+  let dlCache = null;
+  function dayInfo() {
+    const evs = S.data.events;
+    const stamp = `${S.data.updatedAt}|${evs.length}`;
+    if (dlCache && dlCache.evs === evs && dlCache.stamp === stamp) return dlCache.layers;
+    const layers = new Map();
+    for (const ev of evs) {
+      if (!ev.start || !parseD(ev.start)) continue;
+      let L = layers.get(ev.layerId);
+      if (!L) layers.set(ev.layerId, (L = { all: 0, days: 0, media: 0, list: [], periods: [], bins: new Map(), maxBin: 0, day: false, photos: false }));
+      L.all++;
+      if (isPeriod(ev)) {
+        L.periods.push(ev);
+        continue;
+      }
+      if (isSheetDay(ev)) {
+        L.days++;
+        if (ev.source.part === 'media') L.media++;
+      }
+      const t = extent(ev).mid;
+      const c = dayCounts(ev);
+      L.list.push({ t, ev, c });
+      const dt = new Date(t);
+      const k = dt.getUTCFullYear() * 12 + dt.getUTCMonth();
+      let b = L.bins.get(k);
+      if (!b) L.bins.set(k, (b = { n: 0, days: 0, ph: 0, vi: 0, evs: [] }));
+      b.n += c.n;
+      b.days++;
+      b.ph += c.ph;
+      b.vi += c.vi;
+      b.evs.push(ev);
+    }
+    for (const L of layers.values()) {
+      L.day = L.days * 2 > L.all;
+      L.photos = L.media * 2 > L.days;
+      L.list.sort((a, b) => a.t - b.t);
+      for (const b of L.bins.values()) L.maxBin = Math.max(L.maxBin, b.n);
+    }
+    dlCache = { evs, stamp, layers, dim: null };
+    return layers;
+  }
+  const dayLayerOf = (layer) => {
+    const L = dayInfo().get(layer.id);
+    return L && L.day ? L : null;
+  };
+  // How much of a month bin a search or a highlight lights up (cached for the same search).
+  function binLit(info, k, b) {
+    const key = `${S.search}|${S.filter ? `${S.filter.type}:${S.filter.id}` : ''}`;
+    if (!dlCache.dim || dlCache.dim.key !== key) dlCache.dim = { key, m: new Map() };
+    const id = `${info.list.length ? info.list[0].ev.layerId : ''}|${k}`;
+    let n = dlCache.dim.m.get(id);
+    if (n === undefined) {
+      n = 0;
+      for (const ev of b.evs) if (!isDimmed(ev)) n += dayCounts(ev).n;
+      dlCache.dim.m.set(id, n);
+    }
+    return n;
+  }
+  // The darker shade busy days are drawn in (the layer's own colour in a dark theme).
+  function dlBusy(hex, t) {
+    if (!isHex(hex) || (isHex(t.panel) && inkFor(t.panel) === '#ffffff')) return hex;
+    const n = parseInt(hex.slice(1), 16);
+    const f = (v) => Math.round(v * 0.78);
+    return `#${[(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => f(v).toString(16).padStart(2, '0')).join('')}`;
+  }
+
+  // One day on a day layer: where it sits and how big it is drawn.
+  function dayItem(ev, c, xOf, ppd, photos, dimOk) {
+    c = c || dayCounts(ev);
+    const x = xOf(extent(ev).mid);
+    const tier = c.n === 1 ? 1 : c.n <= 4 ? 2 : 3;
+    const it = { ev, color: evColor(ev), code: evCode(ev), dim: dimOk && isDimmed(ev), period: false, x, label: '', c, tier, row: 0, kind: 'dot', half: 3, num: false };
+    if (c.videoOnly && ppd >= 6) {
+      const v = ev.videos[0];
+      it.kind = 'video';
+      it.half = 11;
+      if (v && v.poster) (it.cover = { thumb: v.poster }), (it.s = 16);
+    } else if (photos) {
+      const thumbs = ppd >= 14;
+      const cov = thumbs ? coverOf(ev) : null;
+      const side = thumbs ? Math.min(ppd - 2, [14, 18, 24][tier - 1]) : [clamp(ppd * 0.8, 3, 6), clamp(ppd, 4, 9), 12][tier - 1];
+      it.kind = cov ? 'thumb' : 'sq';
+      it.half = side / 2;
+      if (cov) (it.cover = cov), (it.s = side);
+      it.num = !!cov && tier === 3; // a count on the thumbnail, if it fits (dayLane decides)
+    } else {
+      it.half = tier === 1 ? clamp(ppd * 0.42, 1.6, 3.2) : tier === 2 ? clamp(ppd * 0.62, 2.4, 4.8) : c.n >= 10 ? Math.max(11.5, textW(String(c.n), dlNum) / 2 + 3) : 9.5;
+      it.num = tier === 3;
+    }
+    it.o0 = x - it.half - 2;
+    it.o1 = x + it.half + 2;
+    return it;
+  }
+  // A thumbnail's count badge: its half width.
+  const dlBadgeW = (n) => (textW(String(n), dlNum) + 10) / 2;
+
+  // The lane of a day layer (computeLayout's laneFor sends one here).
+  function dayLane(layer, idx, y, info, c) {
+    const ppd = c.plotW / (c.span / DAY);
+    const mode = ppd < DL_BEADS ? 'months' : 'beads';
+    const { D, xOf } = c;
+    const items = [];
+    const moved = (ev) => D && ev.id === D.id;
+    const kept = (ev) => ev.id === S.sel || S.multi.has(ev.id) || ev.id === S.keepEv || ev.id === S.sheet || !!(S.flash && S.flash.has(ev.id));
+    if (mode === 'beads') {
+      const a = c.range.start - DAY;
+      const b = c.range.end + DAY;
+      const list = info.list;
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].t < a) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo; i < list.length && list[i].t <= b; i++) if (!moved(list[i].ev)) items.push(dayItem(list[i].ev, list[i].c, xOf, ppd, info.photos, c.dimOk));
+      // Busy days keep their number when it fits: the busiest first; one squeezed by a busier one
+      // is a plain large bead (or a thumbnail without its count).
+      const placed = [];
+      const busy = items.filter((it) => it.num).sort((p, q) => q.c.n - p.c.n || p.x - q.x);
+      for (const it of busy) {
+        const w = it.kind === 'thumb' ? dlBadgeW(it.c.n) : it.half;
+        const fits = (it.kind !== 'thumb' || it.half * 2 >= 16) && placed.every((o) => Math.abs(o.x - it.x) >= o.w + w + 1);
+        if (fits) placed.push({ x: it.x, w });
+        else {
+          it.num = false;
+          if (it.kind === 'dot') (it.half = 6), (it.o0 = it.x - 8), (it.o1 = it.x + 8);
+        }
+      }
+    } else {
+      for (const e of info.list) if (kept(e.ev) && !moved(e.ev)) items.push(dayItem(e.ev, e.c, xOf, DL_BEADS, info.photos, c.dimOk));
+    }
+    for (const ev of info.periods) {
+      if (moved(ev)) continue;
+      const it = layoutItem(ev, FOLD_M, xOf, c.dimOk);
+      it.row = 0;
+      it.label = '';
+      items.push(it);
+    }
+    if (D && D.orig.layerId === layer.id && D.orig.start) {
+      const gh = isPeriod(D.orig) ? layoutItem(D.orig, FOLD_M, xOf, false) : dayItem(D.orig, null, xOf, Math.max(ppd, DL_BEADS), info.photos, false);
+      gh.ghost = true;
+      gh.row = 0;
+      gh.label = '';
+      items.push(gh);
+    }
+    let float = null;
+    const fev = D && eventById(D.id);
+    if (fev && fev.start && fev.layerId === layer.id) {
+      float = isPeriod(fev) ? layoutItem(fev, FOLD_M, xOf, false) : dayItem(fev, null, xOf, Math.max(ppd, DL_BEADS), info.photos, false);
+      float.row = 0;
+      float.label = '';
+    }
+    return { layer, idx, y, h: DL_H, rows: 1, items, float, M: DL_M, folded: false, count: info.all, stride: DL_M.rowH, capH: 0, dl: { mode, ppd, info, photos: info.photos } };
+  }
+
+  // For the checks (tests/day-layer.cjs): show a stretch of time now, and time one redraw (layout included).
+  window.__lifelineDayLayer = {
+    show(start, end) {
+      stopAnim();
+      setView(start, end);
+      render();
+      return { ...S.view };
+    },
+    renderMs() {
+      const t0 = performance.now();
+      render();
+      lanesSvg.getBoundingClientRect(); // with the browser's style and layout work
+      return performance.now() - t0;
+    },
+    lanes: () => (S.layout ? S.layout.lanes.map((ln) => ({ id: ln.layer.id, h: ln.h, rows: ln.rows, mode: ln.dl ? ln.dl.mode : '', ppd: ln.dl ? ln.dl.ppd : 0 })) : []),
+  };
+
+  function zoomToMonth(k) {
+    const a = Date.UTC(Math.floor(k / 12), k % 12, 1);
+    const b = Date.UTC(Math.floor(k / 12), (k % 12) + 1, 1);
+    const pad = (b - a) * 0.08;
+    animateTo({ start: a - pad, end: b + pad });
+  }
+
+  // What a day layer draws under its days: the bead line and the busiest days' labels, or the
+  // month columns (each one a button: hover names it, click or Enter zooms to it).
+  function dayLaneMarkup(ln, L, t, snapshot) {
+    const { width: W, g, xOf } = L;
+    const info = ln.dl.info;
+    const color = ln.layer.color;
+    const q = [];
+    const top = ln.y;
+    if (ln.dl.mode === 'beads') {
+      const cy = top + DL_CY;
+      q.push(`<line x1="${g}" x2="${W}" y1="${cy}" y2="${cy}" stroke="${color}" stroke-opacity="0.3" stroke-width="1.2" pointer-events="none"/>`);
+      // Labels only on the busiest days, where they fit.
+      const days = ln.items.filter((it) => it.c && !it.ghost && !it.dim && it.c.n >= 5 && it.x >= g && it.x <= W);
+      const max = days.reduce((m, it) => Math.max(m, it.c.n), 0);
+      const placed = [];
+      for (const it of days.filter((d) => d.c.n >= max * 0.35).sort((p, q2) => q2.c.n - p.c.n || p.x - q2.x)) {
+        const text = `${shortDay(it.ev.start, false)} · ${info.photos ? plural(it.c.n, 'photo', 'photos') : plural(it.c.n, 'post', 'posts')}`;
+        const w = textW(text, dlFont);
+        const x0 = it.x - w / 2;
+        if (x0 < g + 4 || x0 + w > W - 4 || placed.some(([a, b]) => x0 < b + 14 && x0 + w > a - 14)) continue;
+        placed.push([x0, x0 + w]);
+        q.push(`<g pointer-events="none"><line x1="${r1(it.x)}" x2="${r1(it.x)}" y1="${top + 21}" y2="${r1(cy - it.half - 3)}" stroke="${t.faint}"/><text x="${r1(it.x)}" y="${top + 17}" font-size="13" font-weight="600" fill="${t.text}" text-anchor="middle">${esc(text)}</text></g>`);
+      }
+      return q.join('');
+    }
+    // Month columns, scaled to the busiest month on screen.
+    const s = new Date(L.range.start);
+    const e = new Date(L.range.end);
+    const k0 = s.getUTCFullYear() * 12 + s.getUTCMonth();
+    const k1 = e.getUTCFullYear() * 12 + e.getUTCMonth();
+    const lit = !snapshot && !!(S.search.trim() || S.filter);
+    const cols = [];
+    let max = 0;
+    for (let k = k0; k <= k1; k++) {
+      const b = info.bins.get(k);
+      if (!b) continue;
+      cols.push([k, b]);
+      max = Math.max(max, b.n);
+    }
+    if (!max) return '';
+    const base = top + DL_H - 8;
+    const H = DL_H - 18;
+    // One dashed line at a round number, so the heights can be read.
+    const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000].filter((v) => v <= max).pop() || 1;
+    const v = step * Math.floor(max / step);
+    const ly = r1(base - (v / max) * H);
+    q.push(`<g pointer-events="none"><line x1="${g}" x2="${W}" y1="${ly}" y2="${ly}" stroke="${t.faint}" stroke-opacity="0.55" stroke-dasharray="2 4"/></g>`);
+    for (const [k, b] of cols) {
+      const x0 = xOf(Date.UTC(Math.floor(k / 12), k % 12, 1));
+      const x1 = xOf(Date.UTC(Math.floor(k / 12), (k % 12) + 1, 1));
+      if (x1 < g || x0 > W) continue;
+      const mw = x1 - x0;
+      const gap = mw > 4 ? 0.6 : 0;
+      const h = Math.max(1.5, (b.n / max) * H);
+      const what = monthWhat(b, info.photos);
+      const label = `${monthName(k)} · ${what}`;
+      const kb = snapshot ? '' : ` tabindex="0" role="button" aria-label="${esc(`${monthName(k)}, ${what} on the ${ln.layer.name} layer. Zoom in to this month`)}"`;
+      const box = `x="${r1(x0 + gap)}" width="${r1(Math.max(0.8, mw - gap * 2))}"`;
+      let col;
+      if (lit) {
+        const n = binLit(info, k, b);
+        const hl = n ? Math.max(1.5, (n / max) * H) : 0;
+        col = `<rect class="dl-col" ${box} y="${r1(base - h)}" height="${r1(h)}" fill="${color}" opacity="0.16"/>${hl ? `<rect ${box} y="${r1(base - hl)}" height="${r1(hl)}" fill="${color}" pointer-events="none"/>` : ''}`;
+      } else col = `<rect class="dl-col" ${box} y="${r1(base - h)}" height="${r1(h)}" fill="${color}"/>`;
+      q.push(`<g class="dl-month" data-dl="${ln.layer.id}" data-dlm="${k}" data-tip="${esc(label)}"${kb}><rect class="dl-hit" x="${r1(x0)}" y="${top + 2}" width="${r1(mw)}" height="${DL_H - 4}" fill="transparent"/>${col}</g>`);
+    }
+    const unit = info.photos ? 'photos' : 'posts';
+    const tl = `${v} ${v === 1 ? unit.slice(0, -1) : unit}`;
+    q.push(`<text x="${W - 8}" y="${r1(ly - 4)}" font-size="13" font-weight="500" fill="${t.muted}" text-anchor="end" stroke="${ln.idx % 2 ? t.laneAlt : t.lane}" stroke-width="3" paint-order="stroke" pointer-events="none">${esc(tl)}</text>`);
+    return q.join('');
+  }
+
+  // One day's mark on a day layer: a bead, a square, a thumbnail or a video still.
+  function dayShape(ln, it, sel, t, imgSrc, sfx, top) {
+    const cy = ln.y + DL_CY;
+    const x = it.x;
+    const q = [];
+    const busy = it.tier === 3 ? dlBusy(it.color, t) : it.color;
+    if (it.period) {
+      return foldedMarkup(it, ln.y + DL_H - 9, FOLD_M, t, sel);
+    }
+    if (it.kind === 'video') {
+      const bx = x - 11;
+      const by = cy - 8;
+      if (sel) q.push(`<rect x="${r1(bx - 4)}" y="${r1(by - 4)}" width="30" height="24" rx="7" fill="none" stroke="${t.text}" stroke-width="2"/>`);
+      q.push(`<rect class="shape" x="${r1(bx)}" y="${r1(by)}" width="22" height="16" rx="4" fill="${it.color}" stroke="${t.panel}" stroke-width="1.5"/>`);
+      if (it.cover) {
+        const id = `dv${sfx}${clipSeq++}`;
+        q.push(`<clipPath id="${id}"><rect x="${r1(bx)}" y="${r1(by)}" width="22" height="16" rx="4"/></clipPath><image href="${esc(imgSrc(it.cover.thumb))}" x="${r1(bx)}" y="${r1(by)}" width="22" height="16" preserveAspectRatio="xMidYMid slice" clip-path="url(#${id})" pointer-events="none"/>`);
+      }
+      q.push(`<rect x="${r1(bx)}" y="${r1(by)}" width="22" height="16" rx="4" fill="#000" fill-opacity="0.28" pointer-events="none"/><path d="M${r1(bx + 8.6)} ${r1(by + 4.3)}v7.4l6-3.7z" fill="#fff" pointer-events="none"/>`);
+    } else if (it.kind === 'sq' || it.kind === 'thumb') {
+      const s = it.half * 2;
+      const rx = Math.max(1, Math.round(s * 0.18));
+      if (sel) q.push(`<rect x="${r1(x - it.half - 4)}" y="${r1(cy - it.half - 4)}" width="${r1(s + 8)}" height="${r1(s + 8)}" rx="${rx + 3}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
+      q.push(`<rect class="shape" x="${r1(x - it.half)}" y="${r1(cy - it.half)}" width="${r1(s)}" height="${r1(s)}" rx="${rx}" fill="${busy}"${it.kind === 'thumb' ? ` stroke="${t.panel}" stroke-width="1.5"` : ''}/>`);
+      if (it.kind === 'thumb') q.push(imageMarkup(imgSrc(it.cover.thumb), x - it.half, cy - it.half, s, rx, sfx));
+      if (it.num) {
+        const bw = dlBadgeW(it.c.n);
+        const bxc = x + it.half - 2;
+        const byc = cy - it.half + 1;
+        q.push(`<g pointer-events="none"><rect x="${r1(bxc - bw)}" y="${r1(byc - 8.5)}" width="${r1(bw * 2)}" height="17" rx="8.5" fill="${dlBusy(it.color, t)}" stroke="${t.panel}" stroke-width="1.5"/><text x="${r1(bxc)}" y="${r1(byc + 4.5)}" font-size="13" font-weight="700" fill="${inkOn(dlBusy(it.color, t))}" text-anchor="middle">${it.c.n}</text></g>`);
+      }
+    } else {
+      const r = it.half;
+      if (sel) q.push(`<circle cx="${r1(x)}" cy="${cy}" r="${r1(r + 4)}" fill="none" stroke="${t.text}" stroke-width="2"/>`);
+      const ring = it.tier === 3 ? ` stroke="${t.panel}" stroke-width="${it.num ? 2 : 1.5}"` : '';
+      q.push(`<circle class="${top ? '' : 'shape'}" cx="${r1(x)}" cy="${cy}" r="${r1(r)}" fill="${busy}"${ring}/>`);
+      if (it.num) q.push(`<text x="${r1(x)}" y="${r1(cy + 4.6)}" font-size="13" font-weight="700" fill="${inkOn(busy)}" text-anchor="middle" pointer-events="none">${it.c.n}</text>`);
+    }
+    if (it.code && it.half >= 3) {
+      const br = clamp(it.half * 0.5, 2.8, 4.5);
+      q.push(badgeMarkup(x + it.half * 0.8, cy - it.half * 0.8, br, it.code, t));
+    }
+    return q.join('');
+  }
+
+  // A day on a day layer as a memory: the same data-ev group, keyboard focus, selection and fading
+  // as any memory, with its day and counts for the tooltip.
+  function dayItemMarkup(ln, it, sel, cls, t, imgSrc, sfx, snapshot) {
+    const ev = it.ev;
+    const shape = dayShape(ln, it, sel, t, imgSrc, sfx, false);
+    if (it.ghost) return `<g opacity="0.3" pointer-events="none">${shape}</g>`;
+    const half = it.period ? 0 : Math.max(it.half + 2, ln.dl.ppd / 2);
+    const h0 = it.period ? it.x0 - 3 : it.x - half;
+    const h1 = it.period ? Math.max(it.x1, it.x0 + 3) + 3 : it.x + half;
+    const own = !it.period && !isSheetDay(ev); // a memory you added to this layer yourself keeps its name
+    const what = it.period ? '' : own ? `${ev.title || 'Untitled'} · ${whenText(ev)}` : `${shortDay(ev.start)} · ${dayWhat(it.c, ln.dl.photos)}`;
+    const kb = !snapshot && cls === 'ev' ? ` tabindex="0" role="button" aria-label="${esc(it.period ? `${ev.title || 'Untitled'}, ${whenText(ev)}, ${ln.layer.name} layer` : own ? `${ev.title || 'Untitled'}, ${whenText(ev)}, ${ln.layer.name} layer` : `${longDay(ev.start)}, ${dayWhat(it.c, ln.dl.photos)}, ${ln.layer.name} layer`)}"` : '';
+    return (
+      `<g class="${cls}${!snapshot && S.flash && S.flash.has(ev.id) ? ' flash' : ''}" data-ev="${ev.id}"${kb}${what ? ` data-tip="${esc(what)}"` : ''}${it.dim ? ' opacity="0.16"' : ''}>` +
+      `<rect x="${r1(h0)}" y="${ln.y + (it.period ? DL_H - 16 : 4)}" width="${r1(h1 - h0)}" height="${it.period ? 14 : DL_H - 8}" fill="transparent"/>` +
+      shape +
+      '</g>'
+    );
+  }
+
   function computeLayout(range, width, opts = {}) {
     const g = opts.g || gutterFor(width);
     const plotW = Math.max(40, width - g);
@@ -1706,6 +2070,9 @@
     let y = 0;
     const laneFor = (layer, idx, y, sizeOver) => {
       const folded = !!layer.folded;
+      // Mostly imported days: one row of beads or month columns (a folded one stays folded).
+      const dl = !folded && dayLayerOf(layer);
+      if (dl) return dayLane(layer, idx, y, dl, { xOf, range, span, plotW, D, dimOk: !opts.noDim });
       const M = folded ? FOLD_M : metrics(sizeOver || layer.size || SIZE_DEFAULT);
       const evs = S.data.events.filter((e) => e.layerId === layer.id && e.start);
       const items = (D ? evs.filter((e) => e.id !== D.id) : evs).map((ev) => layoutItem(ev, M, xOf, !opts.noDim));
@@ -1771,7 +2138,7 @@
     });
     // Spare height under the layers goes to the layers still on their default size (up to twice as tall).
     if (opts.fillH && y < opts.fillH - 1) {
-      const onDefault = (ln) => !ln.folded && (!ln.layer.size || ln.layer.size === SIZE_DEFAULT);
+      const onDefault = (ln) => !ln.folded && !ln.dl && (!ln.layer.size || ln.layer.size === SIZE_DEFAULT);
       const grow = lanes.filter((ln) => onDefault(ln) && ln.count); // empty layers stay compact
       const rowsToGrow = grow.reduce((n, ln) => n + ln.rows, 0);
       if (rowsToGrow) {
@@ -1787,7 +2154,10 @@
         }
       }
     }
-    return { range, width, g, plotW, span, xOf, step, ticks, lanes, height: y, ch: layoutChapters(xOf) };
+    // The Facebook import's preview layers (opts.preview) go under the real ones; previewMarkup draws them.
+    const preview = opts.preview ? { ...opts.preview, y } : null;
+    if (preview) y += preview.h;
+    return { range, width, g, plotW, span, xOf, step, ticks, lanes, height: y, ch: layoutChapters(xOf), preview };
   }
 
   // Chapters that overlap in time (a "University" inside "Canada") get their own rows in the strip.
@@ -2168,7 +2538,9 @@
 
     // Memories.
     p.push(`<g clip-path="url(#${cid})">`);
+    for (const ln of L.lanes) if (ln.dl) p.push(dayLaneMarkup(ln, L, t, snapshot));
     const itemMarkup = (ln, it, sel, cls) => {
+      if (ln.dl) return dayItemMarkup(ln, it, sel, cls, t, imgSrc, sfx, snapshot);
       const M = ln.M;
       const ev = it.ev;
       const cy = ln.y + LANE_PAD + it.row * ln.stride + M.rowH / 2;
@@ -2212,6 +2584,13 @@
           continue;
         }
         p.push(itemMarkup(ln, it, !snapshot && (S.sel === it.ev.id || S.multi.has(it.ev.id)), 'ev'));
+      }
+    }
+    // A busy day's number stays on top of the days around it.
+    for (const ln of L.lanes) {
+      if (!ln.dl) continue;
+      for (const it of ln.items) {
+        if (it.num && !it.ghost && visible(it)) p.push(`<g class="dl-top" pointer-events="none"${it.dim ? ' opacity="0.16"' : ''}>${dayShape(ln, it, !snapshot && (S.sel === it.ev.id || S.multi.has(it.ev.id)), t, imgSrc, sfx, true)}</g>`);
       }
     }
     // The memory you're dragging, on top of everything else.
@@ -2278,7 +2657,7 @@
     if (!snapshot) {
       // Drag handles on the bottom edge of each layer name.
       for (const ln of L.lanes) {
-        if (ln.folded) continue;
+        if (ln.folded || ln.dl) continue; // a day layer has one fixed height
         const yb = ln.y + ln.h;
         const gx = g / 2;
         p.push(`<g class="lane-resize" data-resize="${ln.layer.id}"><title>Drag up or down to resize this layer</title>` +
@@ -2287,6 +2666,7 @@
       }
       p.push(`<line id="cursorLine" x1="-9" x2="-9" y1="0" y2="${H}" stroke="${t.accent}" stroke-width="1" opacity="0.5" pointer-events="none" visibility="hidden"/>`);
       p.push(`<g id="laneTag" visibility="hidden" pointer-events="none"><rect height="22" rx="7" fill="${t.panel}" stroke="${t.accent}" stroke-width="1.2"/><text font-size="12" font-weight="600" fill="${t.text}"></text></g>`);
+      if (L.preview) p.push(previewMarkup(L, t));
     }
     return p.join('');
   }
@@ -2313,8 +2693,28 @@
       if (x1 > x0) p.push(`<rect x="${r1(x0)}" y="0" width="${r1(x1 - x0)}" height="${OV_H}" fill="${c.color}" opacity="0.13"/>`);
     }
     const byLayer = new Map(layers.map((l, i) => [l.id, i]));
+    // A day layer is a column per month, scaled to its busiest month.
+    const info = dayInfo();
+    const dayRow = new Set();
+    layers.forEach((l, i) => {
+      const d = info.get(l.id);
+      if (!d || !d.day || !d.maxBin) return;
+      dayRow.add(l.id);
+      const yb = top + i * rh + Math.max(1.5, rh - 1.5);
+      const hh = Math.max(1.5, rh - 1.5);
+      for (const [k, b] of d.bins) {
+        const x0 = xOf(Date.UTC(Math.floor(k / 12), k % 12, 1));
+        const x1 = xOf(Date.UTC(Math.floor(k / 12), (k % 12) + 1, 1));
+        const h = Math.max(1, (b.n / d.maxBin) * hh);
+        p.push(`<rect x="${r1(x0)}" y="${r1(yb - h)}" width="${r1(Math.max(1, x1 - x0 - 0.3))}" height="${r1(h)}" fill="${l.color}"/>`);
+      }
+      for (const ev of d.periods) {
+        const ex = extent(ev);
+        p.push(`<rect x="${r1(xOf(ex.a))}" y="${r1(yb - 1.5)}" width="${r1(Math.max(1.5, xOf(ex.b) - xOf(ex.a)))}" height="1.5" fill="${evColor(ev)}"/>`);
+      }
+    });
     for (const ev of S.data.events) {
-      if (!ev.start || !byLayer.has(ev.layerId)) continue;
+      if (!ev.start || !byLayer.has(ev.layerId) || dayRow.has(ev.layerId)) continue;
       const y = r1(top + byLayer.get(ev.layerId) * rh);
       const h = r1(Math.max(1.5, rh - 1.5));
       const ex = extent(ev);
@@ -2399,9 +2799,12 @@
     const t = themeColors();
     const addRow = $('#addLayerRow');
     const fillH = lanesWrap.clientHeight - (addRow && !addRow.hidden ? addRow.offsetHeight + 28 : 0);
-    const L = computeLayout(S.view, W, { fillH });
+    const pv = importPreview();
+    const L = computeLayout(S.view, W, { fillH: fillH - (pv ? pv.h : 0), preview: pv });
     S.layout = L;
     const focusedEv = lanesSvg.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.ev : null;
+    const focusedMonth = !focusedEv && lanesSvg.contains(document.activeElement) && document.activeElement.dataset && document.activeElement.dataset.dlm ? `[data-dl="${CSS.escape(document.activeElement.dataset.dl)}"][data-dlm="${document.activeElement.dataset.dlm}"]` : null;
+    const focusedEdge = !focusedEv && lanesSvg.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.fbiEdge : null;
     setSvg(axisSvg, W, AXIS_H, axisMarkup(L, t, false));
     setSvg(chaptersSvg, W, L.ch.h, chaptersMarkup(L, t, false));
     const top = lanesWrap.scrollTop;
@@ -2410,6 +2813,14 @@
     if (!L.culled) lanesBand = null; // everything is drawn: scrolling needs no redraw
     if (focusedEv) {
       const again = lanesSvg.querySelector(`[data-ev="${CSS.escape(focusedEv)}"]`);
+      if (again) again.focus({ preventScroll: true });
+    }
+    if (focusedMonth) {
+      const again = lanesSvg.querySelector(focusedMonth); // a month column on a day layer keeps the keyboard
+      if (again) again.focus({ preventScroll: true });
+    }
+    if (focusedEdge) {
+      const again = lanesSvg.querySelector(`[data-fbi-edge="${focusedEdge}"]`);
       if (again) again.focus({ preventScroll: true });
     }
     const ov = overviewMarkup(L, t);
@@ -2438,6 +2849,7 @@
     renderHeader();
     if (!searchResults.hidden) renderSearchResults();
     refreshDaySheet();
+    fbiDataChanged();
     requestRender();
   }
 
@@ -6454,6 +6866,12 @@
     return { clientX: r.left + Math.min(r.width, 40), clientY: r.bottom };
   };
   lanesSvg.addEventListener('keydown', (e) => {
+    const monEl = e.target.closest && e.target.closest('[data-dlm]');
+    if (monEl && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      zoomToMonth(+monEl.dataset.dlm);
+      return;
+    }
     const evEl = e.target.closest && e.target.closest('[data-ev]');
     if (!evEl) return;
     if (e.key === 'Enter' || e.key === ' ') {
@@ -8155,6 +8573,7 @@
         <li><b>Click anywhere on a layer</b> to add a memory at that point in time. Everything you type is saved as you go — there’s no Save button to forget.</li>
         <li><b>Can’t remember when?</b> Leave the year empty and the memory waits in <b>Unplaced</b>. Only know the year? That’s enough — month and day are optional.</li>
         <li><b>Photos:</b> drop a whole batch on the timeline (or ⋯ → Add photos) and each lands on the day it was taken — with its place, if your phone recorded it. Photos taken close together become one memory.</li>
+        <li><b>Facebook:</b> ⋯ → Import from Facebook brings the posts, photos and videos in your Facebook backup onto two new layers. You see where they’ll land on the timeline before anything is added.</li>
         <li><b>Chapters</b> are the big stretches of your life (“University”, “Canada”). Add them in the strip under the dates, or right-click the timeline; click one to zoom to it.</li>
         <li><b>People and tags:</b> add them in a memory’s form. Click a person or a tag (on a memory or in the bar under the timeline) to light up everything with them.</li>
         <li><b>Places:</b> give a memory a town or country, or pick a spot on the map. <b>⋯ → Your map</b> shows everywhere your life has been — it works without the internet.</li>
@@ -8846,7 +9265,7 @@
   }
   function laneAtY(py) {
     const lanes = S.layout.lanes;
-    if (!lanes.length) return null;
+    if (!lanes.length || (S.layout.preview && py >= S.layout.preview.y)) return null; // the import's preview layers
     return lanes.find((ln) => py < ln.y + ln.h) || lanes[lanes.length - 1];
   }
 
@@ -9204,6 +9623,12 @@
       openEventCard(id, at);
       return;
     }
+    const monEl = target.closest('[data-dlm]');
+    if (monEl && !S.multi.size && !d.popWasOpen) {
+      hideTooltip();
+      zoomToMonth(+monEl.dataset.dlm); // a month column on a day layer
+      return;
+    }
     if (S.multi.size) {
       setMulti([]); // clicking an empty spot clears the selection first
       return;
@@ -9260,11 +9685,15 @@
     S.cursorX = localX(e);
     S.cursorY = e.clientY - lanesSvg.getBoundingClientRect().top;
     const evEl = e.target.closest && e.target.closest('[data-ev]');
-    S.cursorOnEv = !!evEl || !!(e.target.closest && e.target.closest('.lane-resize, .lane-label'));
+    const monEl = !evEl && e.target.closest && e.target.closest('[data-dlm]'); // a month on a day layer
+    S.cursorOnEv = !!evEl || !!monEl || !!(e.target.closest && e.target.closest('.lane-resize, .lane-label'));
     updateCursor();
     const edge = evEl && e.target.closest('[data-edge]');
-    if (!evEl || !pop.hidden) hideTooltip();
+    if (monEl && pop.hidden) tipText(monEl.dataset.tip, e);
+    else if (!evEl || !pop.hidden) hideTooltip();
     else if (edge) tipText(`↔ Drag to change when it ${edge.dataset.edge === 'start' ? 'started' : 'ended'}`, e);
+    // A day on a day layer: its day and what it holds.
+    else if (evEl.dataset.tip) tipText(evEl.dataset.tip, e);
     // The tooltip only helps when the timeline cuts or hides the memory's name or dates.
     else if (evEl.dataset.full) hideTooltip();
     else showTooltip(evEl.dataset.ev, e);
@@ -9366,6 +9795,12 @@
       }
       if (!menu.hidden) {
         menu.hidden = true;
+        return;
+      }
+      // Esc closes the import only from the drawer or a From/To edge; elsewhere it clears a search, selection or filter.
+      const fbiAe = document.activeElement;
+      if (FB.open && (fbiEl.contains(fbiAe) || !!(fbiAe && fbiAe.closest && fbiAe.closest('[data-fbi-edge]')))) {
+        fbiEscape();
         return;
       }
       // A search goes first (even with the box closed and unfocused), then the picked memories, then a filter.
@@ -9495,6 +9930,7 @@
     else if (act === 'tour') tourStart();
     else if (act === 'about') openAbout();
     else if (act === 'photos') $('#photoImportFile').click();
+    else if (act === 'facebook') openFbImport();
     else if (act === 'stats') openStats();
     else if (act === 'map') openMap({});
   });
@@ -9532,7 +9968,7 @@
   // the last change is on disk. Returns false when it couldn't be saved.
   window.__lifelinePrepareToClose = async () => {
     if (S.importing) {
-      toast('Your photos are still being added. Close LifeLine again to stop and quit anyway.');
+      toast(importState.running ? 'Your Facebook posts are still being imported. Close LifeLine again to stop and quit anyway.' : 'Your photos are still being added. Close LifeLine again to stop and quit anyway.');
       return false;
     }
     if (S.popOnClose) closePopover();
@@ -9549,7 +9985,7 @@
 
   window.addEventListener('beforeunload', (e) => {
     if (S.popOnClose) closePopover(); // save a form that's still open
-    if (Store.dirty || Store.saving) {
+    if (Store.dirty || Store.saving || S.importing) {
       Store.flush();
       e.preventDefault();
       e.returnValue = '';
@@ -10027,8 +10463,12 @@
       res.posts.already = planned.already;
       res.posts.removed = planned.removed; // deleted by you: not brought back
       res.photos.removed = planned.mediaRemoved;
+      res.photos.failedBefore = planned.mediaFailed; // couldn't come in last time: not tried again
       if (o.dryRun) {
         res.ok = true;
+        // For the import screen's preview: what was chosen and what would come in (not enumerable, so
+        // a test that reads the result as JSON never carries it).
+        Object.defineProperty(res, 'dry', { value: { filtered, planned } });
         return stop('');
       }
       if (dataBytes() + planned.json > 0.8 * L.MAX_JSON) return stop('too-big');
@@ -10047,7 +10487,7 @@
       const host = { uploadPhoto, putPhoto, head: havePhoto };
       const copied = await L.copy(source, planned, { ...opts, onProgress: progress }, host);
       lap('media', t);
-      res.photos = { ...copied.photos, removed: planned.mediaRemoved };
+      res.photos = { ...copied.photos, removed: planned.mediaRemoved, failedBefore: planned.mediaFailed };
       res.videos = copied.videos;
       const failures = [['photos-failed', copied.photos.failed], ['videos-failed', copied.videos.failed], ['videos-unplayable', copied.videos.unplayable], ['videos-too-big', copied.videos.tooBig]];
       for (const [code, n] of failures) if (n) res.problems.push({ code, n });
@@ -10075,10 +10515,20 @@
       res.posts.byCategory = made.byCategory;
       if (made.dayFull) res.problems.push({ code: 'day-full', n: made.dayFull });
       lap('build', t);
-      if (made.days) {
+      // Files that can never come in are remembered (in the same Undo step), so a later import doesn't
+      // offer them again; it counts them as couldn't be read before.
+      const never = [...new Set((copied.never || []).filter((k) => typeof k === 'string' && k))];
+      if (never.length) {
+        const r = S.data.removedImports || {};
+        S.data.removedImports = { posts: [], media: [], postMedia: [], ...r, failed: [...new Set([...(r.failed || []), ...never])].slice(-REMOVED_MAX) };
+      }
+      if (made.days || never.length) {
         t = performance.now();
         progress({ phase: 'save', done: 0, total: 1 });
-        commit(`Import ${plural(made.days, 'day', 'days')} from Facebook`); // one Undo step, one save, one draw
+        if (made.days) {
+          commit(`Import ${plural(made.days, 'day', 'days')} from Facebook`); // one Undo step, one save, one draw
+          res.histStep = Hist.past[Hist.past.length - 1] || null; // this import's own step, for the screen's Undo
+        } else commit('Note Facebook files that couldn’t be imported'); // not the screen's Undo: nothing was added
         const saved = await settleSave();
         lap('save', t);
         // The memories stay in the timeline (Undo takes them away), and saving goes on trying.
@@ -10125,6 +10575,910 @@
       if (importCtl) importCtl.abort();
     },
     state: () => ({ running: importState.running, phase: importState.phase, done: importState.done, total: importState.total }),
+  };
+
+  // ═══════════════════════════════════════════════════════════ Facebook import screen
+  // ⋯ → Import from Facebook…: a drawer docked under the timeline (#fbDrawer) in four steps. Backup: pick
+  // or drop the unzipped folder, read once. Choose: kinds, months and videos; every change is a dry run of
+  // runImport on the records already read, and the numbers and the two preview layers on the timeline
+  // (previewMarkup, drawn under the real layers through computeLayout's opts.preview) are redrawn in the
+  // same frame. Import: one bar and Cancel. Done: what happened, Show me, and Undo while the import is
+  // still the latest change. Nothing on the timeline changes before Import.
+  const fbiEl = $('#fbDrawer');
+  const FB = { open: false, step: 'backup', state: '', seq: 0 };
+  const fnum = (n) => Math.round(Number(n) || 0).toLocaleString('en-GB');
+  const fpl = (n, one, many) => `${fnum(n)} ${n === 1 ? one : many}`;
+  // Months are counted as year * 12 + month (0–11).
+  const monthKey = (day) => {
+    const m = /^(\d{4})-(\d\d)/.exec(String(day || ''));
+    return m ? +m[1] * 12 + +m[2] - 1 : null;
+  };
+  const monthMs = (k) => Date.UTC(Math.floor(k / 12), k % 12, 1);
+  const monthShort = (k) => `${MONTHS[k % 12]} ${Math.floor(k / 12)}`;
+  const monthLong = (k) => `${MONTHS_LONG[k % 12]} ${Math.floor(k / 12)}`;
+  const monthArg = (k) => `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`;
+  function fbiSize(b) {
+    const GB = 1024 ** 3;
+    const MB = 1024 ** 2;
+    if (b >= GB) return `${b >= 100 * GB ? fnum(b / GB) : (b / GB).toFixed(1)} GB`;
+    if (b >= MB) return `${fnum(b / MB)} MB`;
+    return b > 0 ? 'under 1 MB' : '0 MB';
+  }
+  // A long folder name, cut in the middle so its start and end stay readable.
+  const midCut = (s, max) => (s.length <= max ? s : `${s.slice(0, Math.ceil((max - 1) / 2))}…${s.slice(s.length - Math.floor((max - 1) / 2))}`);
+  const andList = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+
+  const FBI_TICK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3 4.9 8.7 9.7 3.5"/></svg>';
+  const FBI_NOTE = '<div class="fbi-note"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="2"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></svg>Messages, work, schools, cities and relationships are never imported. Nothing leaves this computer.</div>';
+  const FBI_STEPS = [['backup', 'Backup'], ['choose', 'Choose'], ['import', 'Import'], ['done', 'Done']];
+  // Problems with the backup (step 1), each with "Choose another folder".
+  const FBI_READ_ERRORS = {
+    'no-backup': ['This folder isn’t a Facebook backup', 'Choose the folder you unzipped from Facebook. Inside it is a folder called <b>your_activity_across_facebook</b> or <b>posts</b>.'],
+    unreadable: ['Some pages in this backup can’t be read', 'The backup may have been cut short while it downloaded or unzipped. Download it again from Facebook, unzip it, then choose the new folder.'],
+    dates: ['LifeLine can’t tell the dates in this backup', 'Too many posts have dates LifeLine can’t read, so it won’t bring in only half of them. Download the backup again with Facebook set to English, then choose it here.'],
+    nothing: ['There’s nothing to bring in from this backup', 'LifeLine read it but found no posts, photos or videos with a date. Check that you chose the right folder.'],
+    'needs-server': ['Facebook import works in the LifeLine app', 'This is LifeLine in a web browser, which can’t keep your photos and videos. Open the LifeLine app on your computer and import from there.'],
+  };
+  // Problems while importing (step 3). [title, words, what the timeline holds now]
+  const FBI_RUN_ERRORS = {
+    'disk-full': ['Your disk is full.', 'Free some space, then import again. Nothing was added.'],
+    'server-gone': ['LifeLine stopped answering.', 'The part of LifeLine that keeps your files stopped while copying them. Nothing was added. Close LifeLine, open it again, then import again.'],
+    moving: ['Your memories folder is being moved.', 'Import again once the move has finished. Nothing was added.'],
+    'too-big': ['That’s more memories than one timeline file can hold.', 'Choose fewer kinds or fewer months, then import again. Nothing was added.'],
+    'not-saved': ['Your posts are on your timeline, but they aren’t saved yet.', 'LifeLine keeps trying to save them. Keep it open until the top bar says Saved.'],
+    busy: ['Another import is still running.', 'Wait until it has finished, then import again. Nothing was added.'],
+    failed: ['Something went wrong.', 'Nothing was added. Close this and try again.'],
+  };
+
+  function fbiStepsHtml() {
+    const at = FBI_STEPS.findIndex(([k]) => k === FB.step);
+    return `<ol class="fbi-steps" aria-label="Steps">${FBI_STEPS.map(([k, label], i) => {
+      const cls = i < at ? 'done' : i === at ? 'now' : '';
+      const mark = i < at ? FBI_TICK : i + 1;
+      const link = i < FBI_STEPS.length - 1 ? `<li class="fbi-link${i < at ? ' done' : ''}" aria-hidden="true"></li>` : '';
+      return `<li class="fbi-step ${cls}"${i === at ? ' aria-current="step"' : ''}><i aria-hidden="true">${mark}</i>${label}${i < at ? '<span class="sr-only">, done</span>' : ''}</li>${link}`;
+    }).join('')}</ol>`;
+  }
+  const fbiNameHtml = () => `<code class="fbi-code" title="${esc(FB.path || FB.name)}">${esc(midCut(FB.name || 'folder', 34))}</code>`;
+  function fbiSubHtml() {
+    if (!FB.sum) return FB.state === 'reading' && FB.name ? `Reading ${fbiNameHtml()}…` : 'Bring your posts, photos and videos onto your timeline. Nothing leaves this computer.';
+    const s = FB.sum;
+    const posts = s.posts.total - s.posts.empty;
+    const secs = FB.secs < 0.1 ? 'under a second' : `${FB.secs < 10 ? FB.secs.toFixed(1) : fnum(FB.secs)} seconds`;
+    let t = `Read ${fbiNameHtml()} in ${secs}: <b>${fpl(posts, 'post', 'posts')}</b>`;
+    if (posts && FB.pFirst != null) t += ` from <b>${monthLong(FB.pFirst)}</b> to <b>${monthLong(FB.pLast)}</b>, on <b>${fpl(s.posts.days, 'day', 'days')}</b>`;
+    const m = [s.media.photos.n ? `<b>${fpl(s.media.photos.n, 'photo', 'photos')}</b>` : '', s.media.videos.n ? `<b>${fpl(s.media.videos.n, 'video', 'videos')}</b>` : ''].filter(Boolean);
+    if (m.length) t += `, with ${andList(m)} (${fbiSize(s.media.photos.bytes + s.media.videos.bytes)})`;
+    return `${t}.`;
+  }
+  function fbiDraw() {
+    const body = FB.step === 'choose' ? fbiChooseHtml() : FB.step === 'import' ? fbiImportHtml() : FB.step === 'done' ? fbiDoneHtml() : fbiBackupHtml();
+    fbiEl.innerHTML = `<div class="fbi-grab" aria-hidden="true"></div>
+      <div class="fbi-head"><div class="fbi-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M2.8 6.2a1.5 1.5 0 0 1 1.5-1.5h3.4l1.6 1.8h6.4a1.5 1.5 0 0 1 1.5 1.5v6.8a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M10 9v4.4M8 11.4l2 2 2-2"/></svg></div>
+        <div class="fbi-titles"><h2 class="fbi-title" id="fbiTitle">Bring in your Facebook posts</h2><div class="fbi-sub" id="fbiSub">${fbiSubHtml()}</div></div>${fbiStepsHtml()}</div>
+      <div class="fbi-body">${body.main}</div>
+      <div class="fbi-foot">${body.foot}</div>`;
+    const sub = $('#fbiSub', fbiEl);
+    sub.title = sub.textContent;
+    if (FB.step === 'choose') fbiFill();
+  }
+  // Puts the keyboard on the step's main button.
+  function fbiFocus() {
+    const b = $('.fbi-foot .btn.primary:not(:disabled)', fbiEl) || $('.fbi-body .btn.primary', fbiEl) || $('.fbi-foot .btn:not(:disabled)', fbiEl);
+    if (b) b.focus({ preventScroll: true });
+  }
+
+  // ── step 1: the backup
+  function fbiBackupHtml() {
+    const foot = `${FBI_NOTE}<span class="sp"></span>`;
+    if (FB.state === 'reading') {
+      return {
+        main: `<div class="fbi-pane one"><div><p class="fbi-msg">Reading your backup…</p><p class="fbi-text" id="fbiReadText">${fbiReadText()}</p>
+          <div class="fbi-progress" role="progressbar" aria-label="Reading your backup" aria-valuemin="0" aria-valuemax="100"><b id="fbiReadBar"></b></div></div></div>`,
+        foot: `${foot}<button type="button" class="btn" data-fbi="cancel-read">Cancel</button>`,
+      };
+    }
+    const how = `<div><h3>How to get your backup</h3><ol class="fbi-how">
+      <li>On Facebook, open <b>Settings</b>, then <b>Download your information</b>.</li>
+      <li>Choose <b>Download or transfer information</b>, then your posts, photos and videos.</li>
+      <li>Pick <b>HTML</b> as the format and <b>All time</b> as the dates. Facebook tells you when the file is ready.</li>
+      <li>Download it and <b>unzip</b> it, then choose that folder here.</li></ol></div>`;
+    const err = FBI_READ_ERRORS[FB.state];
+    let pick;
+    if (FB.state === 'needs-server') pick = `<div class="fbi-pick" role="alert"><p class="fbi-msg">${err[0]}</p><p>${err[1]}</p></div>`;
+    else if (err) {
+      pick = `<div class="fbi-pick" role="alert"><p class="fbi-msg bad">${err[0]}</p><p>${err[1]}</p>${FB.name ? `<p>Folder: ${fbiNameHtml()}</p>` : ''}
+        <button type="button" class="btn primary" data-fbi="choose">Choose another folder</button></div>`;
+    } else {
+      pick = `<div class="fbi-pick"><p class="fbi-msg">Choose the folder you unzipped</p><p>It’s called something like <b>facebook-yourname-2025</b>. You can also drop the folder here.</p>
+        <button type="button" class="btn primary" data-fbi="choose">Choose your backup folder…</button></div>`;
+    }
+    return { main: `<div class="fbi-pane">${how}${pick}</div>`, foot: `${foot}<button type="button" class="btn" data-fbi="close">Cancel</button>` };
+  }
+  const fbiReadText = () => (FB.read.total ? `${fnum(FB.read.done)} of ${fpl(FB.read.total, 'page', 'pages')}` : 'Finding the pages in your backup…');
+  function fbiReadProgress() {
+    const t = $('#fbiReadText', fbiEl);
+    const bar = $('#fbiReadBar', fbiEl);
+    if (!t || !bar) return;
+    t.textContent = fbiReadText();
+    const pc = FB.read.total ? Math.round((FB.read.done / FB.read.total) * 100) : 0;
+    bar.style.width = `${pc}%`;
+    bar.parentElement.setAttribute('aria-valuenow', pc);
+  }
+  const fbiCanTake = () => FB.open && FB.step === 'backup' && FB.state !== 'reading' && FB.state !== 'needs-server';
+  // A picked folder (<input webkitdirectory>), or the files of a dropped one.
+  function fbiUseFiles(files) {
+    if (!fbiCanTake() || !files || !files.length) return false;
+    fbiRead(files);
+    return true;
+  }
+  async function fbiRead(files) {
+    const src = LLImport.folderSource(files);
+    const f0 = files[0];
+    const rel = String((f0 && f0.webkitRelativePath) || '');
+    // The desktop app knows where the folder is; a browser only knows its name.
+    const full = f0 && typeof f0.path === 'string' && rel && f0.path.replace(/\\/g, '/').endsWith(rel) ? f0.path.slice(0, f0.path.length - rel.length) + rel.split('/')[0] : '';
+    Object.assign(FB, { source: src, name: src.name, path: full || src.name, state: 'reading', read: { done: 0, total: 0 }, sum: null, records: null });
+    const ctl = new AbortController();
+    FB.ctl = ctl;
+    fbiDraw();
+    fbiFocus();
+    const t0 = performance.now();
+    let rec;
+    try {
+      rec = await LLFacebook.read(src, {
+        signal: ctl.signal,
+        onProgress: (p) => {
+          if (FB.ctl !== ctl) return;
+          FB.read = { done: p.done || 0, total: p.total || 0 };
+          fbiReadProgress();
+        },
+      });
+    } catch (err) {
+      rec = err && err.aborted ? null : { ok: false, problem: 'unreadable' };
+    }
+    if (FB.ctl !== ctl || !FB.open) return; // closed, or cancelled and something else started
+    FB.ctl = null;
+    if (!rec) {
+      FB.state = ''; // cancelled
+      fbiDraw();
+      fbiFocus();
+      return;
+    }
+    FB.secs = (performance.now() - t0) / 1000;
+    if (!rec.ok) {
+      FB.state = rec.problem === 'no-backup' || rec.problem === 'dates' ? rec.problem : 'unreadable';
+      fbiDraw();
+      fbiFocus();
+      return;
+    }
+    await fbiTake(rec);
+  }
+  // The backup is read: its months, kinds and totals, then the choose step.
+  async function fbiTake(rec) {
+    let k0 = Infinity;
+    let k1 = -Infinity;
+    let p0 = Infinity;
+    let p1 = -Infinity;
+    for (const p of rec.posts) {
+      const k = p && p.cat !== 'empty' ? monthKey(p.day) : null;
+      if (k == null) continue;
+      k0 = Math.min(k0, k);
+      k1 = Math.max(k1, k);
+      p0 = Math.min(p0, k);
+      p1 = Math.max(p1, k);
+    }
+    for (const m of rec.media) {
+      const k = m ? monthKey(m.day) : null;
+      if (k == null) continue;
+      k0 = Math.min(k0, k);
+      k1 = Math.max(k1, k);
+    }
+    if (k0 === Infinity) {
+      FB.state = 'nothing';
+      fbiDraw();
+      fbiFocus();
+      return;
+    }
+    const sum = LLImport.summary(rec);
+    const n = k1 - k0 + 1;
+    const perP = new Array(n).fill(0);
+    const perM = new Array(n).fill(0);
+    let vids = 0;
+    for (const p of rec.posts) if (p && p.cat !== 'empty' && monthKey(p.day) != null) perP[monthKey(p.day) - k0]++;
+    for (const m of rec.media) {
+      if (!m || monthKey(m.day) == null) continue;
+      perM[monthKey(m.day) - k0]++;
+      if (m.type === 'video') vids++;
+    }
+    let busy = null;
+    perP.forEach((v, i) => {
+      if (v && (!busy || v > busy.n)) busy = { k: k0 + i, n: v };
+    });
+    const cats = (window.LLFacebook && LLFacebook.CATEGORIES) || [];
+    const kinds = cats.filter((c) => c && c.key !== 'empty' && sum.posts.byCategory[c.key] > 0);
+    Object.assign(FB, {
+      records: rec, sum, K0: k0, K1: k1, pFirst: p0 === Infinity ? null : p0, pLast: p1 === -Infinity ? null : p1,
+      maxP: Math.max(1, ...perP), maxM: Math.max(1, ...perM), busy, hasMedia: rec.media.some((m) => m && m.day), vidsAll: vids,
+      kinds, cats: new Set(kinds.filter((c) => c.default).map((c) => c.key)), mode: 'all', from: k0, to: k1, keep: null, videos: true,
+      calc: null, free: null, allIn: false, state: '', step: 'choose', prevView: FB.prevView || { ...S.view },
+    });
+    const all = await runImport(FB.source, { records: rec, dryRun: true, categories: 'all' });
+    if (!FB.open || FB.records !== rec) return;
+    FB.allIn = !!(all.ok && all.dry && !all.dry.planned.posts.length && !all.dry.planned.media.length);
+    fetch('api/where', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((j) => {
+        if (FB.records !== rec || typeof j.free !== 'number') return;
+        FB.free = j.free;
+        if (FB.step === 'choose') fbiFill();
+      })
+      .catch(() => {});
+    fbiDraw();
+    await fbiPlan();
+    fbiFocus();
+    // The view goes to the backup's years (at least a year and a half), and the preview layers into sight.
+    const a = monthMs(k0);
+    const b = monthMs(k1 + 1);
+    const span = Math.max(b - a, 1.5 * YEAR) * 1.08;
+    const mid = (a + b) / 2;
+    const toPreview = () => {
+      if (FB.records === rec && FB.step === 'choose') lanesWrap.scrollTop = lanesWrap.scrollHeight;
+    };
+    toPreview();
+    animateTo({ start: mid - span / 2, end: mid + span / 2 }).then(() => requestAnimationFrame(toPreview));
+  }
+  async function fbiEntries(entries) {
+    const out = [];
+    const walk = async (en) => {
+      if (en.isFile) {
+        const f = await new Promise((res, rej) => en.file(res, rej));
+        Object.defineProperty(f, 'webkitRelativePath', { value: en.fullPath.replace(/^\/+/, '') });
+        out.push(f);
+      } else if (en.isDirectory) {
+        const r = en.createReader();
+        for (;;) {
+          const batch = await new Promise((res, rej) => r.readEntries(res, rej));
+          if (!batch.length) break;
+          for (const c of batch) await walk(c);
+        }
+      }
+    };
+    for (const en of entries) await walk(en);
+    return out;
+  }
+
+  // ── step 2: choose
+  function fbiOptions() {
+    const months = FB.mode === 'months';
+    return {
+      records: FB.records,
+      categories: [...FB.cats],
+      mediaLayer: FB.cats.size > 0, // nothing ticked: nothing comes in
+      videos: FB.videos,
+      from: months ? monthArg(FB.from) : '',
+      to: months ? monthArg(FB.to) : '',
+    };
+  }
+  // One dry run on the backup already read; the numbers and the preview follow in the same frame.
+  async function fbiPlan() {
+    if (!FB.records) return;
+    const seq = ++FB.seq;
+    const res = await runImport(FB.source, { ...fbiOptions(), dryRun: true });
+    if (seq !== FB.seq || !FB.open || FB.step !== 'choose') return;
+    if (!res.ok || !res.dry) return; // busy for a moment (Add photos): the last numbers stay
+    FB.calc = fbiCalc(res.dry);
+    fbiFill();
+    render();
+  }
+  // Month by month, what comes in, what is already in, and what isn't coming.
+  function fbiCalc({ filtered, planned }) {
+    const R = FB.records;
+    const gone = S.data.removedImports || {};
+    const gonePosts = new Set(Array.isArray(gone.posts) ? gone.posts : []);
+    const goneMedia = new Set([...(Array.isArray(gone.media) ? gone.media : []), ...(Array.isArray(gone.failed) ? gone.failed : [])]);
+    const n = FB.K1 - FB.K0 + 1;
+    const z = () => new Array(n).fill(0);
+    const P = { add: z(), ink: z(), grey: z() };
+    const M = { add: z(), ink: z(), grey: z() };
+    const addP = new Set(planned.posts.map((p) => p.key));
+    const inP = new Set(filtered.posts.map((p) => p.key));
+    const addM = new Set(planned.media.map((m) => m.key));
+    const inM = new Set(filtered.media.map((m) => m.key));
+    const days = new Set(planned.posts.map((p) => p.day));
+    const a = FB.mode === 'months' ? FB.from : -Infinity;
+    const b = FB.mode === 'months' ? FB.to : Infinity;
+    const kinds = {};
+    let vids = 0;
+    for (const p of R.posts) {
+      const k = p && p.cat !== 'empty' ? monthKey(p.day) : null;
+      if (k == null) continue;
+      const i = k - FB.K0;
+      if (addP.has(p.key)) P.add[i]++;
+      else if (inP.has(p.key) && !gonePosts.has(p.key)) P.ink[i]++;
+      else P.grey[i]++;
+      if (k >= a && k <= b) kinds[p.cat] = (kinds[p.cat] || 0) + 1;
+    }
+    for (const m of R.media) {
+      const k = m ? monthKey(m.day) : null;
+      if (k == null) continue;
+      const i = k - FB.K0;
+      if (addM.has(m.key)) M.add[i]++;
+      else if (inM.has(m.key) && !goneMedia.has(m.key)) M.ink[i]++;
+      else M.grey[i]++;
+      if (m.type === 'video' && k >= a && k <= b) vids++;
+    }
+    return {
+      P, M, kinds, vids, days: days.size, failed: planned.mediaFailed || 0, posts: planned.posts.length, media: planned.media.length, photos: planned.photos, videos: planned.videos,
+      bytes: planned.bytes, already: planned.already, chosen: filtered.posts.length, chosenMedia: filtered.media.length,
+    };
+  }
+  function fbiChooseHtml() {
+    const kinds = FB.kinds.map((c) => `<label class="fbi-kind" title="${esc(c.hint || '')}"><input type="checkbox" value="${esc(c.key)}"${FB.cats.has(c.key) ? ' checked' : ''}><span class="fbi-box">${FBI_TICK}</span><span class="nm">${esc(c.label)}</span><span class="tr" aria-hidden="true"><b></b></span><span class="n"></span></label>`).join('');
+    const mOpts = MONTHS_LONG.map((m, i) => `<option value="${i}">${m}</option>`).join('');
+    let yOpts = '';
+    for (let y = Math.floor(FB.K0 / 12); y <= Math.floor(FB.K1 / 12); y++) yOpts += `<option value="${y}">${y}</option>`;
+    const vid = FB.vidsAll
+      ? `<div class="fbi-sep"></div><div class="fbi-swrow"><button type="button" class="fbi-tog" id="fbiVid" data-fbi="vid" role="switch" aria-checked="${FB.videos}" aria-labelledby="fbiVidT" aria-describedby="fbiVidS"></button><div><div class="t" id="fbiVidT">Bring in videos too</div><div class="s" id="fbiVidS"></div></div></div>`
+      : '';
+    const main = `<div class="fbi-cols">
+      <div class="fbi-col"><div class="fbi-ch"><h3 id="fbiKindsH">What kinds</h3><span id="fbiKindsHead"></span></div><div role="group" aria-labelledby="fbiKindsH">${kinds}</div></div>
+      <div class="fbi-col"><div class="fbi-ch"><h3>When</h3><span>Your posts: ${monthShort(FB.K0)} – ${monthShort(FB.K1)}</span></div>
+        <div class="seg" role="radiogroup" aria-label="When"><button type="button" role="radio" data-fbi="all">All time</button><button type="button" role="radio" data-fbi="months">Choose months</button></div>
+        <div class="fbi-when">
+          <label for="fbiFromM">From</label><select class="fbi-sel edge" id="fbiFromM" aria-label="From month">${mOpts}</select><select class="fbi-sel" id="fbiFromY" aria-label="From year">${yOpts}</select>
+          <label for="fbiToM">To</label><select class="fbi-sel edge" id="fbiToM" aria-label="To month">${mOpts}</select><select class="fbi-sel" id="fbiToY" aria-label="To year">${yOpts}</select>
+        </div>
+        <div class="fbi-hint">Or drag the <span class="tk"></span>teal edges on the timeline above.</div>${vid}</div>
+      <div class="fbi-col" aria-live="polite"><div class="fbi-ch"><h3>What will be added</h3></div>
+        <div id="fbiAdd"><div class="fbi-big"><span class="num" id="fbiBigN"></span><span class="u" id="fbiBigU"></span><span class="d" id="fbiBigD"></span></div>
+          <div class="fbi-stats"><div><b id="fbiStPh"></b><span>photos</span></div><div><b id="fbiStVid"></b><span>videos</span></div><div><b id="fbiStGB"></b><span>to copy</span></div></div>
+          <div class="fbi-space" id="fbiSpace" hidden><span id="fbiSpaceT"></span><span class="ok" id="fbiSpaceOk"></span><div class="bar" aria-hidden="true"><b id="fbiSpaceB"></b></div></div>
+          <div class="fbi-already" id="fbiAlready" hidden><i aria-hidden="true"></i><span id="fbiAlreadyT"></span></div></div>
+        <div class="fbi-empty" id="fbiEmpty" hidden></div></div>
+    </div>`;
+    const foot = `${FBI_NOTE}<span class="sp"></span><button type="button" class="btn ghost" data-fbi="back">Back</button><button type="button" class="btn" data-fbi="close">Cancel</button>
+      <button type="button" class="btn primary" data-fbi="import" id="fbiGo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.8v9.4M6.2 9.6 10 13.4l3.8-3.8M4.5 16.2h11"/></svg><span id="fbiGoT">Import</span></button>`;
+    return { main, foot };
+  }
+  // Writes the latest numbers into the choose step (its controls stay, so focus never jumps).
+  function fbiFill() {
+    const c = FB.calc;
+    const q = (id) => $(`#${id}`, fbiEl);
+    if (!c || !q('fbiGo')) return;
+    const max = Math.max(1, ...FB.kinds.map((k) => c.kinds[k.key] || 0));
+    for (const row of $$('.fbi-kind', fbiEl)) {
+      const box = $('input', row);
+      const n = c.kinds[box.value] || 0;
+      box.checked = FB.cats.has(box.value);
+      $('.n', row).textContent = fnum(n);
+      $('.tr b', row).style.width = n ? `${Math.max(3, Math.round((n / max) * 100))}%` : '0';
+    }
+    q('fbiKindsHead').textContent = `${FB.cats.size} of ${FB.kinds.length} ticked · ${fpl(c.chosen, 'post', 'posts')}`;
+    for (const [act, on] of [['all', FB.mode === 'all'], ['months', FB.mode === 'months']]) {
+      const b = $(`[data-fbi="${act}"]`, fbiEl);
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    }
+    q('fbiFromM').value = String(FB.from % 12);
+    q('fbiFromY').value = String(Math.floor(FB.from / 12));
+    q('fbiToM').value = String(FB.to % 12);
+    q('fbiToY').value = String(Math.floor(FB.to / 12));
+    if (q('fbiVid')) {
+      q('fbiVid').setAttribute('aria-checked', String(FB.videos));
+      q('fbiVidS').textContent = FB.videos ? `${fpl(c.vids, 'video', 'videos')} in the months you chose.` : `${fpl(c.vids, 'video stays', 'videos stay')} in the backup. Their posts still come in.`;
+    }
+    const any = c.posts + c.media > 0;
+    q('fbiAdd').hidden = !any;
+    q('fbiEmpty').hidden = any;
+    if (any) {
+      q('fbiBigN').textContent = fnum(c.posts);
+      q('fbiBigU').textContent = c.posts === 1 ? 'post' : 'posts';
+      q('fbiBigD').innerHTML = c.posts ? `on <b>${fpl(c.days, 'day', 'days')}</b>` : '';
+      q('fbiStPh').textContent = fnum(c.photos);
+      q('fbiStVid').textContent = fnum(c.videos);
+      q('fbiStGB').textContent = fbiSize(c.bytes);
+      const sp = q('fbiSpace');
+      sp.hidden = FB.free == null;
+      if (FB.free != null) {
+        const short = c.bytes * 1.1 > FB.free;
+        sp.classList.toggle('short', short);
+        q('fbiSpaceT').textContent = short ? `Up to ${fbiSize(c.bytes)} to copy, and ${fbiSize(FB.free)} is free on this computer` : `${fbiSize(c.bytes)} of the ${fbiSize(FB.free)} free on this computer`;
+        q('fbiSpaceOk').innerHTML = short ? 'May not fit' : `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.4 5.8 10 11 4.2"/></svg>Plenty of space`;
+        q('fbiSpaceB').style.width = c.bytes ? `${Math.min(100, Math.max(1.5, (c.bytes / Math.max(1, FB.free)) * 100))}%` : '0';
+      }
+      q('fbiAlready').hidden = !c.already && !c.failed;
+      q('fbiAlreadyT').innerHTML = `${c.already ? `<b>${c.already === 1 ? '1 post is' : `${fnum(c.already)} posts are`} already on your timeline</b> from an earlier import. They stay as they are and aren’t added twice.` : ''}${c.already && c.failed ? ' ' : ''}${fbiFailedText(c)}`;
+    } else {
+      const none = c.chosen + c.chosenMedia === 0;
+      q('fbiEmpty').innerHTML = !FB.cats.size
+        ? 'Nothing to add with these choices.<small>Tick a kind of post to bring it in.</small>'
+        : none
+          ? 'Nothing to add with these choices.<small>Tick another kind, or choose more months.</small>'
+          : FB.allIn
+            ? `Everything in this backup is already on your timeline.<small>Nothing is added twice.${c.failed ? ` ${fbiFailedText(c)}` : ''}</small>`
+            : `Everything you chose is already on your timeline.<small>Nothing is added twice.${c.failed ? ` ${fbiFailedText(c)}` : ''}</small>`;
+    }
+    const go = q('fbiGo');
+    go.disabled = !any;
+    q('fbiGoT').textContent = c.posts ? `Import ${fpl(c.posts, 'post', 'posts')}` : c.media ? `Import ${fpl(c.media, 'photo or video', 'photos and videos')}` : 'Import';
+  }
+  // Files an earlier import could never bring in: left out, and said so.
+  const fbiFailedText = (c) => (c.failed ? `${fpl(c.failed, 'photo or video', 'photos and videos')} that couldn’t be read last time ${c.failed === 1 ? 'is' : 'are'} left out.` : '');
+  function fbiSetEdge(which, v) {
+    if (FB.step !== 'choose') return;
+    const from = which === 'from' ? clamp(v, FB.K0, FB.to) : FB.from;
+    const to = which === 'to' ? clamp(v, FB.from, FB.K1) : FB.to;
+    if (from === FB.from && to === FB.to && FB.mode === 'months') return;
+    Object.assign(FB, { from, to, mode: 'months', keep: null });
+    fbiPlan();
+  }
+  function fbiBack() {
+    const back = FB.prevView;
+    Object.assign(FB, { step: 'backup', state: '', records: null, sum: null, calc: null, prevView: null });
+    FB.seq++;
+    fbiDraw();
+    fbiFocus();
+    if (back) animateTo(back);
+    else requestRender();
+  }
+
+  // ── step 3: importing
+  function fbiImportHtml() {
+    const c = FB.calc || { posts: 0, media: 0 };
+    if (FB.state === 'running') {
+      const what = c.posts ? fpl(c.posts, 'post', 'posts') : fpl(c.media, 'photo or video', 'photos and videos');
+      return {
+        main: `<div class="fbi-pane one"><div><p class="fbi-msg">Importing ${what}</p>
+          <div class="fbi-progress" id="fbiBarWrap" role="progressbar" aria-label="Import progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><b id="fbiBar"></b></div>
+          <p class="fbi-phase" id="fbiPhase">Reading…</p>
+          <p class="fbi-text">You can keep using your timeline meanwhile. Nothing is added until every file is copied.</p></div></div>`,
+        foot: `${FBI_NOTE}<span class="sp"></span><button type="button" class="btn" data-fbi="stop" id="fbiStop">Cancel</button>`,
+      };
+    }
+    const err = FB.state === 'stopped' ? ['Stopped. Nothing was added to your timeline.', 'The files already copied are kept, so importing again is quicker.'] : FBI_RUN_ERRORS[FB.state] || FBI_RUN_ERRORS.failed;
+    const kept = FB.state === 'not-saved';
+    return {
+      main: `<div class="fbi-pane one"><div role="alert"><p class="fbi-msg${FB.state === 'stopped' ? '' : ' bad'}">${err[0]}</p><p class="fbi-text">${err[1]}</p></div></div>`,
+      foot: `${FBI_NOTE}<span class="sp"></span>${kept ? '' : '<button type="button" class="btn ghost" data-fbi="again">Back to your choices</button>'}<button type="button" class="btn${kept ? '' : ' primary'}" data-fbi="close">Close</button>${kept ? '<button type="button" class="btn primary" data-fbi="show">Show me</button>' : ''}`,
+    };
+  }
+  function fbiProgress(p) {
+    if (FB.step !== 'import') return;
+    let text = '';
+    let frac = 0;
+    const of = (what) => `Copying ${what} ${fnum(Math.min(p.done + 1, p.total))} of ${fnum(p.total)}`;
+    if (p.phase === 'photos' || p.phase === 'videos') {
+      if (!p.total) return; // nothing of this kind to copy
+      text = of(p.phase === 'photos' ? 'photo' : 'video');
+      frac = 0.92 * (p.bytesTotal ? p.bytesDone / p.bytesTotal : p.done / p.total);
+    } else if (p.phase === 'build') {
+      text = 'Adding to your timeline…';
+      frac = 0.95;
+    } else if (p.phase === 'save') {
+      text = 'Saving…';
+      frac = 0.98;
+    } else {
+      text = 'Reading…';
+    }
+    const t = $('#fbiPhase', fbiEl);
+    const bar = $('#fbiBar', fbiEl);
+    if (t) t.textContent = text;
+    if (bar) {
+      bar.style.width = `${Math.round(frac * 1000) / 10}%`;
+      bar.parentElement.setAttribute('aria-valuenow', Math.round(frac * 100));
+    }
+    const stop = $('#fbiStop', fbiEl);
+    if (stop && (p.phase === 'build' || p.phase === 'save')) stop.disabled = true; // too late to stop cleanly
+  }
+  async function fbiStart() {
+    const c = FB.calc;
+    if (!c || !(c.posts + c.media) || FB.step !== 'choose') return;
+    const ctl = new AbortController();
+    Object.assign(FB, { ctl, step: 'import', state: 'running', result: null, undoStep: null, ran: { days: c.days } });
+    FB.seq++;
+    fbiDraw();
+    fbiFocus();
+    let res;
+    try {
+      res = await runImport(FB.source, { ...fbiOptions(), signal: ctl.signal, onProgress: fbiProgress });
+    } catch {
+      res = null;
+    }
+    if (FB.ctl === ctl) FB.ctl = null;
+    // Only the import's own step: never a change made meanwhile (copying can take minutes).
+    FB.undoStep = (res && res.histStep) || null;
+    FB.result = res;
+    const kept = fbiEl.contains(document.activeElement); // the keyboard stays where the person is working
+    if (!res) FB.state = 'failed';
+    else if (res.cancelled) FB.state = 'stopped';
+    else if (!res.ok) FB.state = res.reason || 'failed';
+    else Object.assign(FB, { step: 'done', state: '' });
+    fbiDraw();
+    if (kept) fbiFocus();
+    requestRender();
+  }
+
+  // ── step 4: done
+  const fbiCanUndo = () => !!FB.undoStep && Hist.past[Hist.past.length - 1] === FB.undoStep;
+  function fbiDoneHtml() {
+    const r = FB.result;
+    const ph = r.photos.copied + r.photos.reused;
+    const vd = r.videos.copied + r.videos.reused;
+    const parts = [];
+    if (r.posts.added) parts.push(`${fpl(r.posts.added, 'post', 'posts')} on ${fpl(FB.ran.days, 'day', 'days')}`);
+    if (ph) parts.push(fpl(ph, 'photo', 'photos'));
+    if (vd) parts.push(fpl(vd, 'video', 'videos'));
+    const was = (n) => (n === 1 ? 'was' : 'were');
+    const lines = [];
+    const line = (n, text, cls) => n && lines.push(`<li class="${cls}">${text}</li>`);
+    line(r.posts.already, `${fnum(r.posts.already)} ${was(r.posts.already)} already on your timeline`, 'in');
+    line(r.posts.removed, `${fnum(r.posts.removed)} you deleted before ${was(r.posts.removed)} left out`, '');
+    line(r.photos.removed, `${fpl(r.photos.removed, 'picture', 'pictures')} you took off before ${was(r.photos.removed)} left out`, '');
+    line(r.photos.failed, `${fpl(r.photos.failed, 'photo', 'photos')} couldn’t be read`, 'warn');
+    line(r.videos.unplayable, `${fpl(r.videos.unplayable, 'video', 'videos')} can’t be played`, 'warn');
+    line(r.videos.failed, `${fpl(r.videos.failed, 'video', 'videos')} couldn’t be read`, 'warn');
+    line(r.videos.tooBig, `${fpl(r.videos.tooBig, 'video is', 'videos are')} too big for LifeLine (over 2 GB)`, 'warn');
+    line(r.photos.failedBefore, `${fpl(r.photos.failedBefore, 'photo or video', 'photos and videos')} that couldn’t be read last time ${r.photos.failedBefore === 1 ? 'was' : 'were'} left out`, '');
+    const head = parts.length ? `Added ${andList(parts)}.` : 'Nothing new was added.';
+    return {
+      main: `<div class="fbi-pane one"><div role="status"><p class="fbi-done-big" id="fbiDoneHead">${head}</p>${lines.length ? `<ul class="fbi-lines" id="fbiDoneLines">${lines.join('')}</ul>` : ''}</div></div>`,
+      foot: `${FBI_NOTE}<span class="sp"></span><button type="button" class="btn ghost" data-fbi="undo"${fbiCanUndo() ? '' : ' hidden'}>Undo</button><button type="button" class="btn" data-fbi="close">Close</button>${parts.length ? '<button type="button" class="btn primary" data-fbi="show">Show me</button>' : ''}`,
+    };
+  }
+  // Closes the drawer and keeps the view on what came in.
+  function fbiShowMe() {
+    const ids = new Set((FB.result && FB.result.eventIds) || []);
+    let a = Infinity;
+    let b = -Infinity;
+    for (const ev of S.data.events) {
+      if (!ids.has(ev.id) || !ev.start) continue;
+      const ex = extent(ev);
+      a = Math.min(a, ex.a);
+      b = Math.max(b, ex.b);
+    }
+    fbiClose(false);
+    if (a < b) {
+      const span = Math.max(b - a, YEAR) * 1.08;
+      const mid = (a + b) / 2;
+      animateTo({ start: mid - span / 2, end: mid + span / 2 });
+    }
+  }
+  function fbiUndo() {
+    if (!fbiCanUndo()) return;
+    undo(); // one step takes the whole import back, with its own "Undid" message and Redo
+    fbiClose(true);
+  }
+  // The timeline changed (anything, from anywhere): the choose step counts again, and Done's Undo
+  // goes once the import is no longer the latest change.
+  function fbiDataChanged() {
+    if (!FB.open) return;
+    if (FB.step === 'choose' && FB.calc) fbiPlan();
+    const u = FB.step === 'done' && $('[data-fbi="undo"]', fbiEl);
+    if (u) u.hidden = !fbiCanUndo();
+  }
+
+  // ── open, close
+  function openFbImport() {
+    if (FB.open) {
+      fbiFocus();
+      return;
+    }
+    const can = Store.mode === 'server' && window.LLFacebook && window.LLImport;
+    Object.assign(FB, { open: true, step: 'backup', state: can ? '' : 'needs-server', name: '', path: '', source: null, records: null, sum: null, calc: null, result: null, undoStep: null, prevView: null, ctl: null });
+    closePopover();
+    fbiEl.hidden = false;
+    document.body.classList.add('fbi-open');
+    fbiDraw();
+    fbiFocus();
+  }
+  function fbiClose(restore = true) {
+    if (!FB.open || (FB.step === 'import' && FB.state === 'running')) return; // an import stops with Cancel first
+    if (FB.ctl) FB.ctl.abort();
+    const back = FB.prevView;
+    FB.seq++;
+    Object.assign(FB, { open: false, ctl: null, source: null, records: null, sum: null, calc: null, result: null, undoStep: null, prevView: null });
+    const ae = document.activeElement;
+    const had = fbiEl.contains(ae) || !!(ae && ae.closest && ae.closest('[data-fbi-edge]')); // an edge on the timeline too
+    fbiEl.hidden = true;
+    fbiEl.innerHTML = '';
+    fbiEl.classList.remove('drop-on');
+    document.body.classList.remove('fbi-open');
+    if (restore && back) animateTo(back);
+    else requestRender();
+    if (had) $('#menuBtn').focus({ preventScroll: true });
+  }
+  function fbiEscape() {
+    if (FB.step === 'import' && FB.state === 'running') return; // Cancel stops it; Esc never does by accident
+    fbiClose(true);
+  }
+  const fbiToggleVideos = () => {
+    FB.videos = !FB.videos;
+    fbiPlan();
+  };
+  fbiEl.addEventListener('click', (e) => {
+    if (e.target.closest('#fbiVidT')) return fbiToggleVideos();
+    const b = e.target.closest('[data-fbi]');
+    if (!b || b.disabled) return;
+    const a = b.dataset.fbi;
+    if (a === 'choose') $('#fbFolderInput').click();
+    else if (a === 'close') fbiClose(true);
+    else if (a === 'cancel-read' || a === 'stop') {
+      if (FB.ctl) FB.ctl.abort();
+      b.disabled = true;
+    } else if (a === 'back') fbiBack();
+    else if (a === 'all' && FB.mode !== 'all') {
+      Object.assign(FB, { keep: { from: FB.from, to: FB.to }, mode: 'all', from: FB.K0, to: FB.K1 });
+      fbiPlan();
+    } else if (a === 'months' && FB.mode !== 'months') {
+      if (FB.keep) Object.assign(FB, { from: FB.keep.from, to: FB.keep.to });
+      FB.mode = 'months';
+      fbiPlan();
+    } else if (a === 'vid') fbiToggleVideos();
+    else if (a === 'import') fbiStart();
+    else if (a === 'again') {
+      Object.assign(FB, { step: 'choose', state: '' });
+      fbiDraw();
+      fbiPlan().then(fbiFocus);
+    } else if (a === 'undo') fbiUndo();
+    else if (a === 'show') fbiShowMe();
+  });
+  fbiEl.addEventListener('change', (e) => {
+    const t = e.target;
+    if (FB.step !== 'choose') return;
+    if (t.matches('.fbi-kind input')) {
+      if (t.checked) FB.cats.add(t.value);
+      else FB.cats.delete(t.value);
+      fbiPlan();
+    } else if (t.matches('select.fbi-sel')) {
+      const v = (id) => +$(id, fbiEl).value;
+      const k = t.id.startsWith('fbiFrom') ? v('#fbiFromY') * 12 + v('#fbiFromM') : v('#fbiToY') * 12 + v('#fbiToM');
+      const from = t.id.startsWith('fbiFrom') ? clamp(k, FB.K0, FB.K1) : FB.from;
+      const to = t.id.startsWith('fbiFrom') ? Math.max(FB.to, from) : clamp(k, FB.K0, FB.K1);
+      Object.assign(FB, { from: Math.min(from, to), to, mode: 'months', keep: null });
+      fbiPlan();
+    }
+  });
+  $('#fbFolderInput').addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    fbiUseFiles(files);
+  });
+  // A folder dropped on the drawer works like a picked one.
+  fbiEl.addEventListener('dragover', (e) => {
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault(); // never let a file dropped here open in the window
+    e.dataTransfer.dropEffect = fbiCanTake() ? 'copy' : 'none';
+    fbiEl.classList.toggle('drop-on', fbiCanTake());
+  });
+  fbiEl.addEventListener('dragleave', (e) => {
+    if (!fbiEl.contains(e.relatedTarget)) fbiEl.classList.remove('drop-on');
+  });
+  fbiEl.addEventListener('drop', async (e) => {
+    fbiEl.classList.remove('drop-on');
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    if (!fbiCanTake()) return;
+    const entries = Array.from(e.dataTransfer.items || []).map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+    const loose = Array.from(e.dataTransfer.files || []);
+    let files = loose;
+    if (entries.some((en) => en.isDirectory)) {
+      try {
+        files = await fbiEntries(entries);
+      } catch {
+        files = [];
+      }
+    }
+    if (!fbiUseFiles(files) && fbiCanTake()) {
+      FB.state = 'no-backup';
+      fbiDraw();
+    }
+  });
+
+  // ── the preview on the timeline
+  // Two lanes under the real layers while you choose (and while it imports): Facebook posts and photos.
+  function importPreview() {
+    if (!FB.open || !FB.calc || !(FB.step === 'choose' || (FB.step === 'import' && FB.state === 'running')) || window.innerWidth <= 720) return null;
+    const hP = 124;
+    const hM = FB.hasMedia ? 84 : 0;
+    const hK = 30;
+    return { hP, hM, hK, h: hP + hM + hK };
+  }
+  const FBI_ICONS = {
+    posts: '<path d="M4 4.5h12a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-3.6 2.8V13.5H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"/>',
+    photos: '<rect x="2.8" y="4.5" width="14.4" height="11" rx="2"/><circle cx="7.3" cy="8.4" r="1.4"/><path d="m3.5 14 4.3-3.6 3 2.4 2.4-2 3.3 2.8"/>',
+  };
+  function previewMarkup(L, t) {
+    const P = L.preview;
+    const c = FB.calc;
+    const { g, width: W, xOf } = L;
+    const yP = P.y;
+    const yM = yP + P.hP;
+    const yK = yM + P.hM;
+    const n = FB.K1 - FB.K0 + 1;
+    const xk = (k) => xOf(monthMs(k));
+    const F13 = `600 13px ${FONT}`;
+    const halo = `paint-order="stroke" stroke="${t.lane}" stroke-width="3" stroke-linejoin="round"`;
+    const q = [];
+    q.push('<defs><pattern id="fbiH" patternUnits="userSpaceOnUse" width="3.4" height="3.4" patternTransform="rotate(45)"><rect width="3.4" height="3.4" style="fill:var(--preview)" opacity="0.26"/><rect width="1.25" height="3.4" style="fill:var(--preview)"/></pattern>' +
+      '<pattern id="fbiHs" patternUnits="userSpaceOnUse" width="4" height="4" patternTransform="rotate(45)"><rect width="4" height="4" style="fill:var(--preview)" opacity="0.14"/><rect width="1.2" height="4" style="fill:var(--preview)" opacity="0.75"/></pattern>' +
+      `<pattern id="fbiShade" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(-45)"><rect width="6" height="6" fill="${t.shade}"/><rect width="1" height="6" fill="${t.shade}"/></pattern></defs>`);
+    const lanes = [['posts', 'Facebook posts', yP, P.hP, c.posts], ...(P.hM ? [['photos', 'Facebook photos', yM, P.hM, c.media]] : [])];
+    lanes.forEach(([, , y, h], i) => {
+      q.push(`<rect x="0" y="${y}" width="${W}" height="${h}" fill="${(L.lanes.length + i) % 2 ? t.laneAlt : t.lane}"/><rect x="${g}" y="${y}" width="${W - g}" height="${h}" style="fill:var(--preview)" opacity="0.035"/>`);
+    });
+    for (const tk of L.ticks) {
+      const x = Math.round(xOf(tk.t)) + 0.5;
+      if (x > g && x < W) q.push(`<line x1="${x}" x2="${x}" y1="${yP}" y2="${yK}" stroke="${tk.major ? t.gridMajor : t.grid}"/>`);
+    }
+    // The columns: one a month, as tall as its posts (or pictures). Already in at the bottom, solid; then
+    // what comes in, hatched; then what isn't coming, grey.
+    const kP = (P.hP - 38) / FB.maxP;
+    const baseP = yP + P.hP - 10;
+    const kM = (P.hM - 26) / FB.maxM;
+    const baseM = yM + P.hM - 8;
+    const ppm = xk(FB.K0 + 1) - xk(FB.K0);
+    const gap = ppm > 6 ? 1.5 : ppm > 3 ? 0.6 : 0;
+    const stack = (x, w, base, kk, ink, add, grey, pat, cap) => {
+      let y = base;
+      let out = '';
+      if (ink) {
+        const h = ink * kk;
+        y -= h;
+        out += `<rect class="fbi-c-in" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" style="fill:var(--preview-ink)"/>`;
+      }
+      if (add) {
+        const h = add * kk;
+        y -= h;
+        out += `<rect class="fbi-c-add" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="url(#${pat})"/><rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${cap}" style="fill:var(--preview-line)"/>`;
+      }
+      if (grey) {
+        const h = grey * kk;
+        y -= h;
+        out += `<rect class="fbi-c-out" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" style="fill:var(--not-coming)"/><rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="1.3" style="fill:var(--not-coming-cap)"/>`;
+      }
+      return out;
+    };
+    q.push('<g clip-path="url(#clipL)" pointer-events="none">');
+    // A few count lines on the posts lane.
+    const stepN = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].find((s) => FB.maxP / s <= 3) || 10000;
+    for (let v = stepN; v <= FB.maxP; v += stepN) {
+      const yy = r1(baseP - v * kP);
+      q.push(`<line x1="${g}" x2="${W}" y1="${yy}" y2="${yy}" stroke="${t.gridMajor}" stroke-dasharray="2 4"/><text x="${W - 6}" y="${yy + 4.5}" font-size="13" text-anchor="end" fill="${t.faint}" ${halo}>${fnum(v)}</text>`);
+    }
+    for (let i = 0; i < n; i++) {
+      const k = FB.K0 + i;
+      const x0 = xk(k);
+      const x1 = xk(k + 1);
+      if (x1 < g || x0 > W) continue;
+      const w = Math.max(0.6, x1 - x0 - gap);
+      q.push(stack(x0 + gap / 2, w, baseP, kP, c.P.ink[i], c.P.add[i], c.P.grey[i], 'fbiH', 1.6));
+      if (P.hM) q.push(stack(x0 + gap / 2, w, baseM, kM, c.M.ink[i], c.M.add[i], c.M.grey[i], 'fbiHs', 1.5));
+    }
+    q.push(`<line x1="${g}" x2="${W}" y1="${baseP + 0.5}" y2="${baseP + 0.5}" stroke="${t.gridMajor}"/>`);
+    if (P.hM) q.push(`<line x1="${g}" x2="${W}" y1="${baseM + 0.5}" y2="${baseM + 0.5}" stroke="${t.gridMajor}"/>`);
+    // The busiest month, once.
+    if (FB.busy) {
+      const x = (xk(FB.busy.k) + xk(FB.busy.k + 1)) / 2;
+      if (x > g && x < W) {
+        const top = baseP - FB.busy.n * kP;
+        const label = `${monthShort(FB.busy.k)}: ${fpl(FB.busy.n, 'post', 'posts')}`;
+        const right = x + 30 + textW(label, F13) < W - 4;
+        const ty = yP + 18;
+        q.push(`<line x1="${r1(x)}" x2="${r1(right ? x + 26 : x - 26)}" y1="${r1(top - 3)}" y2="${ty - 4}" stroke="${t.text}"/><circle cx="${r1(x)}" cy="${r1(top - 3)}" r="2" fill="${t.text}"/>` +
+          `<text x="${r1(right ? x + 30 : x - 30)}" y="${ty}" font-size="13" font-weight="600" fill="${t.text}" text-anchor="${right ? 'start' : 'end'}" ${halo}>${esc(label)}</text>`);
+      }
+    }
+    q.push('</g>');
+    // Outside the chosen months: shaded, on every layer.
+    const xf = xk(FB.from);
+    const xt = xk(FB.to + 1);
+    const sf = clamp(xf, g, W);
+    const stt = clamp(xt, g, W);
+    if (sf > g) q.push(`<rect x="${g}" y="0" width="${r1(sf - g)}" height="${yK}" fill="url(#fbiShade)" pointer-events="none"/>`);
+    if (stt < W) q.push(`<rect x="${r1(stt)}" y="0" width="${r1(W - stt)}" height="${yK}" fill="url(#fbiShade)" pointer-events="none"/>`);
+    if (stt > sf) q.push(`<rect x="${r1(sf)}" y="0" width="${r1(stt - sf)}" height="4" fill="url(#fbiH)" pointer-events="none"/>`);
+    // The layer names, with the Preview pill and how many come in.
+    lanes.forEach(([k, name, y, h, cnt], i) => {
+      const cy = y + 26;
+      q.push(`<rect x="0" y="${y}" width="${g}" height="${h}" fill="${(L.lanes.length + i) % 2 ? t.laneAlt : t.lane}"/><rect x="0" y="${y + 1}" width="4" height="${h - 1}" fill="url(#fbiH)"/>`);
+      q.push(`<g transform="translate(16 ${cy - 10})" fill="none" style="stroke:var(--preview-ink)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${FBI_ICONS[k]}</g>`);
+      q.push(`<text x="44" y="${cy + 5}" font-size="14" font-weight="600" fill="${t.text}">${esc(fit(name, g - 52, `600 14px ${FONT}`))}</text>`);
+      q.push(`<rect x="44.5" y="${cy + 14.5}" width="64" height="21" rx="10.5" fill="url(#fbiHs)" style="stroke:var(--preview-line)"/><text x="76.5" y="${cy + 29.5}" font-size="13" font-weight="700" text-anchor="middle" style="fill:var(--preview-ink)">Preview</text>`);
+      q.push(`<text x="44" y="${cy + 54}" font-size="13" fill="${t.muted}">${esc(fit(`${fnum(cnt)} to add`, g - 52, `400 13px ${FONT}`))}</text>`);
+      q.push(`<line x1="0" x2="${W}" y1="${y + h - 0.5}" y2="${y + h - 0.5}" stroke="${t.border}"/>`);
+    });
+    q.push(`<line x1="${g - 0.5}" x2="${g - 0.5}" y1="${yP}" y2="${yK}" stroke="${t.border}"/>`);
+    // The From and To edges: drag them, or focus one and use the arrow keys (a month at a time).
+    const live = FB.step === 'choose';
+    const lf = `From ${monthShort(FB.from)}`;
+    const lt = `To ${monthShort(FB.to)}`;
+    const wF = textW(lf, F13) + 18;
+    const wT = textW(lt, F13) + 18;
+    const apart = xt - xf >= wF + wT + 6;
+    const edge = (which, x, label, w, toLeft) => {
+      if (x < g - 1 || x > W + 1) return '';
+      const gy = yP + P.hP / 2 - 15;
+      const ly = yK - 26;
+      const bx = toLeft ? -w : 0;
+      const k = which === 'from' ? FB.from : FB.to;
+      const attrs = live ? ` tabindex="0" role="slider" aria-label="${which === 'from' ? 'From month' : 'To month'}" aria-valuemin="${FB.K0}" aria-valuemax="${FB.K1}" aria-valuenow="${k}" aria-valuetext="${which === 'from' ? 'From' : 'To'} ${monthLong(k)}"` : '';
+      return `<g class="fbi-edge" data-fbi-edge="${which}" transform="translate(${r1(x)} 0)"${attrs}>` +
+        `<rect x="-8" y="0" width="16" height="${yK}" fill="transparent"/>` +
+        `<line x1="0" x2="0" y1="0" y2="${yK}" style="stroke:var(--preview-line)" stroke-width="2"/>` +
+        (live ? `<rect class="ring" x="-9.5" y="${gy - 4.5}" width="19" height="39" rx="9.5" fill="none" stroke="${t.accent}" stroke-width="2"/>` +
+          `<rect class="fbi-grip" x="-5.5" y="${gy}" width="11" height="30" rx="5.5" fill="${t.panel}" style="stroke:var(--preview-line)" stroke-width="1.6"/>` +
+          `<path d="M-1.6 ${gy + 9}v12M1.6 ${gy + 9}v12" style="stroke:var(--preview-line)" stroke-width="1.2"/>` : '') +
+        `<rect x="${r1(bx)}" y="${ly}" width="${r1(w)}" height="23" rx="5" style="fill:var(--preview-ink)"/><text x="${r1(bx + 9)}" y="${ly + 16}" font-size="13" font-weight="600" fill="${t.panel}">${esc(label)}</text></g>`;
+    };
+    q.push(edge('from', xf, lf, wF, !apart));
+    q.push(edge('to', xt, lt, wT, apart));
+    // The legend line.
+    let kx = g;
+    q.push(`<rect x="0" y="${yK}" width="${W}" height="${P.hK}" style="fill:var(--panel-2)"/><line x1="0" x2="${W}" y1="${yK + 0.5}" y2="${yK + 0.5}" stroke="${t.border}"/>`);
+    const key = (fill, label, extra = '') => {
+      const lw = textW(label, `400 13px ${FONT}`);
+      if (kx + 20 + lw > W - 8) return;
+      q.push(`<rect x="${r1(kx)}" y="${yK + 9.5}" width="14" height="11" rx="2" ${fill} ${extra}/><text x="${r1(kx + 20)}" y="${yK + 19.5}" font-size="13" fill="${t.muted}">${label}</text>`);
+      kx += 20 + lw + 24;
+    };
+    key('fill="url(#fbiH)"', 'Will be added', 'style="stroke:var(--preview-line)"');
+    key('style="fill:var(--preview-ink)"', 'Already on your timeline');
+    key('style="fill:var(--not-coming);stroke:var(--not-coming-cap)"', 'Not coming: outside your months, or kinds not ticked');
+    const one = 'One column is one month';
+    if (kx + textW(one, `400 13px ${FONT}`) < W - 12) q.push(`<text x="${W - 12}" y="${yK + 19.5}" font-size="13" fill="${t.muted}" text-anchor="end">${one}</text>`);
+    return q.join('');
+  }
+  // Dragging an edge snaps to whole months.
+  lanesSvg.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest && e.target.closest('[data-fbi-edge]');
+    if (!h || e.button !== 0) return;
+    e.stopPropagation(); // not a pan of the timeline
+    e.preventDefault();
+    if (FB.step !== 'choose') return;
+    const which = h.dataset.fbiEdge;
+    h.focus({ preventScroll: true });
+    document.body.classList.add('fbi-dragging');
+    const move = (ev) => {
+      const tm = tAtX(ev.clientX - lanesSvg.getBoundingClientRect().left);
+      const d = new Date(tm);
+      const k = d.getUTCFullYear() * 12 + d.getUTCMonth();
+      const b = Math.round(k + (tm - monthMs(k)) / (monthMs(k + 1) - monthMs(k)));
+      fbiSetEdge(which, which === 'from' ? b : b - 1);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      document.body.classList.remove('fbi-dragging');
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+  lanesSvg.addEventListener('keydown', (e) => {
+    const h = e.target.closest && e.target.closest('[data-fbi-edge]');
+    if (!h || FB.step !== 'choose') return;
+    const from = h.dataset.fbiEdge === 'from';
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -12, PageUp: 12 }[e.key];
+    let v = from ? FB.from : FB.to;
+    if (step) v += step;
+    else if (e.key === 'Home') v = from ? FB.K0 : FB.from;
+    else if (e.key === 'End') v = from ? FB.to : FB.K1;
+    else return;
+    e.preventDefault();
+    e.stopPropagation(); // not a pan of the timeline
+    fbiSetEdge(from ? 'from' : 'to', v);
+  });
+  // For tests: hands the screen a folder's files, as the folder picker would, and tells where it is.
+  window.__lifelineImportScreen = {
+    files: (list) => fbiUseFiles(Array.from(list || [])),
+    state: () => ({
+      open: FB.open, step: FB.step, state: FB.state, mode: FB.mode || '', from: FB.records ? monthArg(FB.from) : '', to: FB.records ? monthArg(FB.to) : '',
+      calc: FB.calc ? { posts: FB.calc.posts, media: FB.calc.media, photos: FB.calc.photos, videos: FB.calc.videos, days: FB.calc.days, already: FB.calc.already, failed: FB.calc.failed, chosen: FB.calc.chosen } : null,
+      undo: FB.step === 'done' && fbiCanUndo(),
+      view: { ...S.view },
+    }),
   };
 
   // Tests: change the timeline, undo, redo and look at the history without clicking through the UI.

@@ -65,6 +65,20 @@ const peekCard = (id, { photos = 2, cover = false, note = null, title = null } =
 };
 const NOTE = 'We filled the garden with fairy lights and Grandma danced with every one of her grandchildren, then made a speech nobody will forget.';
 
+// ⋯ → Import from Facebook…, handed a folder as the folder picker would: the made-up Maya Okafor backup
+// (tests/fixtures, through the dev source), or a folder that isn't a backup.
+const fbScreen = (then, folder = 'backup') => async (t) => {
+  await t.ev(`(async () => { for (let i = 0; i < 20; i++) { const m = document.querySelector('#modal'); if (m && !m.hidden) { const b = [...m.querySelectorAll('button')].find((x) => /^Done$/.test(x.textContent.trim())); if (b) b.click(); return 1; } await new Promise((r) => setTimeout(r, 150)); } return 0; })()`);
+  await menu(t, 'facebook');
+  await t.ev(folder === 'backup'
+    ? `(async () => { const dev = await LLImport.devSource(); const files = []; for (const x of await dev.list()) { const f = new File([await dev.file(x.path)], x.path.split('/').pop()); Object.defineProperty(f, 'webkitRelativePath', { value: 'facebook-mayaokafor-2025/' + x.path }); files.push(f); } __lifelineImportScreen.files(files); for (let i = 0; i < 80 && !(__lifelineImportScreen.state().step === 'choose' && __lifelineImportScreen.state().calc); i++) await new Promise((r) => setTimeout(r, 100)); return 1; })()`
+    : `(() => { const f = new File(['hello'], 'list.txt'); Object.defineProperty(f, 'webkitRelativePath', { value: 'Holiday notes/list.txt' }); __lifelineImportScreen.files([f]); return 1; })()`);
+  await t.sleep(900);
+  if (then) await then(t);
+};
+// Holds every photo upload after the first three, so the import stays on "Copying photo…" for the picture.
+const slowUploads = `(() => { const f0 = window.fetch; let n = 0; window.fetch = (u, o) => (o && o.method === 'PUT' && /api\\/photos\\//.test(String(u)) ? new Promise((r) => setTimeout(r, ++n > 8 ? 60000 : 250 * n)).then(() => f0(u, o)) : f0(u, o)); return 1; })()`;
+
 module.exports = [
   { name: '01-whole-life', steps: async (t) => t.key('f') },
   { name: '02-memory-card', steps: async (t) => { await t.key('f'); await t.click(ev('e65'), { wait: 900 }); } },
@@ -116,7 +130,46 @@ module.exports = [
   }) },
   { name: '47-day-sheet-photos-form', check: true, steps: fbDay('2019-03-10', 'media', (t) => t.click('#daySheet [data-ds-edit]', { wait: 900 })) },
   { name: '48-day-sheet-edit-post-small', check: true, small: true, steps: fbDay('2019-03-02', 'posts', (t) => t.click('#daySheet [data-ds-post-edit]', { wait: 900 })) },
+  // The guided Facebook import (⋯ → Import from Facebook…), on the made-up backup.
+  { name: '49-fb-import-choose', check: true, steps: fbScreen() },
+  { name: '50-fb-import-importing', check: true, dark: true, steps: fbScreen(async (t) => { await t.ev(slowUploads); await t.click('#fbiGo', { wait: 3500 }); }) },
+  { name: '51-fb-import-done', check: true, steps: fbScreen(async (t) => { await t.click('#fbiGo'); await t.ev(`(async () => { for (let i = 0; i < 150 && __lifelineImportScreen.state().step !== 'done'; i++) await new Promise((r) => setTimeout(r, 100)); return 1; })()`); }) },
+  { name: '52-fb-import-error', check: true, dark: true, steps: fbScreen(null, 'other') },
+  // The crowded day layer: about 3,600 made-up imported days as month columns (whole life) and beads (four months).
+  { name: '60-day-layer-months', check: true, steps: dayLayer(Date.UTC(1988, 0, 1), Date.UTC(2026, 0, 1)) },
+  { name: '61-day-layer-beads', check: true, steps: dayLayer(Date.UTC(2014, 8, 1), Date.UTC(2015, 0, 1)) },
+  { name: '62-day-layer-dark', check: true, dark: true, steps: dayLayer(Date.UTC(2014, 10, 28), Date.UTC(2015, 0, 3)) },
 ];
+
+// Adds two imported layers of made-up days (tests/day-layer.cjs makeDays, with pictures drawn here),
+// then shows the stretch of time from a to z with the imported layers in view.
+function dayLayer(a, z) {
+  const { makeDays } = require('../tests/day-layer.cjs');
+  return async (t) => {
+    await t.ev(`(async () => { for (let i = 0; i < 20; i++) { const m = document.querySelector('#modal'); if (m && !m.hidden) { const b = [...m.querySelectorAll('button')].find((x) => /^Done$/.test(x.textContent.trim())); if (b) b.click(); return 1; } await new Promise((r) => setTimeout(r, 150)); } return 0; })()`);
+    await t.ev(`(async () => {
+      const scenes = [['#f6b04a', '#3b2a4f'], ['#7cc3e8', '#2f5d3a'], ['#f08a7e', '#2b2f55'], ['#c9e07a', '#40513a'], ['#e8c39e', '#5a3d2b']];
+      const stems = ['fbdlphotoa1', 'fbdlphotob2', 'fbdlphotoc3', 'fbdlphotod4', 'fbdlposter1'];
+      for (let i = 0; i < stems.length; i++) {
+        const c = new OffscreenCanvas(160, 120);
+        const g = c.getContext('2d');
+        const lg = g.createLinearGradient(0, 0, 0, 120);
+        lg.addColorStop(0, scenes[i][0]); lg.addColorStop(1, scenes[i][1]);
+        g.fillStyle = lg; g.fillRect(0, 0, 160, 120);
+        g.fillStyle = 'rgba(0,0,0,0.35)'; g.beginPath(); g.ellipse(60 + i * 12, 120, 45, 55, 0, 0, 7); g.fill();
+        const blob = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+        for (const f of [stems[i] + '.jpg', stems[i] + '.thumb.jpg']) await fetch('api/photos/' + f, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      }
+      const days = (${makeDays.toString()})({ posts: 'fbp', media: 'fbm', photo: (i) => stems[i % 4], poster: 'fbdlposter1' });
+      const L = (id, name, color, glyph) => ({ id, name, icon: '', glyph, color, kind: 'moment', places: '', size: 32, hidden: false, folded: false, locked: false });
+      __lifelineUndo.change((d) => { d.layers.push(L('fbp', 'Facebook posts', '#5468c4', ''), L('fbm', 'Facebook photos', '#1d7f97', 'camera')); d.events.push(...days); }, 'Made-up imported days');
+      return 1;
+    })()`);
+    await t.sleep(500);
+    await t.ev(`(__lifelineDayLayer.show(${a}, ${z}), document.querySelector('#lanesWrap').scrollTop = 99999, 1)`);
+    await t.sleep(500);
+  };
+}
 
 // Add memory, a title, then the keyboard moves the Layer choice two to the right (so the focus ring shows).
 async function layerForm(t) {
