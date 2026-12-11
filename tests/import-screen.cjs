@@ -162,6 +162,17 @@ async function check({ shots = null } = {}) {
     expect((await text('#fbDrawer .fbi-msg')) === 'Stopped. Nothing was added to your timeline.' && (await imported()) === 0, 'a stopped import added something or said so wrongly');
     await b.cdp('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
+    // A failure while the memories are built: the timeline is put back, so "Nothing was added" is true.
+    await b.click('#fbDrawer [data-fbi="again"]');
+    await b.waitFor(`__lifelineImportScreen.state().step === 'choose' && !document.querySelector('#fbiGo').disabled`, 3000);
+    const evs0 = await b.ev('__lifelineUndo.data().events.length');
+    await b.ev(`(window.__realBuild = LLImport.build, LLImport.build = (data) => { data.events.push({ id: 'halfway', layerId: data.layers[0].id, title: 'Half built', start: '2019-03-01' }); throw new Error('test: build failed'); }, 1)`);
+    await b.click('#fbiGo');
+    await b.waitFor(`__lifelineImportScreen.state().state === 'failed'`, 15000).catch(async () => { throw new Error(`a failed build did not end in the failed state: ${JSON.stringify(await st())}`); });
+    await b.ev('(LLImport.build = window.__realBuild, 1)');
+    expect((await text('#fbDrawer .fbi-msg')) === 'Something went wrong.' && (await b.ev('__lifelineUndo.data().events.length')) === evs0 && !(await b.ev(`__lifelineUndo.data().events.some((e) => e.id === 'halfway')`)), 'a failed build left part of the import on the timeline, or said something else');
+    for (let i = b.errors.length - 1; i >= 0; i--) if (/test: build failed/.test(b.errors[i])) b.errors.splice(i, 1); // the failure this check caused
+
     // Back to the choices, then the whole import: Done says what happened, and Undo takes it all back.
     await b.click('#fbDrawer [data-fbi="again"]');
     await b.waitFor(`__lifelineImportScreen.state().step === 'choose' && !document.querySelector('#fbiGo').disabled`, 3000);
@@ -226,6 +237,31 @@ async function check({ shots = null } = {}) {
     for (const k of ['photos', 'status', 'link']) await b.click(`#fbDrawer .fbi-kind:has(input[value="${k}"])`);
     s7 = await st();
     expect(s7.calc.posts === 0 && s7.calc.media === 0 && /^Nothing to add with these choices/.test(await text('#fbiEmpty')) && (await b.ev(`document.querySelector('#fbiGo').disabled`)), `nothing ticked should leave nothing to add: ${JSON.stringify(s7.calc)} “${await text('#fbiEmpty')}”`);
+    await b.click('#fbDrawer [data-fbi="close"]');
+
+    // A backup with photos and videos but no posts to bring in: they still come in (nothing to tick).
+    await open();
+    await b.ev(`(async () => {
+      const dev = await LLImport.devSource();
+      const files = [];
+      for (const x of await dev.list()) {
+        const posts = /your_posts__check_ins__photos_and_videos_1\.html$/.test(x.path);
+        const f = new File([posts ? '<!DOCTYPE html><html><head><title>Your posts</title></head><body><div role="main"></div></body></html>' : await dev.file(x.path)], x.path.split('/').pop());
+        Object.defineProperty(f, 'webkitRelativePath', { value: 'facebook-photos-only/' + x.path });
+        files.push(f);
+      }
+      return __lifelineImportScreen.files(files);
+    })()`);
+    await b.waitFor(`__lifelineImportScreen.state().step === 'choose' && __lifelineImportScreen.state().calc`, 8000).catch(async () => { throw new Error(`a backup without posts did not reach the choose step: ${JSON.stringify(await st())}`); });
+    const kinds8 = await text('#fbiKindsHead');
+    const empty8 = await text('#fbiEmpty');
+    expect(kinds8 === 'Photos and videos only' && /no posts to bring in/.test(await text('#fbDrawer .fbi-col')) && /^Everything in this backup is already on your timeline/.test(empty8), `a backup without posts should bring its pictures in (here all already in): “${kinds8}” / “${empty8}”`);
+    await b.click('#fbDrawer [data-fbi="close"]');
+
+    // An empty folder picked: the screen says it isn't a backup (as a dropped one does).
+    await open();
+    await b.ev(`(document.querySelector('#fbFolderInput').dispatchEvent(new Event('change')), 1)`);
+    expect((await st()).state === 'no-backup' && /isn’t a Facebook backup/.test(await text('#fbDrawer .fbi-msg')), `picking an empty folder should say it isn’t a backup: ${JSON.stringify(await st())}`);
     await b.click('#fbDrawer [data-fbi="close"]');
 
     // A narrow window: the drawer covers the timeline and there is no preview.

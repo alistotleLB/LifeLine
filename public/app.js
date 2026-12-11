@@ -10522,7 +10522,17 @@
       // it is saved and closed first (its edit is its own Undo step).
       settleForHistory();
       const before = snap(S.data);
-      const made = L.build(S.data, filtered, copied.stored, o, { uid, now: nowIso }); // o carries the version
+      const stamp0 = S.data.updatedAt;
+      let made;
+      try {
+        made = L.build(S.data, filtered, copied.stored, o, { uid, now: nowIso }); // o carries the version
+      } catch (err) {
+        console.error(err);
+        S.data = unsnap(before); // build changes the timeline in place: put it back, so "nothing was added" is true
+        S.data.updatedAt = stamp0;
+        requestRender();
+        return stop('failed');
+      }
       // The estimate above is rough: the real file must still fit what the server takes.
       if (made.days && dataBytes() > 0.9 * L.MAX_JSON) {
         const stamp = S.data.updatedAt;
@@ -10546,10 +10556,18 @@
       if (made.days || never.length) {
         t = performance.now();
         progress({ phase: 'save', done: 0, total: 1 });
-        if (made.days) {
-          commit(`Import ${plural(made.days, 'day', 'days')} from Facebook`); // one Undo step, one save, one draw
-          res.histStep = Hist.past[Hist.past.length - 1] || null; // this import's own step, for the screen's Undo
-        } else commit('Note Facebook files that couldn’t be imported'); // not the screen's Undo: nothing was added
+        const stepBefore = Hist.past[Hist.past.length - 1] || null;
+        try {
+          if (made.days) commit(`Import ${plural(made.days, 'day', 'days')} from Facebook`); // one Undo step, one save, one draw
+          else commit('Note Facebook files that couldn’t be imported'); // not the screen's Undo: nothing was added
+        } catch (err) {
+          // The memories are in (and saving was asked for) but drawing them failed: said on Done.
+          console.error(err);
+          res.problems.push({ code: 'end-failed', n: 1 });
+          Store.schedule();
+        }
+        const step = Hist.past[Hist.past.length - 1] || null;
+        if (made.days && step !== stepBefore) res.histStep = step; // this import's own step, for the screen's Undo
         const saved = await settleSave();
         lap('save', t);
         // The memories stay in the timeline (Undo takes them away), and saving goes on trying.
@@ -10666,10 +10684,12 @@
     const s = FB.sum;
     const posts = s.posts.total - s.posts.empty;
     const secs = FB.secs < 0.1 ? 'under a second' : `${FB.secs < 10 ? FB.secs.toFixed(1) : fnum(FB.secs)} seconds`;
+    const m = [s.media.photos.n ? `<b>${fpl(s.media.photos.n, 'photo', 'photos')}</b>` : '', s.media.videos.n ? `<b>${fpl(s.media.videos.n, 'video', 'videos')}</b>` : ''].filter(Boolean);
+    const size = `(${fbiSize(s.media.photos.bytes + s.media.videos.bytes)})`;
+    if (!posts && m.length) return `Read ${fbiNameHtml()} in ${secs}: ${andList(m)} ${size}, and no posts.`;
     let t = `Read ${fbiNameHtml()} in ${secs}: <b>${fpl(posts, 'post', 'posts')}</b>`;
     if (posts && FB.pFirst != null) t += ` from <b>${monthLong(FB.pFirst)}</b> to <b>${monthLong(FB.pLast)}</b>, on <b>${fpl(s.posts.days, 'day', 'days')}</b>`;
-    const m = [s.media.photos.n ? `<b>${fpl(s.media.photos.n, 'photo', 'photos')}</b>` : '', s.media.videos.n ? `<b>${fpl(s.media.videos.n, 'video', 'videos')}</b>` : ''].filter(Boolean);
-    if (m.length) t += `, with ${andList(m)} (${fbiSize(s.media.photos.bytes + s.media.videos.bytes)})`;
+    if (m.length) t += `, with ${andList(m)} ${size}`;
     return `${t}.`;
   }
   function fbiDraw() {
@@ -10871,7 +10891,7 @@
     return {
       records: FB.records,
       categories: [...FB.cats],
-      mediaLayer: FB.cats.size > 0, // nothing ticked: nothing comes in
+      mediaLayer: FB.cats.size > 0 || !FB.kinds.length, // nothing ticked: nothing comes in (a backup without posts: its pictures do)
       videos: FB.videos,
       from: months ? monthArg(FB.from) : '',
       to: months ? monthArg(FB.to) : '',
@@ -10939,7 +10959,7 @@
       ? `<div class="fbi-sep"></div><div class="fbi-swrow"><button type="button" class="fbi-tog" id="fbiVid" data-fbi="vid" role="switch" aria-checked="${FB.videos}" aria-labelledby="fbiVidT" aria-describedby="fbiVidS"></button><div><div class="t" id="fbiVidT">Bring in videos too</div><div class="s" id="fbiVidS"></div></div></div>`
       : '';
     const main = `<div class="fbi-cols">
-      <div class="fbi-col"><div class="fbi-ch"><h3 id="fbiKindsH">What kinds</h3><span id="fbiKindsHead"></span></div><div role="group" aria-labelledby="fbiKindsH">${kinds}</div></div>
+      <div class="fbi-col"><div class="fbi-ch"><h3 id="fbiKindsH">What kinds</h3><span id="fbiKindsHead"></span></div><div role="group" aria-labelledby="fbiKindsH">${kinds || '<p class="fbi-text">This backup has no posts to bring in, only photos and videos. They all come in, on the Facebook photos layer.</p>'}</div></div>
       <div class="fbi-col"><div class="fbi-ch"><h3>When</h3><span>Your posts: ${monthShort(FB.K0)} – ${monthShort(FB.K1)}</span></div>
         <div class="seg" role="radiogroup" aria-label="When"><button type="button" role="radio" data-fbi="all">All time</button><button type="button" role="radio" data-fbi="months">Choose months</button></div>
         <div class="fbi-when">
@@ -10971,7 +10991,7 @@
       $('.n', row).textContent = fnum(n);
       $('.tr b', row).style.width = n ? `${Math.max(3, Math.round((n / max) * 100))}%` : '0';
     }
-    q('fbiKindsHead').textContent = `${FB.cats.size} of ${FB.kinds.length} ticked · ${fpl(c.chosen, 'post', 'posts')}`;
+    q('fbiKindsHead').textContent = FB.kinds.length ? `${FB.cats.size} of ${FB.kinds.length} ticked · ${fpl(c.chosen, 'post', 'posts')}` : 'Photos and videos only';
     for (const [act, on] of [['all', FB.mode === 'all'], ['months', FB.mode === 'months']]) {
       const b = $(`[data-fbi="${act}"]`, fbiEl);
       b.classList.toggle('on', on);
@@ -11013,7 +11033,7 @@
       ].filter(Boolean).join(' ');
     } else {
       const none = c.chosen + c.chosenMedia === 0;
-      q('fbiEmpty').innerHTML = !FB.cats.size
+      q('fbiEmpty').innerHTML = !FB.cats.size && FB.kinds.length
         ? 'Nothing to add with these choices.<small>Tick a kind of post to bring it in.</small>'
         : none
           ? 'Nothing to add with these choices.<small>Tick another kind, or choose more months.</small>'
@@ -11104,10 +11124,17 @@
     fbiDraw();
     fbiFocus();
     let res;
+    const stepBefore = Hist.past[Hist.past.length - 1] || null;
     try {
       res = await runImport(FB.source, { ...fbiOptions(), signal: ctl.signal, onProgress: fbiProgress });
-    } catch {
+    } catch (err) {
+      console.error(err);
       res = null;
+      // Never "nothing was added" when the import's step is on the timeline: Done says so, with Undo.
+      const step = Hist.past[Hist.past.length - 1] || null;
+      if (step && step !== stepBefore && /^Import .* from Facebook$/.test(step.label || '')) {
+        res = { ok: true, posts: { added: 0 }, photos: { copied: 0, reused: 0 }, videos: { copied: 0, reused: 0 }, eventIds: [], problems: [{ code: 'end-failed', n: 1 }], histStep: step, unsure: true };
+      }
     }
     if (FB.ctl === ctl) FB.ctl = null;
     // Only the import's own step: never a change made meanwhile (copying can take minutes).
@@ -11150,10 +11177,12 @@
     line(r.videos.tooBig, `${fpl(r.videos.tooBig, 'video is', 'videos are')} too big for LifeLine (over 2 GB)`, 'warn');
     line(r.photos.absent, `${fpl(r.photos.absent, 'photo or video wasn’t', 'photos and videos weren’t')} in the folder you chose`, 'warn');
     line(r.photos.failedBefore, `${fpl(r.photos.failedBefore, 'photo or video', 'photos and videos')} that couldn’t be read last time ${r.photos.failedBefore === 1 ? 'was' : 'were'} left out`, '');
-    const head = parts.length ? `Added ${andList(parts)}.` : 'Nothing new was added.';
+    const endFailed = (r.problems || []).some((p) => p && p.code === 'end-failed');
+    if (endFailed) lines.push('<li class="warn">Something went wrong at the end of the import. Check your timeline; Undo takes the whole import back.</li>');
+    const head = r.unsure ? 'Your posts were added.' : parts.length ? `Added ${andList(parts)}.` : 'Nothing new was added.';
     return {
       main: `<div class="fbi-pane one"><div role="status"><p class="fbi-done-big" id="fbiDoneHead">${head}</p>${lines.length ? `<ul class="fbi-lines" id="fbiDoneLines">${lines.join('')}</ul>` : ''}</div></div>`,
-      foot: `${FBI_NOTE}<span class="sp"></span><button type="button" class="btn ghost" data-fbi="undo"${fbiCanUndo() ? '' : ' hidden'}>Undo</button><button type="button" class="btn" data-fbi="close">Close</button>${parts.length ? '<button type="button" class="btn primary" data-fbi="show">Show me</button>' : ''}`,
+      foot: `${FBI_NOTE}<span class="sp"></span><button type="button" class="btn ghost" data-fbi="undo"${fbiCanUndo() ? '' : ' hidden'}>Undo</button><button type="button" class="btn" data-fbi="close">Close</button>${parts.length && !r.unsure ? '<button type="button" class="btn primary" data-fbi="show">Show me</button>' : ''}`,
     };
   }
   // Closes the drawer and keeps the view on what came in.
@@ -11273,7 +11302,11 @@
   $('#fbFolderInput').addEventListener('change', (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
-    fbiUseFiles(files);
+    if (!fbiUseFiles(files) && fbiCanTake()) {
+      FB.state = 'no-backup'; // an empty folder: as a dropped one, say it isn't a backup
+      fbiDraw();
+      fbiFocus();
+    }
   });
   // A folder dropped on the drawer works like a picked one.
   fbiEl.addEventListener('dragover', (e) => {
