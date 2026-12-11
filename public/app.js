@@ -3831,6 +3831,9 @@
         const b = dEnd(ev.end || ev.start);
         // A moment must be on the day of one of the photos; a short span must overlap the group's days.
         if (ev.end ? !(a < gb && b > ga) : !days.includes(a)) continue;
+        // And every photo must fall inside the memory's days, give or take a day: a group that runs
+        // for weeks (or "all in one memory") is never poured into a one-day memory.
+        if (days.some((d) => d < a - DAY || d >= b + DAY)) continue;
         const near = Math.min(...days.map((d) => (d < a ? a - d : d >= b ? d - b + DAY : 0)));
         const key = [ev.layerId === layer.id ? 0 : 1, near, Math.abs((a + b) / 2 - gMid)];
         const better = !bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])));
@@ -4020,6 +4023,11 @@
       for (const m of made) m.layerId = target.id;
       S.data.events.push(...made);
       if (made.length) target.hidden = false;
+      // A memory that got photos is shown too, here, so the whole import stays one undo step.
+      for (const ev of grew.keys()) {
+        const l = layerById(ev.layerId);
+        if (l) l.hidden = false;
+      }
       const intoN = [...grew.values()].reduce((n, x) => n + x, 0);
       const newN = made.reduce((n, m) => n + m.photos.length, 0);
       const parts = [];

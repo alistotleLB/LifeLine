@@ -1483,6 +1483,8 @@ async function photoImportFlow() {
       { id: 'pi_ongo', layerId: 'l_hobby', title: 'Learning Portuguese', start: '2022-03-01', end: '', ongoing: true, photos: [] },
       { id: 'pi_ski', layerId: 'l_travel', title: 'Ski fortnight', start: '2022-02-28', end: '2022-03-09', photos: [] },
     );
+    // The wedding's layer is hidden.
+    d.layers.find((l) => l.id === 'l_love').hidden = true;
   };
   await withDemo('photoimport', async (b, dir) => {
     const ROW = (i) => `.ph-import [data-g="${i}"]`;
@@ -1491,6 +1493,16 @@ async function photoImportFlow() {
       await b.waitFor(`document.querySelectorAll('.ph-import .ph-group').length === 3`, 8000)
         .catch(async () => { throw new Error(`dropping photos did not show 3 groups: ${await b.ev(`(document.querySelector('#modal') || {}).innerText || 'no dialog'`)}`); });
     };
+    // Porto already has a photo and shows no cover on purpose (noCover needs a photo to stick).
+    await b.ev(`(async () => {
+      const c = document.createElement('canvas');
+      c.width = 32; c.height = 24;
+      c.getContext('2d').fillRect(0, 0, 32, 24);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
+      for (const f of ['piold1.jpg', 'piold1.thumb.jpg']) await fetch('api/photos/' + f, { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      __lifelineUndo.change((d) => Object.assign(d.events.find((e) => e.id === 'e43'), { photos: [{ id: 'piold1', file: 'piold1.jpg', thumb: 'piold1.thumb.jpg', w: 32, h: 24 }], cover: null, noCover: true }), 'Porto with a photo, no cover');
+      return 1;
+    })()`);
     const before = await b.ev('__lifelineUndo.data().events.length');
     const porto = await b.ev("(__lifelineUndo.data().events.find((e) => e.id === 'e43').photos || []).length");
     await open();
@@ -1511,6 +1523,12 @@ async function photoImportFlow() {
     // 12 Jun 2022: inside "Porto with Mum and Dad" (a 5-day trip): offered, "close to".
     expect(/Porto with Mum and Dad/.test(rows[2].add) && /close to a memory you already have/.test(rows[2].sub), `a day in a short trip offers ${JSON.stringify(rows[2])}`);
     const go = () => b.ev(`document.querySelector('.ph-import [data-go]').textContent.trim()`);
+    // "Put them all in one memory" makes one group over months: no one-day memory is offered for it.
+    const setGap = (v) => b.ev(`(() => { const s = document.querySelector('.ph-import [data-gap]'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+    await setGap(100000);
+    expect(await b.ev(`document.querySelectorAll('.ph-import .ph-group').length === 1 && !document.querySelector('.ph-import [data-choice]')`), 'a group running over months was offered a one-day memory');
+    await setGap(3);
+    expect(await b.ev(`document.querySelectorAll('.ph-import .ph-group').length === 3 && document.querySelector('${ROW(0)} [data-choice="add"]').getAttribute('aria-checked') === 'true'`), 'going back to 3 days did not offer the wedding again');
     expect((await go()) === 'Add 1 memory, 3 photos to 2 memories', `the button says "${await go()}"`);
     // The pencil puts the cursor in the name.
     await b.click(`${ROW(1)} [data-pencil]`);
@@ -1531,6 +1549,9 @@ async function photoImportFlow() {
     const wed = evIn(d, 'pi_wed');
     expect(wed.title === 'Our wedding' && wed.start === '2021-08-14' && wed.layerId === 'l_love' && wed.cover === wed.photos[0].id, `the wedding after adding: ${JSON.stringify({ title: wed.title, start: wed.start, layer: wed.layerId, cover: wed.cover })}`);
     expect(d.events.length === before, `adding to memories you already have changed the count from ${before} to ${d.events.length}`);
+    const porto2 = evIn(d, 'e43');
+    expect(porto2.noCover === true && !porto2.cover, `Porto (no cover) got a cover: ${JSON.stringify({ noCover: porto2.noCover, cover: porto2.cover })}`);
+    expect(!d.layers.find((l) => l.id === 'l_love').hidden, 'the hidden layer of the wedding was not shown');
     expect(!d.events.some((e) => /^Photos from/.test(e.title)), 'a duplicate memory was made');
     expect((await b.ev('__lifelineUndo.steps()')).past === steps + 1, 'the import was not one undo step');
     expect(/^Added 3 photos to 2 memories/.test(await toastText(b)), `the message says: ${await toastText(b)}`);
@@ -1539,6 +1560,18 @@ async function photoImportFlow() {
     await b.key('Escape');
     await b.key('z', { ctrl: true });
     d = await waitSavedFile(dir, (x) => !(evIn(x, 'pi_wed').photos || []).length && (evIn(x, 'e43').photos || []).length === porto && x.events.length === before && !(evIn(x, 'pi_wed').cover), 'one Ctrl+Z taking the photos out again');
+    expect(d.layers.find((l) => l.id === 'l_love').hidden === true, 'one Ctrl+Z did not hide the wedding layer again');
+    // Redo, then add 2 more photos to the wedding: it keeps the cover it has.
+    await b.ev('(__lifelineUndo.redo(), 1)');
+    d = await waitSavedFile(dir, (x) => (evIn(x, 'pi_wed').photos || []).length === 2, 'the wedding photos back after redo');
+    const cover = evIn(d, 'pi_wed').cover;
+    await open();
+    await b.click(`${ROW(1)} [data-inc]`);
+    await b.click(`${ROW(2)} [data-inc]`);
+    expect((await go()) === 'Add 2 photos to Our wedding', `with one "Add to" row the button says "${await go()}"`);
+    await b.click('.ph-import [data-go]');
+    d = await waitSavedFile(dir, (x) => (evIn(x, 'pi_wed').photos || []).length === 4, 'two more photos in the wedding');
+    expect(evIn(d, 'pi_wed').cover === cover, 'adding photos changed the cover the wedding already had');
     // Again, now choosing "New memory" for the wedding day.
     await open();
     await b.click(`${ROW(0)} [data-choice="new"]`);
@@ -1549,7 +1582,24 @@ async function photoImportFlow() {
     d = await waitSavedFile(dir, (x) => x.events.length === before + 1, 'a new memory from the wedding photos');
     const made = d.events.find((e) => e.start === '2021-08-14' && e.id !== 'pi_wed');
     expect(made && made.photos.length === 2, 'choosing "New memory" did not make a memory with the 2 photos');
-    expect(!(evIn(d, 'pi_wed').photos || []).length, '"New memory" still added the photos to the wedding');
+    expect((evIn(d, 'pi_wed').photos || []).length === 4, '"New memory" still added the photos to the wedding');
+    // The wedding is deleted (as from another window) while the photos upload: they make a new memory.
+    await open();
+    await b.click(`${ROW(1)} [data-inc]`);
+    await b.click(`${ROW(2)} [data-inc]`);
+    await b.ev(`(() => {
+      const orig = window.createImageBitmap;
+      window.createImageBitmap = (...a) => {
+        window.createImageBitmap = orig;
+        __lifelineUndo.change((x) => x.events.splice(x.events.findIndex((e) => e.id === 'pi_wed'), 1), 'Delete the wedding');
+        return orig(...a);
+      };
+      return 1;
+    })()`);
+    await b.click('.ph-import [data-go]');
+    d = await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'pi_wed') && x.events.filter((e) => e.start === '2021-08-14').length === 2, 'a new memory after the wedding was deleted during the upload');
+    expect(d.events.filter((e) => e.start === '2021-08-14').every((e) => e.photos.length === 2), 'the fallback memory does not hold the 2 photos');
+    expect(/^Added 1 memory with 2 photos/.test(await toastText(b)), `after the fallback the message says: ${await toastText(b)}`);
   }, { tweak });
 }
 
