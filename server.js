@@ -536,6 +536,7 @@ const offered = new Map(); // token -> { file, until }
 function offerFile(file) {
   const token = crypto.randomBytes(24).toString('hex');
   offered.set(token, { file, until: Date.now() + 60000 });
+  setTimeout(() => offered.delete(token), 61000).unref();
   return token;
 }
 function handleRestoreFile(req, res, token) {

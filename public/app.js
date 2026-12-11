@@ -3834,6 +3834,7 @@
         // And every photo must fall inside the memory's days, give or take a day: a group that runs
         // for weeks (or "all in one memory") is never poured into a one-day memory.
         if (days.some((d) => d < a - DAY || d >= b + DAY)) continue;
+        if (!days.some((d) => d >= a && d < b)) continue; // at least one photo on the memory's own days
         const near = Math.min(...days.map((d) => (d < a ? a - d : d >= b ? d - b + DAY : 0)));
         const key = [ev.layerId === layer.id ? 0 : 1, near, Math.abs((a + b) / 2 - gMid)];
         const better = !bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])));
@@ -3854,6 +3855,9 @@
       }
     };
     const regroup = () => {
+      // A group made of exactly the same photos as before keeps its tick, its choice and its name.
+      const was = new Map(groups.map((g, i) => [g.items.map((it) => it.url).join('|'), { inc: g.inc, add: g.add, match: g.match, title: titles.get(i) }]));
+      titles.clear();
       const dated = items.filter((i) => i.meta.date).sort((a, b) => dStart(a.meta.date) - dStart(b.meta.date));
       groups = [];
       for (const it of dated) {
@@ -3873,6 +3877,14 @@
         const when = g.undated ? '' : g.first.slice(0, 7) === g.last.slice(0, 7) ? fmtD(g.first.slice(0, 7)) : `${fmtD(g.first.slice(0, 7))} – ${fmtD(g.last.slice(0, 7))}`;
         g.title = g.undated ? 'Photos without a date' : g.place ? `${g.place.name}, ${when}` : `Photos from ${g.first === g.last ? fmtD(g.first) : when}`;
       }
+      groups.forEach((g, i) => {
+        const w = was.get(g.items.map((it) => it.url).join('|'));
+        if (!w) return;
+        g.inc = w.inc;
+        g.match = w.match;
+        g.add = w.add;
+        if (w.title != null) titles.set(i, w.title);
+      });
       rematch();
     };
     const adding = (g) => g.inc && g.add && g.match;
@@ -3901,7 +3913,7 @@
             ? `<b class="ph-fixed" title="These photos go into this memory">${esc(g.match.title || 'Untitled')}</b>`
             : `<input type="text" data-title maxlength="200" value="${esc(titles.get(i) ?? g.title)}" aria-label="Name of the new memory"><button type="button" class="ph-pencil" data-pencil title="Rename" aria-label="Rename">${ICON.pencil}</button>`;
           const choice = g.match
-            ? `<div class="seg ph-choice" role="radiogroup" aria-label="Where these photos go">
+            ? `<div class="seg ph-choice" role="radiogroup" aria-label="${esc(`Where the ${plural(g.items.length, 'photo', 'photos')} from ${dayRangeText(g.first, g.last)} go`)}">
                 <button type="button" role="radio" data-choice="add" aria-checked="${into}" tabindex="${into ? 0 : -1}" class="${into ? 'on' : ''}" title="${esc(g.match.title || 'Untitled')}">Add to “${esc(shortName(g.match.title || 'Untitled'))}”</button><button type="button" role="radio" data-choice="new" aria-checked="${!into}" tabindex="${into ? -1 : 0}" class="${into ? '' : 'on'}">New memory</button>
               </div>`
             : '';
@@ -3941,7 +3953,6 @@
         draw('[data-layer]');
       } else if (e.target.matches('[data-gap]')) {
         gap = Number(e.target.value);
-        titles.clear();
         regroup();
         draw('[data-gap]');
       } else if (e.target.matches('[data-inc]')) {
@@ -7659,8 +7670,18 @@
 
   // Restore from backup…: the desktop app asks with its own Open window, which starts in the folder
   // of the last backup; the browser version uses the hidden file input. Both end in restoreFile().
+  let restorePicking = false;
   async function pickRestoreFile() {
     if (!(Desk && Desk.backup && Desk.backup.pickRestore)) return $('#importFile').click();
+    if (restorePicking) return; // one restore at a time
+    restorePicking = true;
+    try {
+      await pickAndRestore();
+    } finally {
+      restorePicking = false;
+    }
+  }
+  async function pickAndRestore() {
     let picked;
     try {
       picked = await Desk.backup.pickRestore();
@@ -7674,8 +7695,9 @@
     let blob;
     let busy = false;
     const slow = setTimeout(() => {
+      if (!modal.hidden) return; // another dialog is open: don't cover it
       busy = true;
-      openModal('<h2>Restoring your backup</h2><p>Reading your backup…</p>', { locked: true });
+      openModal('<div data-restore-busy><h2>Restoring your backup</h2><p>Reading your backup…</p></div>', { locked: true });
     }, 300);
     try {
       const r = await fetch(`api/restore/${encodeURIComponent(picked.token)}`, { cache: 'no-store' });
@@ -7685,7 +7707,7 @@
       return toast('That file couldn’t be restored: LifeLine couldn’t read it');
     } finally {
       clearTimeout(slow);
-      if (busy) closeModal(true);
+      if (busy && $('[data-restore-busy]', modalCard)) closeModal(true);
     }
     await restoreFile(new File([blob], picked.name, { lastModified: picked.modified }));
   }
@@ -7731,12 +7753,12 @@
       false
     );
     if (!ok) return;
+    let failed = 0;
     if (photoEntries.length) {
       if (Store.mode !== 'server') toast('The photos in this backup need LifeLine started with “Start LifeLine.cmd” — only the timeline was restored.');
       else {
         openModal('<h2>Restoring your backup</h2><p data-prog>Putting your photos back…</p>', { locked: true });
         const prog = $('[data-prog]', modalCard);
-        let failed = 0;
         for (const [i, x] of photoEntries.entries()) {
           const name = x.name.split('/').pop();
           prog.textContent = `Putting your photos back… ${i + 1} of ${photoEntries.length}`;
@@ -7750,7 +7772,6 @@
           }
         }
         closeModal(true);
-        if (failed) toast(`${plural(failed, 'photo', 'photos')} couldn’t be restored`);
       }
     }
     S.data = data;
@@ -7771,7 +7792,8 @@
     applyTheme();
     commit('Restore a backup');
     fitLife(false);
-    toast(`Backup restored${nPhotos ? ` with ${plural(nPhotos, 'photo', 'photos')}` : ''}`, { label: 'Undo', fn: undo });
+    // One message, so a failure is never hidden behind "restored" (a second message replaces the first).
+    toast(failed ? `Backup restored, but ${plural(failed, 'photo', 'photos')} couldn’t be put back` : `Backup restored${nPhotos ? ` with ${plural(nPhotos, 'photo', 'photos')}` : ''}`, { label: 'Undo', fn: undo });
   }
 
   // ═══════════════════════════════════════════════════════════ search

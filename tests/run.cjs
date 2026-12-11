@@ -1489,6 +1489,7 @@ async function photoImportFlow() {
       { id: 'pi_home', layerId: 'l_home', title: 'House on Rua Verde', start: '2020-01-10', end: '2023-05-20', photos: [] },
       { id: 'pi_ongo', layerId: 'l_hobby', title: 'Learning Portuguese', start: '2022-03-01', end: '', ongoing: true, photos: [] },
       { id: 'pi_ski', layerId: 'l_travel', title: 'Ski fortnight', start: '2022-02-28', end: '2022-03-09', photos: [] },
+      { id: 'pi_gap', layerId: 'l_travel', title: 'Gap weekend', start: '2019-02-03', end: '2019-02-04', photos: [] },
     );
     // The wedding's layer is hidden.
     d.layers.find((l) => l.id === 'l_love').hidden = true;
@@ -1547,6 +1548,13 @@ async function photoImportFlow() {
     expect((await go()) === 'Add 2 memories, 2 photos to Our wedding', `with one "Add to" the button says "${await go()}"`);
     await b.key('ArrowLeft');
     expect(await b.ev(`document.querySelector('${ROW(2)} [data-choice="add"]').getAttribute('aria-checked') === 'true'`), 'the left arrow did not pick "Add to" again');
+    // A new grouping that gives a row exactly the same photos keeps its choice and its name.
+    await b.ev(`(document.querySelector('${ROW(0)} [data-choice="new"]').click(), 1)`);
+    await b.ev(`(() => { const i = document.querySelector('${ROW(0)} [data-title]'); i.value = 'Wedding photos'; i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    await setGap(0);
+    expect(await b.ev(`document.querySelector('${ROW(0)} [data-choice="new"]').getAttribute('aria-checked') === 'true' && document.querySelector('${ROW(0)} [data-title]').value === 'Wedding photos'`), 'a new grouping with the same photos lost the row\'s "New memory" choice or its name');
+    await setGap(3);
+    await b.ev(`(document.querySelector('${ROW(0)} [data-choice="add"]').click(), 1)`);
     // Leave out the middle row and add.
     await b.click(`${ROW(1)} [data-inc]`);
     expect((await go()) === 'Add 3 photos to 2 memories', `with only "Add to" rows the button says "${await go()}"`);
@@ -1607,6 +1615,12 @@ async function photoImportFlow() {
     d = await waitSavedFile(dir, (x) => !x.events.some((e) => e.id === 'pi_wed') && x.events.filter((e) => e.start === '2021-08-14').length === 2, 'a new memory after the wedding was deleted during the upload');
     expect(d.events.filter((e) => e.start === '2021-08-14').every((e) => e.photos.length === 2), 'the fallback memory does not hold the 2 photos');
     expect(/^Added 1 memory with 2 photos/.test(await toastText(b)), `after the fallback the message says: ${await toastText(b)}`);
+    // Photos the day before and the day after a short memory, none on its own days: not offered.
+    expect((await b.ev(PHOTO_DROP(['2019-02-02', '2019-02-05']))) === 2, 'the test photos were not made');
+    await b.waitFor(`document.querySelectorAll('.ph-import .ph-group').length === 1`, 8000);
+    const around = await b.ev(`(document.querySelector('.ph-import [data-choice="add"]') || {}).textContent || ''`);
+    expect(!/Gap weekend/.test(around), `photos only around a memory's days were offered it: ${around}`);
+    await b.click('.ph-import [data-close]');
   }, { tweak });
 }
 
