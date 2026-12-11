@@ -5,7 +5,7 @@
  *   npm test                         every check
  *   npm test -- --only server        one check (syntax, server, storage, missing, safety, undo, tour, flags,
  *                                    add, dates, drag, undokeys, unsaved, keyboard, view, focus, search, startover, backup, desktop,
- *                                    dblclick, card)
+ *                                    dblclick, card, photoimport)
  *   npm test -- --only tour --shots <folder>
  *                                    also save a picture of each tour step
  *   npm test -- --built              run the desktop check on the built app
@@ -1437,6 +1437,122 @@ async function dblclickUnderCard(b) {
   await b.setSize(1400, 900);
 }
 
+// Photo import: a group of photos on the day of a memory you already have offers "Add to" that memory
+// (chosen first); adding puts the photos into it with no duplicate, and one Ctrl+Z undoes the whole import.
+// A long period (a home over years), an ongoing memory and a span longer than 7 days are never offered.
+// The photos are tiny JPEGs drawn in the page, each with its own EXIF "taken on" date, dropped on the timeline.
+const PHOTO_DROP = (dates) => `(async () => {
+  const exif = (date) => {
+    // TIFF, little-endian: IFD0 points to the Exif IFD, which holds DateTimeOriginal (0x9003).
+    const s = date.replace(/-/g, ':') + ' 12:00:00\\0';
+    const b = new Uint8Array(44 + s.length);
+    const v = new DataView(b.buffer);
+    b.set([0x49, 0x49]); v.setUint16(2, 42, true); v.setUint32(4, 8, true);
+    v.setUint16(8, 1, true); v.setUint16(10, 0x8769, true); v.setUint16(12, 4, true); v.setUint32(14, 1, true); v.setUint32(18, 26, true); v.setUint32(22, 0, true);
+    v.setUint16(26, 1, true); v.setUint16(28, 0x9003, true); v.setUint16(30, 2, true); v.setUint32(32, s.length, true); v.setUint32(36, 44, true); v.setUint32(40, 0, true);
+    for (let i = 0; i < s.length; i++) b[44 + i] = s.charCodeAt(i);
+    return b;
+  };
+  const dt = new DataTransfer();
+  let n = 0;
+  for (const date of ${JSON.stringify(dates)}) {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 48;
+    const g = c.getContext('2d');
+    g.fillStyle = ['#f6b04a', '#7cc3e8', '#f08a7e', '#c9e07a'][n % 4]; g.fillRect(0, 0, 64, 48);
+    const jpg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8))).arrayBuffer());
+    const t = exif(date);
+    const app1 = new Uint8Array(10 + t.length);
+    const av = new DataView(app1.buffer);
+    av.setUint16(0, 0xffe1); av.setUint16(2, 8 + t.length);
+    app1.set([0x45, 0x78, 0x69, 0x66, 0, 0], 4); app1.set(t, 10);
+    const out = new Uint8Array(jpg.length + app1.length);
+    out.set(jpg.subarray(0, 2)); out.set(app1, 2); out.set(jpg.subarray(2), 2 + app1.length);
+    dt.items.add(new File([out], 'photo' + ++n + '.jpg', { type: 'image/jpeg' }));
+  }
+  const w = document.querySelector('#lanesWrap');
+  const r = w.getBoundingClientRect();
+  w.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + 40 }));
+  return n;
+})()`;
+async function photoImportFlow() {
+  const tweak = (d) => {
+    d.events.push(
+      { id: 'pi_wed', layerId: 'l_love', title: 'Our wedding', start: '2021-08-14', end: '', photos: [] },
+      { id: 'pi_home', layerId: 'l_home', title: 'House on Rua Verde', start: '2020-01-10', end: '2023-05-20', photos: [] },
+      { id: 'pi_ongo', layerId: 'l_hobby', title: 'Learning Portuguese', start: '2022-03-01', end: '', ongoing: true, photos: [] },
+      { id: 'pi_ski', layerId: 'l_travel', title: 'Ski fortnight', start: '2022-02-28', end: '2022-03-09', photos: [] },
+    );
+  };
+  await withDemo('photoimport', async (b, dir) => {
+    const ROW = (i) => `.ph-import [data-g="${i}"]`;
+    const open = async () => {
+      expect((await b.ev(PHOTO_DROP(['2021-08-14', '2021-08-14', '2022-03-05', '2022-06-12']))) === 4, 'the test photos were not made');
+      await b.waitFor(`document.querySelectorAll('.ph-import .ph-group').length === 3`, 8000)
+        .catch(async () => { throw new Error(`dropping photos did not show 3 groups: ${await b.ev(`(document.querySelector('#modal') || {}).innerText || 'no dialog'`)}`); });
+    };
+    const before = await b.ev('__lifelineUndo.data().events.length');
+    const porto = await b.ev("(__lifelineUndo.data().events.find((e) => e.id === 'e43').photos || []).length");
+    await open();
+    const rows = await b.ev(`[...document.querySelectorAll('.ph-import .ph-group')].map((r) => ({
+      add: (r.querySelector('[data-choice="add"]') || {}).textContent || '',
+      chosen: (r.querySelector('[role=radio][aria-checked=true]') || {}).dataset?.choice || '',
+      fixed: (r.querySelector('.ph-fixed') || {}).textContent || '',
+      input: !!r.querySelector('[data-title]'),
+      pencil: !!r.querySelector('[data-pencil] svg'),
+      sub: r.querySelector('.ph-sub').textContent,
+    }))`);
+    // 14 Aug 2021: the wedding, chosen, its name not editable.
+    expect(/Add to .Our wedding./.test(rows[0].add) && rows[0].chosen === 'add', `the wedding day's photos offer ${JSON.stringify(rows[0])}`);
+    expect(rows[0].fixed === 'Our wedding' && !rows[0].input && !rows[0].pencil, `while "Add to" is chosen the row shows ${JSON.stringify(rows[0])}`);
+    expect(/same day as a memory you already have/.test(rows[0].sub), `the wedding row says: ${rows[0].sub}`);
+    // 5 Mar 2022: inside a long home, an ongoing memory and a 10-day trip, so nothing is offered.
+    expect(!rows[1].add && rows[1].input && rows[1].pencil, `a day inside a long period, an ongoing memory or a long trip was offered: ${JSON.stringify(rows[1])}`);
+    // 12 Jun 2022: inside "Porto with Mum and Dad" (a 5-day trip): offered, "close to".
+    expect(/Porto with Mum and Dad/.test(rows[2].add) && /close to a memory you already have/.test(rows[2].sub), `a day in a short trip offers ${JSON.stringify(rows[2])}`);
+    const go = () => b.ev(`document.querySelector('.ph-import [data-go]').textContent.trim()`);
+    expect((await go()) === 'Add 1 memory, 3 photos to 2 memories', `the button says "${await go()}"`);
+    // The pencil puts the cursor in the name.
+    await b.click(`${ROW(1)} [data-pencil]`);
+    expect(await b.ev(`document.activeElement === document.querySelector('${ROW(1)} [data-title]')`), 'the pencil did not put the cursor in the name');
+    // Keyboard: an arrow picks "New memory" (the name can then be edited), another picks "Add to" again.
+    await b.ev(`(document.querySelector('${ROW(2)} [data-choice="add"]').focus(), 1)`);
+    await b.key('ArrowRight');
+    expect(await b.ev(`document.querySelector('${ROW(2)} [data-choice="new"]').getAttribute('aria-checked') === 'true' && document.activeElement === document.querySelector('${ROW(2)} [data-choice="new"]') && !!document.querySelector('${ROW(2)} [data-title]')`), 'the right arrow did not pick "New memory"');
+    expect((await go()) === 'Add 2 memories, 2 photos to Our wedding', `with one "Add to" the button says "${await go()}"`);
+    await b.key('ArrowLeft');
+    expect(await b.ev(`document.querySelector('${ROW(2)} [data-choice="add"]').getAttribute('aria-checked') === 'true'`), 'the left arrow did not pick "Add to" again');
+    // Leave out the middle row and add.
+    await b.click(`${ROW(1)} [data-inc]`);
+    expect((await go()) === 'Add 3 photos to 2 memories', `with only "Add to" rows the button says "${await go()}"`);
+    const steps = (await b.ev('__lifelineUndo.steps()')).past;
+    await b.click('.ph-import [data-go]');
+    let d = await waitSavedFile(dir, (x) => (evIn(x, 'pi_wed').photos || []).length === 2 && (evIn(x, 'e43').photos || []).length === porto + 1, 'the photos in the wedding and the Porto trip');
+    const wed = evIn(d, 'pi_wed');
+    expect(wed.title === 'Our wedding' && wed.start === '2021-08-14' && wed.layerId === 'l_love' && wed.cover === wed.photos[0].id, `the wedding after adding: ${JSON.stringify({ title: wed.title, start: wed.start, layer: wed.layerId, cover: wed.cover })}`);
+    expect(d.events.length === before, `adding to memories you already have changed the count from ${before} to ${d.events.length}`);
+    expect(!d.events.some((e) => /^Photos from/.test(e.title)), 'a duplicate memory was made');
+    expect((await b.ev('__lifelineUndo.steps()')).past === steps + 1, 'the import was not one undo step');
+    expect(/^Added 3 photos to 2 memories/.test(await toastText(b)), `the message says: ${await toastText(b)}`);
+    // One Ctrl+Z undoes it all.
+    await b.ev(`(document.activeElement && document.activeElement.blur(), 1)`);
+    await b.key('Escape');
+    await b.key('z', { ctrl: true });
+    d = await waitSavedFile(dir, (x) => !(evIn(x, 'pi_wed').photos || []).length && (evIn(x, 'e43').photos || []).length === porto && x.events.length === before && !(evIn(x, 'pi_wed').cover), 'one Ctrl+Z taking the photos out again');
+    // Again, now choosing "New memory" for the wedding day.
+    await open();
+    await b.click(`${ROW(0)} [data-choice="new"]`);
+    await b.click(`${ROW(1)} [data-inc]`);
+    await b.click(`${ROW(2)} [data-inc]`);
+    expect((await go()) === 'Add 1 memory', `with "New memory" the button says "${await go()}"`);
+    await b.click('.ph-import [data-go]');
+    d = await waitSavedFile(dir, (x) => x.events.length === before + 1, 'a new memory from the wedding photos');
+    const made = d.events.find((e) => e.start === '2021-08-14' && e.id !== 'pi_wed');
+    expect(made && made.photos.length === 2, 'choosing "New memory" did not make a memory with the 2 photos');
+    expect(!(evIn(d, 'pi_wed').photos || []).length, '"New memory" still added the photos to the wedding');
+  }, { tweak });
+}
+
 // The server goes away: a change shows "Not saved", then a bar across the window, leaving the page warns,
 // and everything saves once the server is back.
 async function unsavedFlow() {
@@ -1802,7 +1918,7 @@ async function backupCheck() {
 }
 
 (async () => {
-  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, card: cardCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow };
+  const checks = { syntax, server, storage: storageCheck, missing, safety, undo: undoCheck, tour, flags, add: addFlow, dates: datesCheck, card: cardCheck, drag: dragFlow, undokeys: undoKeys, unsaved: unsavedFlow, keyboard: keyboardFlow, view: viewCheck, focus: focusFlow, search: searchFlow, startover: startOverFlow, backup: backupCheck, desktop, dblclick: dblclickFlow, photoimport: photoImportFlow };
   for (const [name, fn] of Object.entries(checks)) {
     if (only && only !== name) continue;
     const t = Date.now();

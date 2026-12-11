@@ -1622,9 +1622,22 @@ button.tag:hover { border-color: var(--accent); }
 .ph-thumbs img:first-child { margin-left: 0; }
 .ph-thumbs .more { margin-left: 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
 .ph-info { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
-.ph-info input { font-weight: 600; font-size: 14px; border: 1px solid transparent; border-radius: 7px; background: transparent; padding: 3px 6px; margin-left: -6px; }
-.ph-info input:hover, .ph-info input:focus { border-color: var(--border); background: var(--input); outline: none; }
-.ph-info span { font-size: 12px; color: var(--muted); }
+.ph-name { display: flex; align-items: center; gap: 2px; min-width: 0; }
+/* An editable name: a faint field outline on hover, a clear one on focus, and a pencil beside it. */
+.ph-info input { font-weight: 600; font-size: 14px; border: 1px solid transparent; border-radius: 7px; background: transparent; padding: 3px 6px; margin-left: -6px; field-sizing: content; min-width: 6ch; max-width: calc(100% - 28px); text-overflow: ellipsis; }
+.ph-info input:hover { border-color: var(--border); background: var(--input); }
+.ph-info input:focus { border-color: var(--accent); background: var(--input); outline: none; }
+.ph-pencil { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.ph-pencil:hover { color: var(--text); background: var(--input); }
+.ph-pencil:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ph-pencil svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* The name of a memory you already have: plain text, it isn't renamed from here. */
+.ph-fixed { font-weight: 600; font-size: 14px; padding: 4px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-sub { font-size: 12px; color: var(--muted); }
+.ph-choice { flex: none; margin: 0; max-width: 46%; }
+.ph-choice button { font-size: 13px; padding: 5px 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-choice button[data-choice="add"] { max-width: 260px; }
+.ph-choice button.on { background: var(--accent); color: var(--accent-ink); }
 .lanes-wrap.drop-photos { outline: 3px dashed var(--accent); outline-offset: -6px; }
 .lanes-wrap.drop-photos::after {
   content: 'Drop your photos — each one lands on the day it was taken';

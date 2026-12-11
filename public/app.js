@@ -3804,6 +3804,52 @@
     let gap = 3;
     let groups = [];
     const titles = new Map();
+    // A group of photos taken on the day of a memory you already have can go into that memory.
+    // Only a memory on one exact day, or a short span (7 days at most) with exact days, is offered:
+    // never a long period (a home), an ongoing one, an undated one, a year/month-only date or a country.
+    // A locked memory is offered too: a lock only stops dragging.
+    const offerable = (ev) => {
+      const s = parseD(ev.start);
+      if (!s || !s.d || ev.ongoing) return false;
+      const l = layerById(ev.layerId);
+      if (!l || isCountryLayer(l)) return false;
+      if (!ev.end) return true;
+      const e = parseD(ev.end);
+      return !!e && !!e.d && dEnd(ev.end) - dStart(ev.start) <= 7 * DAY;
+    };
+    const findMatch = (g) => {
+      if (g.undated) return null;
+      const days = [...new Set(g.items.map((i) => dStart(i.meta.date)))];
+      const ga = dStart(g.first);
+      const gb = dEnd(g.last);
+      const gMid = (ga + gb) / 2;
+      let best = null;
+      let bestKey = null;
+      for (const ev of S.data.events) {
+        if (!offerable(ev)) continue;
+        const a = dStart(ev.start);
+        const b = dEnd(ev.end || ev.start);
+        // A moment must be on the day of one of the photos; a short span must overlap the group's days.
+        if (ev.end ? !(a < gb && b > ga) : !days.includes(a)) continue;
+        const near = Math.min(...days.map((d) => (d < a ? a - d : d >= b ? d - b + DAY : 0)));
+        const key = [ev.layerId === layer.id ? 0 : 1, near, Math.abs((a + b) / 2 - gMid)];
+        const better = !bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])));
+        if (better) {
+          best = ev;
+          bestKey = key;
+        }
+      }
+      return best;
+    };
+    // Finds each group's memory again (after the grouping or the layer changed). A group keeps its
+    // choice while its memory stays the same; a new match starts on "Add to".
+    const rematch = () => {
+      for (const g of groups) {
+        const m = findMatch(g);
+        if (!m || !g.match || m.id !== g.match.id) g.add = !!m;
+        g.match = m;
+      }
+    };
     const regroup = () => {
       const dated = items.filter((i) => i.meta.date).sort((a, b) => dStart(a.meta.date) - dStart(b.meta.date));
       groups = [];
@@ -3824,54 +3870,109 @@
         const when = g.undated ? '' : g.first.slice(0, 7) === g.last.slice(0, 7) ? fmtD(g.first.slice(0, 7)) : `${fmtD(g.first.slice(0, 7))} – ${fmtD(g.last.slice(0, 7))}`;
         g.title = g.undated ? 'Photos without a date' : g.place ? `${g.place.name}, ${when}` : `Photos from ${g.first === g.last ? fmtD(g.first) : when}`;
       }
+      rematch();
     };
-    const draw = () => {
+    const adding = (g) => g.inc && g.add && g.match;
+    // The main button: "Add 4 memories, 1 photo to Our wedding", "Add 2 photos to Our wedding", "Add 3 memories".
+    const goLabel = () => {
+      const inc = groups.filter((g) => g.inc);
+      const fresh = inc.filter((g) => !adding(g)).length;
+      const into = inc.filter(adding);
+      const targets = new Set(into.map((g) => g.match.id));
+      const photos = into.reduce((n, g) => n + g.items.length, 0);
+      const parts = [];
+      if (fresh || !into.length) parts.push(plural(fresh, 'memory', 'memories'));
+      if (into.length) parts.push(`${plural(photos, 'photo', 'photos')} to ${targets.size === 1 ? shortName(into[0].match.title || 'Untitled') : `${targets.size} memories`}`);
+      return `Add ${parts.join(', ')}`;
+    };
+    const draw = (focusSel) => {
       const rows = groups
         .map((g, i) => {
           const thumbs = g.items.slice(0, 6).map((it) => `<img src="${it.url}" alt="" loading="lazy" decoding="async">`).join('');
           const more = g.items.length > 6 ? `<span class="more">+${g.items.length - 6}</span>` : '';
           const when = g.undated ? 'They’ll wait in Unplaced until you give them a date' : dayRangeText(g.first, g.last);
-          const sub = [when, plural(g.items.length, 'photo', 'photos'), g.place ? g.place.name : ''].filter(Boolean).join(' · ');
+          const same = g.match && !g.match.end ? 'same day as a memory you already have' : g.match ? 'close to a memory you already have' : '';
+          const sub = [when, plural(g.items.length, 'photo', 'photos'), g.place ? g.place.name : '', same].filter(Boolean).join(' · ');
+          const into = g.match && g.add;
+          const name = into
+            ? `<b class="ph-fixed" title="These photos go into this memory">${esc(g.match.title || 'Untitled')}</b>`
+            : `<input type="text" data-title maxlength="200" value="${esc(titles.get(i) ?? g.title)}" aria-label="Name of the new memory"><button type="button" class="ph-pencil" data-pencil title="Rename" aria-label="Rename">${ICON.pencil}</button>`;
+          const choice = g.match
+            ? `<div class="seg ph-choice" role="radiogroup" aria-label="Where these photos go">
+                <button type="button" role="radio" data-choice="add" aria-checked="${into}" tabindex="${into ? 0 : -1}" class="${into ? 'on' : ''}" title="${esc(g.match.title || 'Untitled')}">Add to “${esc(shortName(g.match.title || 'Untitled'))}”</button><button type="button" role="radio" data-choice="new" aria-checked="${!into}" tabindex="${into ? -1 : 0}" class="${into ? '' : 'on'}">New memory</button>
+              </div>`
+            : '';
           return `<div class="ph-group${g.inc ? '' : ' off'}" data-g="${i}">
             <label class="check" title="Add this one"><input type="checkbox" data-inc${g.inc ? ' checked' : ''}></label>
             <div class="ph-thumbs">${thumbs}${more}</div>
-            <div class="ph-info"><input type="text" data-title maxlength="200" value="${esc(titles.get(i) ?? g.title)}" aria-label="Memory title"><span>${esc(sub)}</span></div>
+            <div class="ph-info"><div class="ph-name">${name}</div><span class="ph-sub">${esc(sub)}</span></div>
+            ${choice}
           </div>`;
         })
         .join('');
       const n = groups.filter((g) => g.inc).length;
       card.innerHTML = `<div class="snap-head"><h2>Add photos to your timeline</h2><span class="sp"></span><button type="button" class="x" data-close aria-label="Close">×</button></div>
-        <p class="hint">LifeLine read the day each photo was taken${items.some((i) => i.place) ? ' and where' : ''}. Photos taken close together become one memory — rename them now, or later.</p>
+        <p class="hint">LifeLine read the day each photo was taken${items.some((i) => i.place) ? ' and where' : ''}. Photos taken close together become one memory — rename them now, or later.${groups.some((g) => g.match) ? ' Photos from a day you already wrote about can go into that memory.' : ''}</p>
         <div class="row2">
           <label class="field grow"><span>Put them on</span><select data-layer>${S.data.layers.map((l) => `<option value="${l.id}"${l === layer ? ' selected' : ''}>${esc(l.icon ? `${l.icon}  ${l.name}` : l.name)}</option>`).join('')}</select></label>
           <label class="field grow"><span>Photos belong together when taken within</span><select data-gap>${[[0, 'the same day'], [3, '3 days of each other'], [10, '10 days of each other'], [100000, '— put them all in one memory']].map(([v, t]) => `<option value="${v}"${v === gap ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
         </div>
         <div class="ph-groups">${rows}</div>
-        <div class="modal-actions"><span class="hint" data-status></span><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" data-go${n ? '' : ' disabled'}>Add ${plural(n, 'memory', 'memories')}</button></div>`;
+        <div class="modal-actions"><span class="hint" data-status></span><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" data-go${n ? '' : ' disabled'}>${esc(goLabel())}</button></div>`;
       $$('[data-close]', card).forEach((b) => b.addEventListener('click', () => closeModal()));
+      const f = focusSel && $(focusSel, card);
+      if (f) f.focus();
     };
     regroup();
     draw();
     modalOnClose = () => items.forEach((i) => URL.revokeObjectURL(i.url));
+    const choose = (b) => {
+      const i = Number(b.closest('[data-g]').dataset.g);
+      groups[i].add = b.dataset.choice === 'add';
+      draw(`[data-g="${i}"] [data-choice="${b.dataset.choice}"]`);
+    };
     card.addEventListener('change', (e) => {
-      if (e.target.matches('[data-layer]')) layer = layerById(e.target.value) || layer;
-      else if (e.target.matches('[data-gap]')) {
+      if (e.target.matches('[data-layer]')) {
+        layer = layerById(e.target.value) || layer;
+        rematch();
+        draw('[data-layer]');
+      } else if (e.target.matches('[data-gap]')) {
         gap = Number(e.target.value);
         titles.clear();
         regroup();
-        draw();
+        draw('[data-gap]');
       } else if (e.target.matches('[data-inc]')) {
-        const g = groups[Number(e.target.closest('[data-g]').dataset.g)];
-        g.inc = e.target.checked;
-        draw();
+        const i = Number(e.target.closest('[data-g]').dataset.g);
+        groups[i].inc = e.target.checked;
+        draw(`[data-g="${i}"] [data-inc]`);
       }
     });
     card.addEventListener('input', (e) => {
       if (e.target.matches('[data-title]')) titles.set(Number(e.target.closest('[data-g]').dataset.g), e.target.value);
     });
+    // The two-button choice is one radio group: arrows move and pick.
+    card.addEventListener('keydown', (e) => {
+      const b = e.target.closest && e.target.closest('[data-choice]');
+      if (!b || e.ctrlKey || e.metaKey || e.altKey || !/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const other = $(`[data-choice="${b.dataset.choice === 'add' ? 'new' : 'add'}"]`, b.parentElement);
+      if (other) choose(other);
+    });
     card.addEventListener('click', async (e) => {
+      const pen = e.target.closest('[data-pencil]');
+      if (pen) {
+        const inp = $('[data-title]', pen.parentElement);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+        return;
+      }
+      const ch = e.target.closest('[data-choice]');
+      if (ch) return choose(ch);
       if (!e.target.closest('[data-go]')) return;
-      const todo = groups.map((g, i) => ({ g, title: (titles.get(i) ?? g.title).trim() || g.title })).filter((x) => x.g.inc);
+      const todo = groups.map((g, i) => ({ g, into: adding(g) ? g.match.id : null, title: (titles.get(i) ?? g.title).trim() || g.title })).filter((x) => x.g.inc);
       const total = todo.reduce((n, x) => n + x.g.items.length, 0);
       $$('button, input, select', card).forEach((el) => (el.disabled = true));
       modal.dataset.locked = '1'; // Esc and the backdrop can't close it halfway through
@@ -3880,7 +3981,8 @@
       let done = 0;
       let failed = 0;
       const made = [];
-      for (const { g, title } of todo) {
+      const added = []; // { into, photos, g, title }: photos for a memory you already have
+      for (const { g, into, title } of todo) {
         const photos = [];
         for (const it of g.items) {
           status.textContent = `Adding photo ${++done} of ${total}…`;
@@ -3891,40 +3993,41 @@
           }
         }
         if (!photos.length) continue;
-        const span = !g.undated && g.first !== g.last;
-        made.push({
-          id: uid(),
-          layerId: layer.id,
-          title,
-          start: g.undated ? '' : g.first,
-          end: span ? g.last : '',
-          ongoing: false,
-          approx: false,
-          colorId: null,
-          hex: null,
-          notes: '',
-          photos,
-          cover: photos[0].id,
-          links: [],
-          people: [],
-          tags: [],
-          related: [],
-          place: g.place ? { ...g.place } : null,
-          createdAt: nowIso(),
-          updatedAt: nowIso(),
-        });
+        if (into) {
+          added.push({ into, photos, g, title });
+          continue;
+        }
+        made.push(newFromGroup(g, title, photos));
       }
       S.importing = false;
       if (card.isConnected) closeModal();
-      if (!made.length) return toast('No photos could be added.');
+      if (!made.length && !added.length) return toast('No photos could be added.');
       // The layer may have been deleted (in another window) while the photos were uploading.
       const target = layerById(layer.id) || S.data.layers[0];
+      // A memory chosen for "Add to" may have been deleted (in another window) too: then the photos make a new one.
+      const grew = new Map(); // memory → photos added to it
+      for (const a of added) {
+        const ev = S.data.events.find((x) => x.id === a.into);
+        if (!ev) {
+          made.push(newFromGroup(a.g, a.title, a.photos));
+          continue;
+        }
+        ev.photos = [...(Array.isArray(ev.photos) ? ev.photos : []), ...a.photos];
+        if (!ev.noCover && !(ev.cover && ev.photos.some((p) => p.id === ev.cover))) ev.cover = ev.photos[0].id;
+        ev.updatedAt = nowIso();
+        grew.set(ev, (grew.get(ev) || 0) + a.photos.length);
+      }
       for (const m of made) m.layerId = target.id;
       S.data.events.push(...made);
-      target.hidden = false;
-      commit(`Add ${plural(made.length, 'memory', 'memories')} from photos`);
-      const msg = `Added ${plural(made.length, 'memory', 'memories')} with ${plural(total - failed, 'photo', 'photos')}${failed ? ` (${failed} couldn’t be read)` : ''}`;
-      const placed = made.filter((m) => m.start);
+      if (made.length) target.hidden = false;
+      const intoN = [...grew.values()].reduce((n, x) => n + x, 0);
+      const newN = made.reduce((n, m) => n + m.photos.length, 0);
+      const parts = [];
+      if (made.length) parts.push(`${plural(made.length, 'memory', 'memories')} with ${plural(newN, 'photo', 'photos')}`);
+      if (grew.size) parts.push(`${plural(intoN, 'photo', 'photos')} to ${grew.size === 1 ? `“${shortName([...grew.keys()][0].title || 'Untitled')}”` : `${grew.size} memories`}`);
+      commit(made.length && !grew.size ? `Add ${plural(made.length, 'memory', 'memories')} from photos` : `Add ${parts.join(', ')}`);
+      const msg = `Added ${parts.join(' and ')}${failed ? ` (${failed} couldn’t be read)` : ''}`;
+      const placed = [...made.filter((m) => m.start), ...grew.keys()];
       toast(msg, placed.length ? { label: 'Show me', fn: () => (placed.length === 1 ? focusEvent(placed[0].id) : setMulti(placed.map((m) => m.id))) } : null);
       if (placed.length > 1) {
         const a = Math.min(...placed.map((m) => extent(m).a));
@@ -3933,6 +4036,30 @@
         animateTo({ start: a - pad, end: b + pad });
       } else if (placed.length === 1) focusEvent(placed[0].id);
     });
+    function newFromGroup(g, title, photos) {
+      const span = !g.undated && g.first !== g.last;
+      return {
+        id: uid(),
+        layerId: layer.id,
+        title,
+        start: g.undated ? '' : g.first,
+        end: span ? g.last : '',
+        ongoing: false,
+        approx: false,
+        colorId: null,
+        hex: null,
+        notes: '',
+        photos,
+        cover: photos[0].id,
+        links: [],
+        people: [],
+        tags: [],
+        related: [],
+        place: g.place ? { ...g.place } : null,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+    }
   }
   // Drop photos straight onto the timeline.
   lanesWrap.addEventListener('dragover', (e) => {

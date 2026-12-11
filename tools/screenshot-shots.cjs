@@ -89,6 +89,8 @@ module.exports = [
   { name: '30-form-layers-small', check: true, dark: true, small: true, steps: async (t) => { await t.ev(`__lifelineUndo.change((d) => { d.layers.find((l) => l.id === 'l_travel').name = 'Travel and long trips abroad'; }, 'Rename'), 1`); await layerForm(t); } },
   // A pale layer color chosen in the light theme, with the focus back in the title (no focus ring over the button).
   { name: '31-form-layers-small-light', check: true, small: true, steps: async (t) => { await layerForm(t); await t.click('.ev-form [data-layer-pick="l_hobby"]'); await t.ev(`(document.querySelector('.ev-form [name=title]').focus(), 1)`); } },
+  // Photo import: a group on the day of a memory you already have (Surprise 30th in Sintra) offers Add to it.
+  { name: '32-photo-import-add-to', check: true, steps: async (t) => photoImport(t) },
 ];
 
 // Add memory, a title, then the keyboard moves the Layer choice two to the right (so the focus ring shows).
@@ -101,4 +103,54 @@ async function layerForm(t) {
   await t.ev(`(() => { const b = document.querySelector('.ev-form .layer-pick [aria-checked="true"]'); if (b) b.focus(); return 1; })()`);
   await t.key('ArrowRight');
   await t.key('ArrowRight');
+}
+
+// Drops made-up photos (drawn here, each with its own EXIF date, one with none) on the timeline,
+// then rests the mouse on a name you can edit, so its outline shows.
+async function photoImport(t) {
+  await t.ev(`(async () => { for (let i = 0; i < 20; i++) { const m = document.querySelector('#modal'); if (m && !m.hidden) { const b = [...m.querySelectorAll('button')].find((x) => /^Done$/.test(x.textContent.trim())); if (b) b.click(); return 1; } await new Promise((r) => setTimeout(r, 150)); } return 0; })()`);
+  await t.sleep(400);
+  await t.ev(`(async () => {
+    const exif = (date) => {
+      const s = date.replace(/-/g, ':') + ' 12:00:00\\0';
+      const b = new Uint8Array(44 + s.length);
+      const v = new DataView(b.buffer);
+      b.set([0x49, 0x49]); v.setUint16(2, 42, true); v.setUint32(4, 8, true);
+      v.setUint16(8, 1, true); v.setUint16(10, 0x8769, true); v.setUint16(12, 4, true); v.setUint32(14, 1, true); v.setUint32(18, 26, true);
+      v.setUint16(26, 1, true); v.setUint16(28, 0x9003, true); v.setUint16(30, 2, true); v.setUint32(32, s.length, true); v.setUint32(36, 44, true);
+      for (let i = 0; i < s.length; i++) b[44 + i] = s.charCodeAt(i);
+      return b;
+    };
+    const scenes = [['#f6b04a', '#3b2a4f'], ['#7cc3e8', '#2f5d3a'], ['#f08a7e', '#2b2f55'], ['#c9e07a', '#40513a'], ['#e8c39e', '#5a3d2b']];
+    const dt = new DataTransfer();
+    const dates = ['2019-06-02', '2019-06-03', '2020-03-14', '2021-05-09', ''];
+    for (let i = 0; i < dates.length; i++) {
+      const c = document.createElement('canvas');
+      c.width = 240; c.height = 180;
+      const g = c.getContext('2d');
+      const lg = g.createLinearGradient(0, 0, 0, 180);
+      lg.addColorStop(0, scenes[i][0]); lg.addColorStop(1, scenes[i][1]);
+      g.fillStyle = lg; g.fillRect(0, 0, 240, 180);
+      g.fillStyle = 'rgba(0,0,0,0.35)'; g.beginPath(); g.ellipse(80 + i * 20, 180, 60, 70, 0, 0, 7); g.fill();
+      let out = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85))).arrayBuffer());
+      if (dates[i]) {
+        const x = exif(dates[i]);
+        const app1 = new Uint8Array(10 + x.length);
+        new DataView(app1.buffer).setUint16(0, 0xffe1); new DataView(app1.buffer).setUint16(2, 8 + x.length);
+        app1.set([0x45, 0x78, 0x69, 0x66, 0, 0], 4); app1.set(x, 10);
+        const j = new Uint8Array(out.length + app1.length);
+        j.set(out.subarray(0, 2)); j.set(app1, 2); j.set(out.subarray(2), 2 + app1.length);
+        out = j;
+      }
+      dt.items.add(new File([out], 'scan' + i + '.jpg', { type: 'image/jpeg' }));
+    }
+    const w = document.querySelector('#lanesWrap');
+    w.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: 400, clientY: w.getBoundingClientRect().top + w.getBoundingClientRect().height * 0.75 }));
+    for (let i = 0; i < 40 && !document.querySelector('.ph-import .ph-group'); i++) await new Promise((r) => setTimeout(r, 150));
+    return 1;
+  })()`);
+  await t.sleep(600);
+  const p = await t.ev(`(() => { const r = document.querySelector('.ph-import [data-title]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  await t.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
+  await t.sleep(300);
 }
